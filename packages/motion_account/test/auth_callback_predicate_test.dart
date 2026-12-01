@@ -87,6 +87,30 @@ void main() {
     });
   });
 
+  group('hostile encodings neither pass nor throw', () {
+    test('an encoded parameter name is decoded before the check', () {
+      expect(_accepts('$_base#access%5Ftoken=a'), isFalse);
+      expect(_accepts('$_base?access%5Ftoken=a&refresh%5Ftoken=r'), isFalse);
+    });
+
+    test('a lone expires_in or token_type', () {
+      expect(_accepts('$_base#expires_in=3600'), isFalse);
+      expect(_accepts('$_base?token_type=bearer'), isFalse);
+    });
+
+    test('an empty query in front of a token fragment', () {
+      expect(_accepts('$_base?#access_token=a'), isFalse);
+    });
+
+    test('invalid UTF-8 or percent escapes return false instead of throwing', () {
+      expect(_accepts('$_base?code=%FF'), isFalse);
+      expect(_accepts('$_base#access_token=%FF'), isFalse);
+      // A malformed percent escape is read literally; the property is only
+      // that the predicate never throws.
+      expect(() => _accepts('$_base?code=abc%zz'), returnsNormally);
+    });
+  });
+
   group('PKCE code and error returns are accepted', () {
     test('code in the query', () {
       expect(_accepts('$_base?code=abc123'), isTrue);
