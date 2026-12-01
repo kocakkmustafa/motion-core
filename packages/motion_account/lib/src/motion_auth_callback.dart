@@ -15,7 +15,21 @@ const _implicitSessionParameters = <String>[
 /// Accepts only a PKCE `code` return or an auth error return. An implicit
 /// session (`access_token` and friends) is never accepted, in the query or in
 /// the fragment (DEN-GV-39: session fixation through a forged link).
+///
+/// Never throws: a link with an invalid escape (`?code=%FF`) is not a callback.
+/// The predicate runs outside any guard in supabase_flutter's deep-link
+/// handler, so an exception here would surface as an unhandled async error.
 bool isMotionAuthCallback(Uri uri, Uri redirect) {
+  try {
+    return _isMotionAuthCallback(uri, redirect);
+  } on FormatException {
+    return false;
+  } on ArgumentError {
+    return false;
+  }
+}
+
+bool _isMotionAuthCallback(Uri uri, Uri redirect) {
   if (uri.scheme != redirect.scheme ||
       uri.host != redirect.host ||
       uri.path != redirect.path) {
