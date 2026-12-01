@@ -1,10 +1,40 @@
+/// Parameters of an implicit-flow session. A link carrying any of them would
+/// let Supabase adopt a session chosen by whoever crafted the link.
+const _implicitSessionParameters = <String>[
+  'access_token',
+  'refresh_token',
+  'provider_token',
+  'provider_refresh_token',
+  'token_type',
+  'expires_in',
+];
+
 /// Decides whether an incoming deep link is an auth callback this app may hand
 /// to Supabase's session detection.
 ///
-/// Today's rule (kept verbatim for the red step of DEN-GV-39): only scheme,
-/// host and path are compared; the query and fragment are not inspected.
+/// Accepts only a PKCE `code` return or an auth error return. An implicit
+/// session (`access_token` and friends) is never accepted, in the query or in
+/// the fragment (DEN-GV-39: session fixation through a forged link).
 bool isMotionAuthCallback(Uri uri, Uri redirect) {
-  return uri.scheme == redirect.scheme &&
-      uri.host == redirect.host &&
-      uri.path == redirect.path;
+  if (uri.scheme != redirect.scheme ||
+      uri.host != redirect.host ||
+      uri.path != redirect.path) {
+    return false;
+  }
+  // Supabase's session parser folds the fragment into the query before it
+  // reads parameters; look at the same merged view so nothing hides in either.
+  final raw = uri.toString();
+  final merged = uri.hasQuery
+      ? Uri.parse(raw.replaceAll('#', '&'))
+      : Uri.parse(raw.replaceAll('#', '?'));
+  final parameters = merged.queryParametersAll;
+  if (_implicitSessionParameters.any(parameters.containsKey)) return false;
+  final hasCode = (parameters['code'] ?? const <String>[]).any(
+    (value) => value.isNotEmpty,
+  );
+  final hasError =
+      parameters.containsKey('error') ||
+      parameters.containsKey('error_code') ||
+      parameters.containsKey('error_description');
+  return hasCode || hasError;
 }
