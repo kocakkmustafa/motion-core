@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'motion_account_client.dart';
 import 'motion_account_deadline.dart';
+import 'motion_auth_callback.dart';
 
 enum MotionIdentityPhase { signedOut, verifying, verified, unavailable }
 
@@ -615,9 +616,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       authOptions: FlutterAuthClientOptions(
         authFlowType: AuthFlowType.pkce,
         detectSessionInUriPredicate: (uri) =>
-            uri.scheme == redirect.scheme &&
-            uri.host == redirect.host &&
-            uri.path == redirect.path,
+            isMotionAuthCallback(uri, redirect),
       ),
     );
     final client = supabase.client;
