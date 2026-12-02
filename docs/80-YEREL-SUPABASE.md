@@ -28,7 +28,7 @@ tools/local_supabase/run_local_suite.sh all --log-dir <yeni-boş-dizin>
 Çıkış kodları: 0 geçti · 1 bir adım başarısız (`FAIL` satırı) · 2 bekçi reddi (`REJECT` satırı). Statik bekçiler (adres, port, bağlı dizin, soket, seçenek) hiçbir araç çağrılmadan reddeder; iki çalışma zamanı bekçisi tek bir `supabase status` sonrası reddedebilir: `all` zaten çalışan bir yığın bulursa ve veritabanı adresi çalışan yığınınki değilse (hiçbiri start/reset/stop/psql çağırmaz).
 
 ### Edge duman testi
-Kimliksiz `POST {}` ile 6 işlev yoklanır: `motion-check-membership`, `motion-delete-account`, `motion-offer-eligibility`, `motion-verify-purchase` → 401; `motion-parental-consent` → 400 ve gövdede `invalid_action`; `motion-store-notifications` → 404 ve gövdede `not_found`. **Ne kanıtlar:** yerel edge çalışma zamanı ve ağ geçidi altı yol için yanıt veriyor. Dört JWT'li uçta 401'i işleyiciden önce ağ geçidi verir, yani 401 o işlevin ayağa kalktığını kanıtlamaz; işleyicisi gerçekten çalışan iki uçta (JWT kapısı yok) gövde de denetlenir. İşleyici davranışı `supabase/functions/tests/local/` testlerindedir.
+Kimliksiz `POST {}` ile 6 işlev yoklanır: `motion-check-membership`, `motion-delete-account`, `motion-offer-eligibility`, `motion-verify-purchase` → 401; `motion-parental-consent` → 400 ve gövdede `invalid_action`; `motion-store-notifications` → 404 ve gövdede `not_found`. **Ne kanıtlar:** yerel edge çalışma zamanı ve ağ geçidi altı yol için yanıt veriyor. Dört JWT'li uçta 401'i işleyiciden önce ağ geçidi verir (gerçek yığında 2026-12-02 doğrulandı: gövde `UNAUTHORIZED_NO_AUTH_HEADER` / "Missing authorization header"), yani 401 o işlevin ayağa kalktığını kanıtlamaz; işleyicisi gerçekten çalışan iki uçta (JWT kapısı yok) gövde de denetlenir. İşleyici davranışı `supabase/functions/tests/local/` testlerindedir.
 
 ## Portlar ve tek yığın kuralı
 - API `55321`, DB `55322`, Mailpit `55324` koşucuya kilitlidir: `supabase/config.toml` içindeki `[api]`, `[db]`, `[local_smtp]` portları bunlar olmalı, başka port ya da adres G/Ç'den önce reddedilir; yalnız tam `127.0.0.1` kabul edilir (`localhost` değil). Gölge DB `55320` config.toml'da tanımlıdır ama koşucu onu denetlemez.
@@ -53,8 +53,8 @@ Koşucu başlarken çağıranın ortamını temizler: `PG*` (örn. `PGHOSTADDR`,
 ## Ölçümler (2026-12-02, M-serisi Mac, colima 4 CPU / 6 GiB / 40 GiB, Supabase CLI 2.117.0)
 - İlk çalıştırma: 8 imaj ≈ 5,1 GB iner (hariç tutulan `realtime` ve `storage-api` imajları da çekilir; kapsayıcıları açılmaz), `up` ≈ 5 dk.
 - Sıcak `up` ≈ 25 sn; boştaki yığın (6 kapsayıcı: db, auth, rest, kong, edge-runtime, mailpit) ≈ 200 MiB bellek.
-- Sıcak `all` (up → reset → test → down) ≈ 67 sn; sonunda kapsayıcı 0.
-- Yükseltme provası (`upgrade`): 11 migration'a sıfırlama + `migration up` + 12/12 + SQL testleri ≈ 47 sn.
+- Sıcak `all` (up → reset → test → down; `deno check` dahil) ≈ 70–85 sn (82 sn ölçüldü); sonunda kapsayıcı 0.
+- Yükseltme provası (`upgrade`): 11 migration'a sıfırlama + `migration up` + 12/12 + SQL testleri ≈ 45 sn (yığın açıkken).
 - `supabase/seed.sql` yoktur; CLI "no files matched pattern" uyarısı verir, zararsızdır (`reset` zaten `--no-seed` ile çalışır).
 
 ## Taban testleri (053/054/083 bunların üstüne kurulur)
