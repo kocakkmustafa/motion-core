@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -52,15 +51,29 @@ class _Rig {
       'public-test-key',
       authOptions: const AuthClientOptions(autoRefreshToken: false),
       httpClient: MockClient((request) async {
+        requests.add('${request.method} ${request.url.path}');
         if (request.url.path.endsWith('/user')) {
           final bearer = request.headers['Authorization'] ?? '';
           return _userResponse(bearer.replaceFirst('Bearer token-', ''));
+        }
+        if (request.url.path.endsWith('/motion-check-membership')) {
+          return http.Response(
+            jsonEncode({
+              'active': true,
+              'anyActive': true,
+              'motionPlusTrialAvailable': false,
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
         }
         return http.Response('{}', 200);
       }),
     );
   }
 
+  /// Every request the Supabase client sent, in order.
+  final requests = <String>[];
   final MotionMembershipCache? cache;
   late final SupabaseClient client;
   late final MotionAccountRuntime runtime;
@@ -118,6 +131,45 @@ void main() {
       expect(rig.runtime.phase.value, MotionIdentityPhase.signedOut);
       await rig.runtime.account.clearMembershipCache(); // harmless
       await rig.close();
+    });
+
+    test('every membership read still asks the server', () async {
+      final rig = _Rig();
+      await rig.start(_alice);
+      await rig.runtime.account.membershipStatus();
+      await rig.runtime.account.membershipStatus();
+      expect(
+        rig.requests.where((r) => r.endsWith('/motion-check-membership')),
+        hasLength(2),
+      );
+      await rig.close();
+    });
+
+    test('identity behaves the same as with a cache: same phases, same '
+        'requests', () async {
+      Future<(List<String>, List<String>)> run(MotionMembershipCache? c) async {
+        final rig = _Rig(cache: c);
+        await rig.start(_alice);
+        final trace = <String>[];
+        rig.runtime.phase.addListener(
+          () => trace.add('phase ${rig.runtime.phase.value.name}'),
+        );
+        rig.runtime.userId.addListener(
+          () => trace.add('user ${rig.runtime.userId.value}'),
+        );
+        await rig.client.auth.setInitialSession(_session(_bob));
+        await _settle();
+        await rig.client.auth.signOut(scope: SignOutScope.local);
+        await _settle();
+        final requests = List<String>.of(rig.requests);
+        await rig.close();
+        return (trace, requests);
+      }
+
+      final plain = await run(null);
+      final cached = await run(MotionMembershipCache());
+      expect(cached.$1, plain.$1, reason: 'identity phases and user ids');
+      expect(cached.$2, plain.$2, reason: 'the cache adds no request');
     });
   });
 

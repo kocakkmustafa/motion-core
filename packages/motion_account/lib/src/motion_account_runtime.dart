@@ -100,11 +100,15 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       ),
       _passwordRecovery = _OwnedValueNotifier<bool>(false) {
     _observedSession = _client.auth.currentSession;
+    _membershipOwner = _client.auth.currentUser?.id;
     _subscription = _client.auth.onAuthStateChange.listen(
       (state) {
         if (_disposed) return;
         _observeCurrentSession();
         if (_disposed) return;
+        _syncMembershipOwner(
+          signedOut: state.event == AuthChangeEvent.signedOut,
+        );
         if (state.event == AuthChangeEvent.signedOut) {
           _verificationGeneration++;
           _clearIdentityProof();
@@ -136,6 +140,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         if (_disposed) return;
         _observeCurrentSession();
         if (_disposed) return;
+        _syncMembershipOwner();
         _verificationGeneration++;
         _clearIdentityProof();
         _userId.value = null;
@@ -180,6 +185,11 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   String? _acceptedAccessToken;
   // Observation only: this reference is neither proof nor a host storage epoch.
   Session? _observedSession;
+  // Whose answer the membership cache may hold: a change from one account to
+  // another, and every sign-out, empties it, so a remembered answer never
+  // outlives the account that earned it. Only a host that opted into a cache
+  // is affected; without one nothing here does anything.
+  String? _membershipOwner;
   late final StreamSubscription<AuthState> _subscription;
   int _verificationGeneration = 0;
   String? _recoveryUserId;
@@ -216,6 +226,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         deletionReceipt: receipt,
         operationTimeout: operationTimeout,
         readTimeout: receiptReadTimeout,
+        membershipCache: membershipCache,
       ),
       client,
       onDeletedAccount,
@@ -275,6 +286,19 @@ class MotionAccountRuntime with WidgetsBindingObserver {
 
   void _notifyIdentityVerification() {
     if (!_disposed) _identityVerification.pulse();
+  }
+
+  /// A first sign-in (nobody before) is not a change: the record on the device
+  /// may be that same account's from the last launch, and the cache only ever
+  /// serves a record whose account matches the signed-in one.
+  void _syncMembershipOwner({bool signedOut = false}) {
+    final owner = _client.auth.currentUser?.id;
+    final previous = _membershipOwner;
+    _membershipOwner = owner;
+    if (account.membershipCache == null) return;
+    if (signedOut || (previous != null && owner != previous)) {
+      unawaited(account.clearMembershipCache());
+    }
   }
 
   void _observeCurrentSession() {
@@ -652,6 +676,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         app: app,
         emailRedirectTo: emailRedirectTo,
         deletionReceipt: wasAccountDeleted,
+        membershipCache: membershipCache,
       ),
       client,
       onDeletedAccount,
