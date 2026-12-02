@@ -99,6 +99,20 @@ echo "flutter \$*" >> "$CALLS"
 echo "\${SHIM_FLUTTER_OUT:-00:01 +3: All tests passed!}"
 exit "\${SHIM_EXIT_FLUTTER:-0}"
 EOF
+# curl answers like the 6 local Edge Functions (unauthenticated POST {}):
+# four JWT-protected -> 401, parental-consent -> 400, store-notifications -> 404
+cat > "$BIN/curl" <<EOF
+#!/usr/bin/env bash
+echo "curl \$*" >> "$CALLS"
+url=""
+for a in "\$@"; do case "\$a" in http*) url="\$a" ;; esac; done
+if [ -n "\${SHIM_EDGE_CODE:-}" ]; then printf '%s' "\$SHIM_EDGE_CODE"; exit 0; fi
+case "\$url" in
+  *motion-parental-consent) printf '400' ;;
+  *motion-store-notifications) printf '404' ;;
+  *) printf '401' ;;
+esac
+EOF
 # psql mimics ON_ERROR_STOP: a "raise exception" file fails ONLY with the flag.
 cat > "$BIN/psql" <<EOF
 #!/usr/bin/env bash
@@ -340,6 +354,16 @@ if [ "$rc" -eq 0 ] && grep -q 'PASS  sql tests: 2/2' "$OUT" \
 else no "test stage should pass with healthy shims (rc=$rc)"; fi
 if no_key_material; then ok "test stage prints and logs no key material"; else
   no "test stage leaked key material into output or logs"
+fi
+if grep -q 'PASS  edge smoke: 6/6' "$OUT" && grep -q '/functions/v1/motion-check-membership' "$CALLS"; then
+  ok "edge smoke: 6/6 functions answered with the expected status (loopback only)"
+else no "edge smoke must probe the 6 functions and report 6/6"; fi
+if ! grep -q '^curl' "$CALLS" || grep '^curl' "$CALLS" | grep -v '127\.0\.0\.1:55321' >/dev/null; then
+  no "edge smoke must call curl, and only against the pinned loopback API"
+else ok "edge smoke only talks to the pinned loopback API"; fi
+SHIM_EDGE_CODE=200 runner test; rc=$?
+if step_failed "$rc" && grep -q 'FAIL  edge smoke' "$OUT"; then ok "edge smoke fails when a function answers an unexpected status"; else
+  no "an unexpected edge status must fail the stage (rc=$rc)"
 fi
 SHIM_FLUTTER_OUT='00:01 +3 ~1: Some tests were skipped' runner test; rc=$?
 if step_failed "$rc" && grep -q 'FAIL  dart' "$OUT"; then ok "test stage fails when the Dart test skips (skip must be 0)"; else
