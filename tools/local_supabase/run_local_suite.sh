@@ -21,6 +21,7 @@
 # No xtrace anywhere: local keys live only in the process environment and every
 # logged line passes through redact().
 set -euo pipefail
+set +x # an inherited xtrace (bash -x, SHELLOPTS) would print the local keys
 
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${LOCAL_SUITE_ROOT:-$(cd "$SELF_DIR/../.." && pwd)}"
@@ -66,15 +67,20 @@ case "$CMD" in
 esac
 
 # ------------------------------------------------------------------- guards
-valid_http() { printf '%s' "$1" | grep -Eq "^http://(127\\.0\\.0\\.1|localhost):$2\$"; }
+# grep anchors match per LINE, so a value with an embedded newline could slip a
+# second line past the check: control characters are rejected first.
+valid_http() {
+  case "$1" in *[[:cntrl:]]*) return 1 ;; esac
+  printf '%s' "$1" | grep -Eq "^http://(127\\.0\\.0\\.1|localhost):$2\$"
+}
 valid_db() {
+  case "$1" in *[[:cntrl:]]*) return 1 ;; esac
   printf '%s' "$1" |
     grep -Eq "^postgres(ql)?://[A-Za-z0-9_.%-]+(:[^@/]*)?@(127\\.0\\.0\\.1|localhost):${DB_PORT}/[A-Za-z0-9_]+\$"
 }
 config_port() { # <section> -> port number from supabase/config.toml, or empty
-  [ -f "$ROOT/supabase/config.toml" ] || return 0
   awk -v sec="[$1]" '
-    /^\[/ { in_sec = ($0 == sec) }
+    /^\[/ { head = $0; sub(/[ \t]*(#.*)?$/, "", head); in_sec = (head == sec) }
     in_sec && /^port[ \t]*=/ { gsub(/[^0-9]/, "", $0); print $0; exit }
   ' "$ROOT/supabase/config.toml"
 }
@@ -85,7 +91,11 @@ DB="${MOTION_LOCAL_DB_URL:-}"
 # The runner, not the caller, chooses the container daemon: a local socket only
 # (default: colima). An ambient DOCKER_HOST/DOCKER_CONTEXT is ignored, so a
 # remote or paid daemon can never be picked up by accident.
-SOCK="${LOCAL_SUITE_DOCKER_SOCK:-$HOME/.colima/default/docker.sock}"
+SOCK="${LOCAL_SUITE_DOCKER_SOCK:-}"
+if [ -z "$SOCK" ]; then
+  [ -n "${HOME:-}" ] || reject "HOME is not set and no LOCAL_SUITE_DOCKER_SOCK was given"
+  SOCK="$HOME/.colima/default/docker.sock"
+fi
 
 guard() {
   local marker want got
@@ -104,10 +114,12 @@ guard() {
   if [ -n "$DB" ]; then
     valid_db "$DB" || reject "database URL must be a loopback URL on port $DB_PORT"
   fi
+  # Fail closed: the ports are read from the root's own config.toml, which must exist.
+  [ -f "$ROOT/supabase/config.toml" ] || reject "supabase/config.toml not found under the suite root (is this a motion-core worktree?)"
   for want in "api:$API_PORT" "db:$DB_PORT" "local_smtp:$MAIL_PORT"; do
     got="$(config_port "${want%%:*}")"
-    if [ -n "$got" ] && [ "$got" != "${want##*:}" ]; then
-      reject "supabase/config.toml [${want%%:*}] port is $got, the runner is pinned to ${want##*:}"
+    if [ "$got" != "${want##*:}" ]; then
+      reject "supabase/config.toml [${want%%:*}] port is '${got:-missing}', the runner is pinned to ${want##*:}"
     fi
   done
 }
@@ -126,7 +138,7 @@ redact() {
     -e 's/sb_(secret|publishable)_[A-Za-z0-9_-]+/<redacted-key>/g' \
     -e 's#(://[^:/@ ]+):[^@/ ]*@#\1:<redacted>@#g' \
     -e 's/((JWT_SECRET|ANON_KEY|SERVICE_ROLE_KEY|PUBLISHABLE_KEY|SECRET_KEY|S3_PROTOCOL_ACCESS_KEY_[A-Z_]*)[=:] *)"?[^" ]+"?/\1<redacted>/g' \
-    -e 's/((anon|service_role|secret|publishable|JWT secret)[A-Za-z _]*(key)?[ :│|]+)[A-Za-z0-9._-]{20,}/\1<redacted>/g'
+    -e 's/(([Aa]non|[Ss]ervice_role|[Ss]ecret|[Pp]ublishable|[Jj][Ww][Tt] [Ss]ecret)[A-Za-z _]*(│|\|):? *)[^ │|]{12,}/\1<redacted>/g'
 }
 [ -z "$LOG_DIR" ] || mkdir -p "$LOG_DIR"
 SUMMARY=()
@@ -182,15 +194,21 @@ run_sql_files() { # PASS/FAIL per file; any failure fails the call
   return "$rc"
 }
 
-migrations_check() {
-  local applied files n_applied n_files
+migrations_check() { # [max_version]: with it, only files up to that version are expected
+  local max="${1:-}" applied files n_applied n_files
   applied="$(psql "$DB" -X -A -t -v ON_ERROR_STOP=1 \
     -c 'select version from supabase_migrations.schema_migrations order by version')" ||
     { echo "FAIL  migrations: cannot read applied versions"; return 1; }
   applied="$(printf '%s\n' "$applied" | sed '/^$/d' | sort)"
-  files="$(ls "$ROOT/supabase/migrations" | sed -n 's/^\([0-9]\{14\}\)_.*\.sql$/\1/p' | sort)"
+  files="$(ls "$ROOT/supabase/migrations" | sed -n 's/^\([0-9]\{14\}\)_.*\.sql$/\1/p' | sort)" ||
+    { echo "FAIL  migrations: cannot list supabase/migrations"; return 1; }
+  [ -z "$max" ] || files="$(printf '%s\n' "$files" | awk -v m="$max" '$1 <= m')"
   n_applied="$(printf '%s\n' "$applied" | sed '/^$/d' | wc -l | tr -d ' ')"
   n_files="$(printf '%s\n' "$files" | sed '/^$/d' | wc -l | tr -d ' ')"
+  if [ "$n_applied" -eq 0 ] || [ "$n_files" -eq 0 ]; then
+    echo "FAIL  migrations applied=$n_applied files=$n_files (an empty list is not a pass)"
+    return 1
+  fi
   if [ "$applied" = "$files" ]; then
     echo "PASS  migrations applied=$n_applied files=$n_files (versions identical)"
   else
@@ -218,34 +236,52 @@ deno_count() { # parse "ok | N passed | M failed" from a deno summary line
   sed -n 's/.*| \([0-9][0-9]*\) passed | \([0-9][0-9]*\) failed.*/\1 \2/p' | tail -1
 }
 
+deno_suite() { # <label> <log-name> <deno test paths...>: >= 1 passed and 0 failed
+  local label="$1" logname="$2" out rc=0 counts p f
+  shift 2
+  out="$(cd "$ROOT" && NO_COLOR=1 deno test --allow-env --allow-net=127.0.0.1 "$@" 2>&1 | redact)" || rc=1
+  [ -z "$LOG_DIR" ] || printf '%s\n' "$out" >"$LOG_DIR/$logname.log"
+  counts="$(printf '%s\n' "$out" | deno_count)"
+  p="${counts%% *}"
+  f="${counts##* }"
+  if [ "$rc" -eq 0 ] && [ -n "$counts" ] && [ "$p" -ge 1 ] && [ "$f" -eq 0 ]; then
+    note "PASS  $label: $p passed, $f failed"
+  else
+    note "FAIL  $label: ${p:-?} passed, ${f:-?} failed (need >= 1 passed and 0 failed)"
+    return 1
+  fi
+}
+
 do_test() {
   local rc=0 out counts n_sql
   load_keys || return 1
   note "== guards: OK (API $API, mailpit $MAIL, db loopback:$DB_PORT)"
   out="$(migrations_check 2>&1)" || rc=1
-  printf '%s\n' "$out" | log_to migrations | sed -n 1p
-  SUMMARY+=("$(printf '%s\n' "$out" | sed -n 1p)")
-  n_sql="$(ls "$ROOT"/supabase/tests/*.sql | wc -l | tr -d ' ')"
+  printf '%s\n' "$out" | log_to migrations >/dev/null
+  note "$(printf '%s\n' "$out" | sed -n 1p)"
+  n_sql="$(ls "$ROOT"/supabase/tests/*.sql 2>/dev/null | wc -l | tr -d ' ')"
   out="$(run_sql_files "$ROOT"/supabase/tests/*.sql 2>&1)" && counts=ok || { counts=fail; rc=1; }
-  printf '%s\n' "$out" | log_to sql-tests
-  SUMMARY+=("$( [ "$counts" = ok ] && echo PASS || echo FAIL )  sql tests: $(printf '%s\n' "$out" | grep -c '^PASS')/$n_sql files PASS")
-  # The canary must FAIL: if it passed, the SQL step would not be executing anything.
-  if out="$(run_sql_files "$CANARY" 2>&1)"; then
+  printf '%s\n' "$out" | log_to sql-tests >/dev/null
+  note "$( [ "$counts" = ok ] && [ "$n_sql" -ge 1 ] && echo PASS || echo FAIL )  sql tests: $(printf '%s\n' "$out" | grep -c '^PASS')/$n_sql files PASS"
+  [ "$n_sql" -ge 1 ] || rc=1
+  # The canary must FAIL through its own exception. If it passed, the SQL step
+  # executes nothing; if it failed for another reason (missing fixture, psql or
+  # database trouble), the gate is not proven either.
+  if [ ! -f "$CANARY" ]; then
+    note "FAIL  canary: fixture missing ($CANARY)"; rc=1
+  elif out="$(run_sql_files "$CANARY" 2>&1)"; then
     note "FAIL  canary: the failing canary PASSED (an uncalled gate looks green)"; rc=1
+  elif printf '%s\n' "$out" | grep -q 'OST-CORE-001 canary'; then
+    printf '%s\n' "$out" | log_to canary >/dev/null
+    note "PASS  canary: the failing canary FAILED through its own exception (SQL step really executes)"
   else
     printf '%s\n' "$out" | log_to canary >/dev/null
-    note "PASS  canary: the failing canary FAILED as it must (SQL step really executes)"
+    note "FAIL  canary: failed for another reason than its own exception (see canary.log)"; rc=1
   fi
   # shellcheck disable=SC2086
-  out="$(cd "$ROOT" && NO_COLOR=1 deno test --allow-env --allow-net=127.0.0.1 $CI_DENO_FILES 2>&1 | redact)" && counts="ok" || counts="fail"
-  [ -z "$LOG_DIR" ] || printf '%s\n' "$out" >"$LOG_DIR/deno-ci.log"
-  note "$( [ "$counts" = ok ] && echo PASS || echo FAIL )  deno CI suite (9 files): $(printf '%s\n' "$out" | deno_count | sed 's/ / passed, /; s/$/ failed/')"
-  [ "$counts" = ok ] || rc=1
+  deno_suite "deno CI suite (9 files)" deno-ci $CI_DENO_FILES || rc=1
   if ls "$ROOT"/supabase/functions/tests/local/*_test.ts >/dev/null 2>&1; then
-    out="$(cd "$ROOT" && NO_COLOR=1 deno test --allow-env --allow-net=127.0.0.1 supabase/functions/tests/local/ 2>&1 | redact)" && counts="ok" || counts="fail"
-    [ -z "$LOG_DIR" ] || printf '%s\n' "$out" >"$LOG_DIR/deno-local.log"
-    note "$( [ "$counts" = ok ] && echo PASS || echo FAIL )  deno local suite: $(printf '%s\n' "$out" | deno_count | sed 's/ / passed, /; s/$/ failed/')"
-    [ "$counts" = ok ] || rc=1
+    deno_suite "deno local suite" deno-local supabase/functions/tests/local/ || rc=1
   else
     note "FAIL  deno local suite: no supabase/functions/tests/local/*_test.ts"; rc=1
   fi
@@ -257,24 +293,33 @@ do_test() {
   local passed skipped
   passed="$(printf '%s\n' "$out" | grep -Eo '\+[0-9]+' | tail -1 | tr -d '+')"
   skipped="$(printf '%s\n' "$out" | grep -Eo '~[0-9]+' | tail -1 | tr -d '~')"
-  if [ "$counts" = ok ] && [ "${skipped:-0}" = "0" ]; then
-    note "PASS  dart local account integration: ${passed:-?} passed, 0 skipped"
+  if [ "$counts" = ok ] && [ -n "$passed" ] && [ "$passed" -ge 1 ] && [ "${skipped:-0}" = "0" ]; then
+    note "PASS  dart local account integration: $passed passed, 0 skipped"
   else
-    note "FAIL  dart local account integration: ${passed:-?} passed, ${skipped:-0} skipped (skip must be 0)"; rc=1
+    note "FAIL  dart local account integration: ${passed:-?} passed, ${skipped:-0} skipped (need >= 1 passed and skip 0)"; rc=1
   fi
   if [ -n "$LOG_DIR" ]; then printf '%s\n' "${SUMMARY[@]}" >"$LOG_DIR/summary.txt"; fi
   return "$rc"
 }
 
 do_upgrade() {
-  local rc=0
+  local rc=0 out
   resolve_db || return 1
   echo "== db reset to prod-equivalent state (--version $PROD_STATE_VERSION)"
-  in_root supabase db reset --local --no-seed --version "$PROD_STATE_VERSION" 2>&1 | log_to upgrade-reset
+  in_root supabase db reset --local --no-seed --version "$PROD_STATE_VERSION" 2>&1 | log_to upgrade-reset ||
+    { echo "FAIL  upgrade: supabase db reset --version failed"; return 1; }
+  # Prove the rehearsal really starts from the prod-equivalent state (not from
+  # a leftover 12/12 database), otherwise `migration up` would be a no-op.
+  out="$(migrations_check "$PROD_STATE_VERSION" 2>&1)" ||
+    { printf '%s\n' "$out"; echo "FAIL  upgrade: after the reset the applied versions are not the prod-equivalent set"; return 1; }
+  printf '%s\n' "$out" | sed 's/^PASS  migrations/PASS  upgrade start state (prod-equivalent): migrations/'
   echo "== migration up --local"
-  in_root supabase migration up --local 2>&1 | log_to upgrade-up
-  migrations_check 2>&1 | log_to upgrade-check || rc=1
-  run_sql_files "$ROOT"/supabase/tests/*.sql 2>&1 | log_to upgrade-sql-tests || rc=1
+  in_root supabase migration up --local 2>&1 | log_to upgrade-up ||
+    { echo "FAIL  upgrade: supabase migration up failed"; return 1; }
+  out="$(migrations_check 2>&1)" || rc=1
+  printf '%s\n' "$out" | log_to upgrade-check
+  out="$(run_sql_files "$ROOT"/supabase/tests/*.sql 2>&1)" || rc=1
+  printf '%s\n' "$out" | log_to upgrade-sql-tests
   return "$rc"
 }
 
@@ -284,7 +329,10 @@ finish() {
   local rc=$?
   if [ "$STACK_STARTED" = 1 ]; then
     STACK_STARTED=0
-    do_down >/dev/null 2>&1 || true
+    if ! do_down >/dev/null 2>&1; then
+      echo "WARN: supabase stop failed - the local stack may still be running (check: docker ps)" >&2
+      [ "$rc" -ne 0 ] || rc=1
+    fi
   fi
   exit "$rc"
 }
