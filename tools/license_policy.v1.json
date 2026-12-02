@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "$note": "Forbidden-license policy of Motion Core (OST-135, decision D-6): GPL, AGPL, LGPL, SSPL and Creative Commons NonCommercial dependencies are not allowed, and neither is a permissive text with an extra restriction beside it. An exception is accepted ONLY for one package + version and ONLY with a reason and a date. This measures license texts of resolved dependencies; it is not legal advice.",
+  "deny": ["GPL-*", "AGPL-*", "LGPL-*", "SSPL-*", "CC-*-NC*", "LicenseRef-restricted-text"],
+  "exceptions": [
+    {"package": "sky_engine", "version": "0.0.0",
+     "reason": "Flutter SDK package; its LICENSE file is the Flutter engine's AGGREGATE notice (many third-party components, some dual-licensed with GPL options) and cannot be classified as one license. It is part of the Flutter SDK toolchain every Flutter package resolves, not a dependency Motion Core chose. The same exception is recorded in the Ostinato license policy.",
+     "date": "2026-12-03"}
+  ]
+}
