@@ -1,5 +1,9 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
 import {
+  rateLimitRefusal,
+  VERIFY_PURCHASE_RATE,
+} from "../_shared/motion_edge_rate_limit.ts";
+import {
   entitlementWriteFromProvider,
   isMotionAppId,
 } from "../_shared/motion_purchase_claim.ts";
@@ -73,6 +77,17 @@ Deno.serve(async (request: Request) => {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
 
+  // Per-user limit (OST-054): before the store is asked or a table is read.
+  const admin = createClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const refused = await rateLimitRefusal(
+    admin,
+    data.user.id,
+    VERIFY_PURCHASE_RATE,
+  );
+  if (refused) return refused;
+
   let verified;
   try {
     verified = body.store === "apple"
@@ -101,9 +116,6 @@ Deno.serve(async (request: Request) => {
     return Response.json({ error: "purchase_not_verified" }, { status: 403 });
   }
 
-  const admin = createClient(url, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
   const { data: existing, error: lookupError } = await admin
     .from("motion_entitlements")
     .select("user_id,app_id,product_id")

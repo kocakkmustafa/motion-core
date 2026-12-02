@@ -218,8 +218,42 @@ function googleServiceAccount(): GoogleServiceAccount {
   return value as GoogleServiceAccount;
 }
 
+// OST-054: the Google access token is cached per isolate (module level) for
+// the service account that asked, until five minutes before it expires, and
+// one in-flight request is shared by concurrent lookups. Only an answer that
+// carries a usable `expires_in` is kept; a failed request is never cached (the
+// shared promise is dropped once it settles, so the next lookup asks again).
+const GOOGLE_TOKEN_MARGIN_SECONDS = 300;
+let cachedGoogleToken:
+  | { account: string; token: string; validUntilMs: number }
+  | null = null;
+let googleTokenRequest: { account: string; promise: Promise<string> } | null =
+  null;
+
 async function googleAccessToken(): Promise<string> {
   const account = googleServiceAccount();
+  if (
+    cachedGoogleToken && cachedGoogleToken.account === account.client_email &&
+    cachedGoogleToken.validUntilMs > Date.now()
+  ) return cachedGoogleToken.token;
+  if (
+    googleTokenRequest && googleTokenRequest.account === account.client_email
+  ) {
+    return googleTokenRequest.promise;
+  }
+  const promise: Promise<string> = requestGoogleAccessToken(account).finally(
+    () => {
+      if (googleTokenRequest?.promise === promise) googleTokenRequest = null;
+    },
+  );
+  googleTokenRequest = { account: account.client_email, promise };
+  return promise;
+}
+
+async function requestGoogleAccessToken(
+  account: GoogleServiceAccount,
+): Promise<string> {
+  const requestedAtMs = Date.now();
   const header = base64Url(new TextEncoder().encode(JSON.stringify({
     alg: "RS256",
     typ: "JWT",
@@ -264,6 +298,18 @@ async function googleAccessToken(): Promise<string> {
     typeof body !== "object" || body === null ||
     !("access_token" in body) || typeof body.access_token !== "string"
   ) throw new Error("Google OAuth token response is invalid");
+  const expiresIn = (body as { expires_in?: unknown }).expires_in;
+  if (
+    typeof expiresIn === "number" && Number.isFinite(expiresIn) &&
+    expiresIn > GOOGLE_TOKEN_MARGIN_SECONDS
+  ) {
+    cachedGoogleToken = {
+      account: account.client_email,
+      token: body.access_token,
+      validUntilMs: requestedAtMs +
+        (expiresIn - GOOGLE_TOKEN_MARGIN_SECONDS) * 1000,
+    };
+  }
   return body.access_token;
 }
 
