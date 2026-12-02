@@ -336,6 +336,57 @@ void main() {
       await persist;
 
       expect(legacy.value, isNull);
+      expect(legacy.persistCalls, 0); // not even attempted (re-review test gap)
+    });
+
+    // Re-review MINOR-1: a hostile/corrupt expires_at must never crash start.
+    test('non-finite expires_at does not throw at initialize', () async {
+      const huge = '{"access_token":"SENTINEL-X","expires_at":1e999}';
+      primary.value = huge;
+      legacy.value = _session(expiresAt: 5);
+      final storage = build();
+      await storage.initialize(); // must not throw
+      expect(storage.outcome, isNotNull);
+      expect(await storage.hasAccessToken(), isTrue);
+    });
+
+    // Re-review MINOR-2: no read-side flip to a legacy that never initialized.
+    test('legacy unusable + primary read fails mid-run: error surfaces', () async {
+      legacy.failInitialize = StateError('legacy down');
+      final storage = build();
+      await storage.initialize();
+      primary.failRead = StateError('keychain locked');
+
+      await expectLater(storage.hasAccessToken(), throwsStateError);
+      await expectLater(storage.accessToken(), throwsStateError);
+      primary.failRead = null;
+      await storage.persistSession(_session()); // still goes to primary
+      expect(primary.value, _session());
+      expect(legacy.persistCalls, 0);
+    });
+
+    // Re-review MINOR-3: the primary failure is not masked by a legacy one.
+    test('sign-out: legacy removal failure does not mask the primary error',
+        () async {
+      final storage = build();
+      await storage.initialize();
+      primary.failRemove = StateError('primary');
+      legacy.failRemove = ArgumentError('legacy');
+
+      await expectLater(storage.removePersistedSession(), throwsStateError);
+    });
+
+    // Re-review NIT: a throwing host callback must not abort initialize.
+    test('a throwing onEvent callback does not abort initialize', () async {
+      legacy.value = _session();
+      final storage = MotionMigratingSessionStorage(
+        primary: primary,
+        legacy: legacy,
+        onEvent: (_) => throw StateError('host callback'),
+      );
+      await storage.initialize();
+      expect(storage.outcome, MotionSessionMigrationOutcome.migrated);
+      expect(primary.value, _session());
     });
 
     // Review MINOR-6: no flip to a legacy store that never initialized.
