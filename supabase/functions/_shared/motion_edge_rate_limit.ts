@@ -1,0 +1,78 @@
+// Per-user rate limit of the store verification endpoints (OST-054).
+//
+// The limit is checked right after authentication and BEFORE any table read
+// or store call, so a refused call costs the stores and the database nothing.
+// One fixed window per (account, endpoint); see
+// migrations/20261202150000_motion_edge_rate_limit.sql.
+
+export interface RateLimit {
+  /** Stored with the counter; at most 40 characters. */
+  readonly endpoint: string;
+  /** Calls let through per window. */
+  readonly limit: number;
+  readonly windowSeconds: number;
+}
+
+// THE values, in one place. They come from the call map of the OST-054 ticket
+// (ESTIMATES, read from the client code, not measured in production): the
+// busiest legitimate flow is about 30 membership checks in 10 minutes (a
+// non-member tapping through paid lessons: three checks per tap) and about 10
+// purchase verifications (five restore taps, two purchases each). Both limits
+// are three times that, because the five apps and a second device of one
+// account share the same window and the frozen apps cannot cache. They are a
+// brake on abuse and runaway clients, not a quota: watch the 429 rate in
+// production and tighten.
+export const CHECK_MEMBERSHIP_RATE: RateLimit = {
+  endpoint: "check-membership",
+  limit: 90,
+  windowSeconds: 600,
+};
+export const VERIFY_PURCHASE_RATE: RateLimit = {
+  endpoint: "verify-purchase",
+  limit: 30,
+  windowSeconds: 600,
+};
+
+/** The minimal admin-client surface used here. */
+export interface RateSlotClient {
+  // deno-lint-ignore no-explicit-any
+  rpc(fn: "motion_edge_rate_slot", args: Record<string, unknown>): any;
+}
+
+/**
+ * Takes one call for the account. Returns null when the request may go on and
+ * the finished 429 response (error "rate_limited" and a whole-second
+ * Retry-After) when it may not. When the limiter itself fails, the request
+ * goes on (fail-open: both endpoints depend on the same database anyway, and
+ * a broken limiter must not lock paying customers out) and one log line
+ * without any data is written.
+ */
+export async function rateLimitRefusal(
+  admin: RateSlotClient,
+  userId: string,
+  rate: RateLimit,
+): Promise<Response | null> {
+  let seconds: unknown;
+  try {
+    const { data, error } = await admin.rpc("motion_edge_rate_slot", {
+      p_user_id: userId,
+      p_endpoint: rate.endpoint,
+      p_limit: rate.limit,
+      p_window_seconds: rate.windowSeconds,
+    });
+    seconds = error ? undefined : data;
+  } catch {
+    seconds = undefined;
+  }
+  if (
+    typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 0
+  ) {
+    console.error(JSON.stringify({ event: "motion_rate_limit_unavailable" }));
+    return null;
+  }
+  if (seconds === 0) return null;
+  return Response.json({ error: "rate_limited" }, {
+    status: 429,
+    headers: { "Retry-After": String(Math.min(seconds, rate.windowSeconds)) },
+  });
+}

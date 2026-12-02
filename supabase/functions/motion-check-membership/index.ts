@@ -7,6 +7,10 @@ import {
   refreshStoredEntitlement,
   type StoredEntitlement,
 } from "../_shared/motion_entitlement_refresh.ts";
+import {
+  CHECK_MEMBERSHIP_RATE,
+  rateLimitRefusal,
+} from "../_shared/motion_edge_rate_limit.ts";
 import { reviewGrantIsActive } from "../_shared/motion_review_access.ts";
 import { motionPlusTrialUsed } from "../_shared/motion_trial_ledger.ts";
 
@@ -49,6 +53,13 @@ Deno.serve(async (request: Request) => {
   const admin = createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  // Per-user limit (OST-054): before any table read or store call.
+  const refused = await rateLimitRefusal(
+    admin,
+    data.user.id,
+    CHECK_MEMBERSHIP_RATE,
+  );
+  if (refused) return refused;
   const now = new Date();
   const { data: reviewGrant, error: reviewLookupError } = await admin
     .from("motion_store_review_access")
