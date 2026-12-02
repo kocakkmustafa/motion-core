@@ -1,11 +1,11 @@
-// Baseline of motion-check-membership TODAY, against the real local stack
-// (OST-CORE-001). OST-054 (per-user limit) and OST-083 (server TTL cache) are
-// built on top of these facts and must keep the unchanged ones green:
+// Baseline of motion-check-membership against the real local stack
+// (OST-CORE-001, extended by OST-083):
 //   * unauthenticated / invalid token -> 401, wrong method -> 405;
 //   * an account without store rows -> {active:false, anyActive:false,
 //     motionPlusTrialAvailable:true} and ZERO store lookups;
-//   * an account with one stored row asks the store EVERY call (no cache yet:
-//     two calls = two lookups), which is exactly what OST-083 will change.
+//   * a stored row whose verification is older than the server TTL (60 s) asks
+//     the store on EVERY call (two calls = two lookups); a row verified inside
+//     the TTL is answered from the row (see membership_ttl_local_test.ts).
 import {
   assertEquals,
   createTestUser,
@@ -75,7 +75,7 @@ Deno.test("membership: account without store rows asks no store", async () => {
   }
 });
 
-Deno.test("membership: one stored row asks the store on every call (no cache)", async () => {
+Deno.test("membership: a stored row older than the TTL asks the store on every call", async () => {
   const user = await createTestUser(env);
   guard.calls.clear();
   guard.stub(
@@ -91,7 +91,8 @@ Deno.test("membership: one stored row asks the store on every call (no cache)", 
       original_transaction_id: `fixture-token-${crypto.randomUUID()}`,
       state: "active",
       expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
-      verified_at: new Date().toISOString(),
+      // Two minutes old: beyond the 60 s server TTL, so every call asks.
+      verified_at: new Date(Date.now() - 120_000).toISOString(),
     });
     for (const round of [1, 2]) {
       const response = await call(user.accessToken);
@@ -104,7 +105,7 @@ Deno.test("membership: one stored row asks the store on every call (no cache)", 
       assertEquals(
         guard.calls.get("androidpublisher.googleapis.com"),
         round,
-        `round ${round}: one Play lookup per call, accumulating (no cache)`,
+        `round ${round}: one Play lookup per call, accumulating (stale row)`,
       );
     }
     assertEquals(guard.blocked, [], "no unexpected outbound host");

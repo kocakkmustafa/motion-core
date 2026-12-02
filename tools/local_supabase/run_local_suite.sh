@@ -40,7 +40,7 @@ EXCLUDED_SERVICES="realtime,storage-api,imgproxy,studio,postgres-meta,logflare,v
 PROD_STATE_VERSION="20261029120000" # 11th migration = prod's count (HOLD-045)
 # The two lists below are copies of .github/workflows/ci.yml lines; the guard
 # test fails when they drift.
-CI_DENO_FILES="supabase/functions/_shared/motion_purchase_claim_test.ts supabase/functions/_shared/motion_entitlement_refresh_test.ts supabase/functions/_shared/motion_smtp_test.ts supabase/functions/_shared/motion_store_provider_test.ts supabase/functions/_shared/motion_review_access_test.ts supabase/functions/tests/deletion_contract_test.ts supabase/functions/tests/parental_consent_contract_test.ts supabase/functions/tests/store_notifications_test.ts supabase/functions/tests/trial_ledger_test.ts supabase/functions/tests/store_rate_limit_test.ts"
+CI_DENO_FILES="supabase/functions/_shared/motion_purchase_claim_test.ts supabase/functions/_shared/motion_entitlement_refresh_test.ts supabase/functions/_shared/motion_smtp_test.ts supabase/functions/_shared/motion_store_provider_test.ts supabase/functions/_shared/motion_review_access_test.ts supabase/functions/tests/deletion_contract_test.ts supabase/functions/tests/parental_consent_contract_test.ts supabase/functions/tests/store_notifications_test.ts supabase/functions/tests/trial_ledger_test.ts supabase/functions/tests/store_rate_limit_test.ts supabase/functions/_shared/motion_membership_ttl_test.ts"
 CI_DENO_CHECK="supabase/functions/motion-verify-purchase/index.ts supabase/functions/motion-check-membership/index.ts supabase/functions/motion-delete-account/index.ts supabase/functions/motion-parental-consent/index.ts supabase/functions/motion-store-notifications/index.ts supabase/functions/motion-offer-eligibility/index.ts"
 # Floors (today's counts): a deleted or silently skipped test must not stay green.
 DENO_CI_MIN=95
@@ -358,7 +358,7 @@ do_test() {
   fi
   if out="$(edge_smoke 2>&1)"; then note "$out"; else note "$(printf '%s\n' "$out" | sed -n 1p)"; printf '%s\n' "$out" | sed 1d; rc=1; fi
   # shellcheck disable=SC2086
-  deno_suite "deno CI suite (10 files)" deno-ci "$DENO_CI_MIN" $CI_DENO_FILES || rc=1
+  deno_suite "deno CI suite (11 files)" deno-ci "$DENO_CI_MIN" $CI_DENO_FILES || rc=1
   if ls "$ROOT"/supabase/functions/tests/local/*_test.ts >/dev/null 2>&1; then
     deno_suite "deno local suite" deno-local "$DENO_LOCAL_MIN" supabase/functions/tests/local/ || rc=1
   else

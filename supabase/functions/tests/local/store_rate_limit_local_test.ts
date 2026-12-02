@@ -165,7 +165,9 @@ Deno.test("rate limit: a refused check-membership call never reaches the store",
       original_transaction_id: `fixture-token-${crypto.randomUUID()}`,
       state: "active",
       expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
-      verified_at: new Date().toISOString(),
+      // Older than the 60 s membership TTL (OST-083): a row verified moments
+      // ago is answered from the database without asking the store at all.
+      verified_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
     });
     const outcomes = await burst(
       3 * MEMBERSHIP_LIMIT,
@@ -182,6 +184,66 @@ Deno.test("rate limit: a refused check-membership call never reaches the store",
       "exactly one Play lookup per let-through call, none for the refused",
     );
     assertRefused(outcomes, "check-membership with a stored row");
+  } finally {
+    await deleteTestUser(env, user);
+  }
+});
+
+Deno.test("rate limit: a freshly verified row answers without the store and still counts against the limit (OST-083)", async () => {
+  // Design: the per-user limit sits IN FRONT of the 60 s membership TTL. A call
+  // the limiter lets through consumes one slot whether the row or the store
+  // answers it; a refused call consumes none and reaches neither. The TTL saves
+  // store lookups, it does not widen the limit.
+  const user = await createTestUser(env);
+  guard.calls.clear();
+  guard.stub(
+    PLAY_HOST,
+    () => Response.json({ error: "fixture_unavailable" }, { status: 503 }),
+  );
+  try {
+    await rest(env, "POST", "motion_entitlements", {
+      user_id: user.id,
+      app_id: "jablab",
+      store: "google",
+      product_id: "jablab_individual",
+      original_transaction_id: `fixture-token-${crypto.randomUUID()}`,
+      state: "active",
+      expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
+      verified_at: new Date().toISOString(), // inside the 60 s TTL
+    });
+    const outcomes = await burst(
+      3 * MEMBERSHIP_LIMIT,
+      MEMBERSHIP_LIMIT,
+      () => checkMembership(user.accessToken),
+    );
+    assertEquals(
+      count(outcomes, 200),
+      MEMBERSHIP_LIMIT,
+      "let through, answered from the stored row",
+    );
+    assertEquals(
+      count(outcomes, 429),
+      2 * MEMBERSHIP_LIMIT,
+      "refused (the limiter is still in front)",
+    );
+    assertEquals(
+      outcomes.filter((o) => o.status === 200).every((o) =>
+        (o.body as { active?: unknown } | null)?.active === true
+      ),
+      true,
+      "every let-through call answers active from the row",
+    );
+    assertEquals(
+      guard.calls.get(PLAY_HOST) ?? 0,
+      0,
+      "the store is never asked for a row verified moments ago",
+    );
+    assertEquals(
+      await counterRows(user),
+      [{ endpoint: "check-membership", count: MEMBERSHIP_LIMIT }],
+      "each answered call consumed one slot, no refused call did",
+    );
+    assertRefused(outcomes, "check-membership with a fresh row");
   } finally {
     await deleteTestUser(env, user);
   }

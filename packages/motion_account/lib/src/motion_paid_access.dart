@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'membership_cache_calls.dart';
 import 'motion_account_client.dart';
 import 'motion_account_localizations.dart';
 import 'motion_membership_page.dart';
@@ -87,6 +88,8 @@ Future<bool> requireMotionPaidAccess(
     ),
   );
   if (!context.mounted || account.currentUser?.id != userId) return false;
+  // The page may have verified a purchase: ask the server, not the cache.
+  dropMembershipCache(account);
   return await check() == true;
 }
 
