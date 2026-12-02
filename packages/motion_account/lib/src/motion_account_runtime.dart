@@ -10,6 +10,22 @@ import 'motion_auth_callback.dart';
 
 enum MotionIdentityPhase { signedOut, verifying, verified, unavailable }
 
+/// Supabase Auth options of the Motion account (OST-058). [sessionStorage] is
+/// OPT-IN: null leaves `localStorage` unset, so Supabase keeps its own default
+/// storage exactly as before. Only a host that passes one changes where the
+/// session is persisted.
+@visibleForTesting
+FlutterAuthClientOptions motionAuthOptions({
+  required Uri redirect,
+  LocalStorage? sessionStorage,
+}) {
+  return FlutterAuthClientOptions(
+    authFlowType: AuthFlowType.pkce,
+    detectSessionInUriPredicate: (uri) => isMotionAuthCallback(uri, redirect),
+    localStorage: sessionStorage,
+  );
+}
+
 class _IdentityVerificationNotifier extends ChangeNotifier {
   int _pulseDepth = 0;
   bool _closeRequested = false;
@@ -624,6 +640,13 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     required Future<void> Function(String userId) onDeletedAccount,
     required Future<Iterable<String>> Function() localAccountIds,
     MotionMembershipCache? membershipCache,
+
+    /// Where Supabase persists the session. Null (default) keeps Supabase's
+    /// own storage, unchanged for every existing app. A host that wants the
+    /// session elsewhere (for example the iOS Keychain) passes its own
+    /// [LocalStorage]; see [MotionMigratingSessionStorage] for the one-time,
+    /// loss-free move from the old store.
+    LocalStorage? sessionStorage,
   }) async {
     final server = Uri.tryParse(url);
     final redirect = Uri.tryParse(emailRedirectTo);
@@ -645,10 +668,9 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     final supabase = await Supabase.initialize(
       url: url,
       publishableKey: publishableKey,
-      authOptions: FlutterAuthClientOptions(
-        authFlowType: AuthFlowType.pkce,
-        detectSessionInUriPredicate: (uri) =>
-            isMotionAuthCallback(uri, redirect),
+      authOptions: motionAuthOptions(
+        redirect: redirect,
+        sessionStorage: sessionStorage,
       ),
     );
     final client = supabase.client;
