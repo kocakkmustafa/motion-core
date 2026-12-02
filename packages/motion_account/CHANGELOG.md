@@ -6,6 +6,8 @@ Additive, opt-in session storage. Defaults keep Supabase's own storage exactly.
 
 - `MotionAccountRuntime.initialize(..., LocalStorage? sessionStorage)`: null (default) leaves Supabase's default storage untouched; only a host that passes one changes where the session is persisted.
 - New pure-Dart `MotionMigratingSessionStorage(primary:, legacy:, onEvent:)` and `MotionSessionMigrationOutcome`: moves a session from the old store to the host's store once (write, read back, compare, only then clear the old copy), discards a corrupt old record, and falls back to the old store when the new one fails so a session is never lost. Core adds no platform dependency; the host supplies the `LocalStorage` (for example Keychain-backed).
+- When both stores hold a usable session (a fallback write can leave the primary copy older, even revoked), the later `expires_at` wins; a garbage record never overrides a usable one; a sign-out that starts while a persist is failing wins; `primary_remove_failed` is reported.
+- `motionLegacySessionKey(url)`: the key Supabase's default storage uses (`sb-<first host label>-auth-token`), for hosts that build their own legacy store.
 - Not covered: the PKCE code verifier (short-lived, single use) keeps its Supabase default storage.
 
 ## 0.9.0

@@ -2,10 +2,16 @@ import 'dart:convert';
 
 import 'package:supabase_flutter/supabase_flutter.dart' show LocalStorage;
 
+/// The key supabase_flutter 2.17.2 uses for its default (legacy) session
+/// record: `sb-<first host label>-auth-token`. A host that builds its own
+/// legacy store must use exactly this key, or the old session is not found.
+String motionLegacySessionKey(String supabaseUrl) =>
+    'sb-${Uri.parse(supabaseUrl).host.split('.').first}-auth-token';
+
 /// How [MotionMigratingSessionStorage.initialize] ended. Names only; it never
 /// carries a session value.
 enum MotionSessionMigrationOutcome {
-  /// The primary store already held the session (second launch onwards).
+  /// The primary store already held the (newest) session.
   alreadyMigrated,
 
   /// The old record was copied to the primary store, verified by a read-back,
@@ -15,7 +21,7 @@ enum MotionSessionMigrationOutcome {
   /// Neither store held a session.
   nothingToMigrate,
 
-  /// The old record was not a usable session; it was dropped, not copied.
+  /// A record was not a usable session; it was dropped, not copied.
   corruptDiscarded,
 
   /// The primary store failed. The legacy store stays authoritative for this
@@ -30,7 +36,11 @@ enum MotionSessionMigrationOutcome {
 ///
 /// Order of safety: the record is written to [primary], read back and compared
 /// BEFORE [legacy] is cleared. Any [primary] failure switches this instance to
-/// [legacy] for the rest of the run instead of dropping the session.
+/// [legacy] for the rest of the run instead of dropping the session. Because a
+/// fallback write can leave [primary] holding an older (possibly revoked)
+/// session, when both stores hold a usable session the one with the later
+/// `expires_at` wins; with no usable comparison, [primary] wins. A record that
+/// is not a usable session never overrides a usable one.
 ///
 /// No method here ever writes a session value to a log, an event or an error
 /// message. [onEvent] receives fixed lowercase codes only.
@@ -48,7 +58,11 @@ class MotionMigratingSessionStorage extends LocalStorage {
   final void Function(String code)? onEvent;
 
   bool _fallback = false;
+
+  /// False only when the legacy store failed to initialize. A single failed
+  /// legacy read does not set it, so sign-out still clears the legacy copy.
   bool _legacyUsable = true;
+  int _removeGeneration = 0;
   MotionSessionMigrationOutcome? _outcome;
 
   /// Set once [initialize] has finished.
@@ -71,6 +85,9 @@ class MotionMigratingSessionStorage extends LocalStorage {
 
   @override
   Future<void> initialize() async {
+    _fallback = false;
+    _legacyUsable = true;
+    _outcome = null;
     try {
       await primary.initialize();
     } catch (_) {
@@ -91,45 +108,60 @@ class MotionMigratingSessionStorage extends LocalStorage {
   }
 
   Future<MotionSessionMigrationOutcome> _migrate() async {
-    final bool primaryHas;
+    // Primary: present, and if present, usable?
+    String? primaryRecord;
+    bool primaryHas;
     try {
       primaryHas = await primary.hasAccessToken();
+      if (primaryHas) primaryRecord = await primary.accessToken();
     } catch (_) {
       _fallBackTo('primary_read_failed');
       return MotionSessionMigrationOutcome.fellBackToLegacy;
     }
+    final primaryUsable = primaryRecord != null && _isUsableSession(primaryRecord);
 
-    bool legacyHas = false;
+    // Legacy: usable record, garbage record, or none/unreadable.
+    String? legacyRecord;
+    var legacyGarbage = false;
     if (_legacyUsable) {
       try {
-        legacyHas = await legacy.hasAccessToken();
+        if (await legacy.hasAccessToken()) {
+          final record = await legacy.accessToken();
+          if (record != null && _isUsableSession(record)) {
+            legacyRecord = record;
+          } else {
+            legacyGarbage = true;
+          }
+        }
       } catch (_) {
-        _legacyUsable = false;
-        _emit('legacy_unavailable');
+        _emit('legacy_read_failed');
       }
     }
 
-    if (primaryHas) {
-      // Primary wins and is never overwritten; a leftover legacy copy goes.
-      if (legacyHas) await _removeLegacyQuietly();
+    if (primaryUsable) {
+      if (legacyRecord != null && _isNewer(legacyRecord, primaryRecord)) {
+        // Fallback write after a primary failure: legacy is the newer session.
+        return _copyToPrimary(legacyRecord);
+      }
+      if (legacyRecord != null || legacyGarbage) await _removeLegacyQuietly();
       return MotionSessionMigrationOutcome.alreadyMigrated;
     }
-    if (!legacyHas) return MotionSessionMigrationOutcome.nothingToMigrate;
 
-    final String? record;
-    try {
-      record = await legacy.accessToken();
-    } catch (_) {
-      _legacyUsable = false;
-      _emit('legacy_unavailable');
-      return MotionSessionMigrationOutcome.nothingToMigrate;
+    if (legacyRecord != null) {
+      // A garbage primary record (if any) is overwritten by the copy.
+      return _copyToPrimary(legacyRecord);
     }
-    if (record == null || !_isUsableSession(record)) {
-      _emit('legacy_corrupt_discarded');
-      await _removeLegacyQuietly();
+    if (primaryHas || legacyGarbage) {
+      _emit('corrupt_discarded');
+      if (primaryHas) await _removePrimaryQuietly();
+      if (legacyGarbage) await _removeLegacyQuietly();
       return MotionSessionMigrationOutcome.corruptDiscarded;
     }
+    return MotionSessionMigrationOutcome.nothingToMigrate;
+  }
 
+  /// Write to primary, read back, compare; only then clear legacy.
+  Future<MotionSessionMigrationOutcome> _copyToPrimary(String record) async {
     try {
       await primary.persistSession(record);
       final readBack = await primary.accessToken();
@@ -153,14 +185,30 @@ class MotionMigratingSessionStorage extends LocalStorage {
   /// A session worth keeping: a JSON object with a non-empty `access_token`.
   /// Anything else could not have been restored by Supabase either.
   static bool _isUsableSession(String record) {
+    final decoded = _decode(record);
+    final token = decoded?['access_token'];
+    return token is String && token.isNotEmpty;
+  }
+
+  static Map<dynamic, dynamic>? _decode(String record) {
     try {
       final decoded = jsonDecode(record);
-      if (decoded is! Map) return false;
-      final token = decoded['access_token'];
-      return token is String && token.isNotEmpty;
+      return decoded is Map ? decoded : null;
     } on FormatException {
-      return false;
+      return null;
     }
+  }
+
+  static int? _expiresAt(String record) {
+    final value = _decode(record)?['expires_at'];
+    return value is num ? value.toInt() : null;
+  }
+
+  /// True only when both carry `expires_at` and [candidate] is strictly later.
+  static bool _isNewer(String candidate, String than) {
+    final a = _expiresAt(candidate);
+    final b = _expiresAt(than);
+    return a != null && b != null && a > b;
   }
 
   Future<void> _removeLegacyQuietly() async {
@@ -203,11 +251,17 @@ class MotionMigratingSessionStorage extends LocalStorage {
 
   @override
   Future<void> persistSession(String persistSessionString) async {
+    final generation = _removeGeneration;
     if (!_fallback) {
       try {
         await primary.persistSession(persistSessionString);
         return;
       } catch (_) {
+        // A sign-out that started meanwhile wins: never write the old
+        // session to legacy after it.
+        if (generation != _removeGeneration) return;
+        // No usable legacy store to fall back to: surface the failure.
+        if (!_legacyUsable) rethrow;
         _fallBackTo('primary_write_failed');
       }
     }
@@ -216,6 +270,7 @@ class MotionMigratingSessionStorage extends LocalStorage {
 
   @override
   Future<void> removePersistedSession() async {
+    _removeGeneration++;
     // Sign-out must clear both copies. Legacy is always attempted; a primary
     // failure is reported to the caller only after that.
     Object? primaryError;
@@ -225,9 +280,10 @@ class MotionMigratingSessionStorage extends LocalStorage {
     } catch (error, stack) {
       primaryError = error;
       primaryStack = stack;
+      _emit('primary_remove_failed');
     }
     if (_legacyUsable) await legacy.removePersistedSession();
-    if (primaryError != null && !_fallback) {
+    if (primaryError != null) {
       Error.throwWithStackTrace(primaryError, primaryStack!);
     }
   }
