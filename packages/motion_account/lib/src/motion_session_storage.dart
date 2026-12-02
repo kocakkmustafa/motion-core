@@ -74,7 +74,13 @@ class MotionMigratingSessionStorage extends LocalStorage {
     return value;
   }
 
-  void _emit(String code) => onEvent?.call(code);
+  void _emit(String code) {
+    try {
+      onEvent?.call(code);
+    } catch (_) {
+      // A host callback must never abort storage operations.
+    }
+  }
 
   LocalStorage get _active => _fallback ? legacy : primary;
 
@@ -201,7 +207,9 @@ class MotionMigratingSessionStorage extends LocalStorage {
 
   static int? _expiresAt(String record) {
     final value = _decode(record)?['expires_at'];
-    return value is num ? value.toInt() : null;
+    // A non-finite number (e.g. 1e999) has no usable expiry and toInt() would
+    // throw on it: treat it as unknown.
+    return value is num && value.isFinite ? value.toInt() : null;
   }
 
   /// True only when both carry `expires_at` and [candidate] is strictly later.
@@ -232,7 +240,8 @@ class MotionMigratingSessionStorage extends LocalStorage {
     try {
       return await _active.hasAccessToken();
     } catch (_) {
-      if (_fallback) rethrow;
+      // No flip to a legacy store that never initialized.
+      if (_fallback || !_legacyUsable) rethrow;
       _fallBackTo('primary_read_failed');
       return legacy.hasAccessToken();
     }
@@ -243,7 +252,7 @@ class MotionMigratingSessionStorage extends LocalStorage {
     try {
       return await _active.accessToken();
     } catch (_) {
-      if (_fallback) rethrow;
+      if (_fallback || !_legacyUsable) rethrow;
       _fallBackTo('primary_read_failed');
       return legacy.accessToken();
     }
@@ -282,7 +291,16 @@ class MotionMigratingSessionStorage extends LocalStorage {
       primaryStack = stack;
       _emit('primary_remove_failed');
     }
-    if (_legacyUsable) await legacy.removePersistedSession();
+    if (_legacyUsable) {
+      try {
+        await legacy.removePersistedSession();
+      } catch (_) {
+        // Reported by the primary error below when there is one; otherwise
+        // the legacy failure itself is the one to surface.
+        if (primaryError == null) rethrow;
+        _emit('legacy_cleanup_failed');
+      }
+    }
     if (primaryError != null) {
       Error.throwWithStackTrace(primaryError, primaryStack!);
     }
