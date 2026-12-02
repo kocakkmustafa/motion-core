@@ -307,17 +307,39 @@ Deno.test("OST-083: the stored answer follows the refresh rule (state and expiry
   assert(grants({ state: "grace" }) === true, "grace");
   assert(grants({ state: "expired" }) === false, "expired never grants");
   assert(
-    grants({ expires_at: "2026-12-02T11:59:59.000Z" }) === false,
-    "an active row past its expiry does not grant",
-  );
-  assert(
-    grants({ expires_at: "2026-12-02T12:00:00.000Z" }) === false,
-    "expiry exactly now does not grant (the refresh rule is a strict future)",
-  );
-  assert(
     grants({ expires_at: "2026-12-02T12:00:00.001Z" }) === true,
     "expiry one millisecond ahead grants",
   );
+  // An expired row stays "no" (the store itself just said so) whatever its date.
+  assert(
+    grants({ state: "expired", expires_at: "2026-12-02T11:00:00.000Z" }) ===
+      false,
+    "an expired row past its expiry",
+  );
+  assert(
+    grants({ state: "expired", expires_at: "2026-12-09T12:00:00.000Z" }) ===
+      false,
+    "an expired row never grants, even with a future date",
+  );
+});
+
+Deno.test("OST-083: an active or grace row past its expiry goes back to the store", () => {
+  // The row contradicts itself (renewal due, not yet recorded): only the store
+  // can tell a renewal from a lapse, so a stored "no" is not trusted.
+  for (const state of ["active", "grace"]) {
+    for (
+      const expires of [
+        "2026-12-02T11:59:59.000Z", // a second ago
+        "2026-12-02T12:00:00.000Z", // exactly now (the refresh rule is a strict future)
+      ]
+    ) {
+      same(
+        decideMembershipRow(stored({ state, expires_at: expires }), NOW),
+        { action: "refresh" },
+        `${state} expiring ${expires}`,
+      );
+    }
+  }
 });
 
 Deno.test("OST-083: anything unexpected about the row goes to the store", () => {
@@ -413,7 +435,7 @@ Deno.test("OST-083: the stored answer respects the requested app", async () => {
   assert(playCount() === 0, `no store lookup: ${playCount()}`);
 });
 
-Deno.test("OST-083: an expired or lapsed row inside the TTL answers inactive without the store", async () => {
+Deno.test("OST-083: an expired row inside the TTL answers inactive without the store", async () => {
   reset();
   rows = [
     row({
@@ -427,9 +449,20 @@ Deno.test("OST-083: an expired or lapsed row inside the TTL answers inactive wit
     anyActive: false,
     motionPlusTrialAvailable: true,
   }, "expired row");
-  rows = [row({ expires_at: isoAgo(SECOND), verified_at: isoAgo(5 * SECOND) })];
-  same((await check()).body.active, false, "active row past its expiry");
   assert(playCount() === 0, `no store lookup: ${playCount()}`);
+});
+
+Deno.test("OST-083: an active row past its expiry is asked of the store, so a renewal is seen", async () => {
+  reset();
+  // Renewal due a second ago, verified 30 s ago, the notification not yet in:
+  // the store knows the subscription renewed.
+  rows = [
+    row({ expires_at: isoAgo(SECOND), verified_at: isoAgo(30 * SECOND) }),
+  ];
+  const { status, body } = await check();
+  assert(status === 200, `status ${status}`);
+  assert(playCount() === 1, `the store is asked: ${playCount()}`);
+  assert(body.active === true, "the renewal is seen, the paying user stays in");
 });
 
 Deno.test("OST-083: a missing or implausible verified_at still asks the store", async () => {
@@ -449,7 +482,12 @@ Deno.test("OST-083: with two rows only the stale one asks the store", async () =
       original_transaction_id: "fresh-1",
       verified_at: isoAgo(5 * SECOND),
     }),
-    row({ original_transaction_id: "stale-1", verified_at: isoAgo(HOUR) }),
+    row({
+      original_transaction_id: "stale-1",
+      app_id: "motion_plus",
+      product_id: "jablab_motion_plus",
+      verified_at: isoAgo(HOUR),
+    }),
   ];
   const { status } = await check();
   assert(status === 200, `status ${status}`);

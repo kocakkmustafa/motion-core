@@ -165,7 +165,9 @@ Deno.test("rate limit: a refused check-membership call never reaches the store",
       original_transaction_id: `fixture-token-${crypto.randomUUID()}`,
       state: "active",
       expires_at: new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString(),
-      verified_at: new Date().toISOString(),
+      // Older than the 60 s membership TTL (OST-083): a row verified moments
+      // ago is answered from the database without asking the store at all.
+      verified_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
     });
     const outcomes = await burst(
       3 * MEMBERSHIP_LIMIT,

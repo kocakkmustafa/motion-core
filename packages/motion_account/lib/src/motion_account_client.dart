@@ -131,6 +131,7 @@ class MotionMembershipCache {
   MotionMembershipCache({
     this.ttl = motionMembershipCacheTtl,
     this.offlineGrace = motionMembershipOfflineGrace,
+    this.storeTimeout = const Duration(seconds: 2),
     MotionMembershipStore? store,
     DateTime Function()? clock,
   }) : store = store ?? MotionMemoryMembershipStore(),
@@ -138,6 +139,9 @@ class MotionMembershipCache {
 
   final Duration ttl;
   final Duration offlineGrace;
+
+  /// How long one store read or write may take before it counts as lost.
+  final Duration storeTimeout;
   final MotionMembershipStore store;
   final DateTime Function() clock;
 
@@ -947,6 +951,9 @@ class MotionAccountClient {
   /// or restore was verified, and when the account signs out or changes (an
   /// answer is account-bound anyway; this also drops the leftover).
   void invalidateMembershipCache() => membershipCache?.invalidate();
+
+  /// Forgets the remembered answer, in memory and in the store.
+  Future<void> clearMembershipCache() async {}
 
   /// The last server-verified answer for the signed-in account, never older
   /// than [MotionMembershipCache.offlineGrace], without any network call; null

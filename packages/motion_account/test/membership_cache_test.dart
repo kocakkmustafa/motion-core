@@ -14,10 +14,12 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:motion_account/motion_account.dart';
+import 'package:motion_entitlements/motion_entitlements.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 const _alice = '00000000-0000-4000-8000-0000000000a1';
@@ -85,11 +87,177 @@ class _FlakyStore implements MotionMembershipStore {
   Future<void> clear() async => record = null;
 }
 
+/// A store whose first read waits until the test lets it go.
+class _GatedStore implements MotionMembershipStore {
+  final _gate = Completer<void>();
+  MotionMembershipRecord? record;
+
+  void release() => _gate.complete();
+
+  @override
+  Future<MotionMembershipRecord?> read() async {
+    await _gate.future;
+    return record;
+  }
+
+  @override
+  Future<void> write(MotionMembershipRecord value) async => record = value;
+
+  @override
+  Future<void> clear() async => record = null;
+}
+
+/// Records which membership calls the Core page and gate make; answers are
+/// scripted (the cache logic itself is tested above with a real client).
+class _FlowAccount extends MotionAccountClient {
+  _FlowAccount(SupabaseClient client)
+    : super(
+        supabase: client,
+        app: MotionApp.ostinato,
+        emailRedirectTo: 'com.yulalab.ostinato://auth/callback',
+      );
+
+  final events = <String>[];
+  var activeNow = false;
+
+  @override
+  Future<MotionMembershipStatus> membershipStatus() async {
+    events.add('status');
+    return MotionMembershipStatus(active: activeNow, anyActive: activeNow);
+  }
+
+  @override
+  Future<MotionMembershipStatus> refreshMembershipStatus() async {
+    events.add('refresh');
+    return MotionMembershipStatus(active: activeNow, anyActive: activeNow);
+  }
+
+  @override
+  void invalidateMembershipCache() => events.add('invalidate');
+
+  @override
+  Future<MotionAgeStatus> ageStatus() async => const MotionAgeStatus(
+    declaration: MotionAgeDeclaration(
+      birthYear: 1990,
+      birthMonth: 1,
+      countryCode: 'TR',
+      policyVersion: MotionAgePolicy.version,
+    ),
+    consent: MotionParentalConsent.none,
+  );
+}
+
+class _PageStore implements PurchaseAdapter {
+  final changes = StreamController<StorePurchaseUpdate>.broadcast(sync: true);
+  StoreProductRef? purchased;
+
+  @override
+  Stream<StorePurchaseUpdate> get updates => changes.stream;
+
+  @override
+  Future<List<StoreProductRef>> fetchProducts(List<String> productIds) async =>
+      const [_offer];
+
+  @override
+  Future<void> startPurchase(StoreProductRef offer) async => purchased = offer;
+
+  @override
+  Future<void> restore() async {}
+
+  @override
+  Future<void> complete(StorePurchaseUpdate update) async {}
+}
+
+class _GrantServer implements ServerAdapter {
+  @override
+  Future<EntitlementStatus?> verify(StorePurchaseEvidence evidence) async =>
+      EntitlementStatus(
+        state: PurchaseState.entitled,
+        userId: _alice,
+        appId: 'ostinato',
+        productId: evidence.productId,
+        expiresAt: DateTime.now().toUtc().add(const Duration(days: 1)),
+        lastVerifiedAt: DateTime.now().toUtc(),
+        source: EntitlementSource.server,
+      );
+}
+
+const _offer = StoreProductRef(
+  productId: 'ostinato_individual',
+  platform: StorePlatform.android,
+  planId: 'monthly',
+  localizedPrice: '\$9.90',
+);
+
+Future<_FlowAccount> _flowAccount() async {
+  final client = SupabaseClient(
+    'https://motion.example.invalid',
+    'public-test-key',
+    authOptions: const AuthClientOptions(autoRefreshToken: false),
+  );
+  await client.auth.setInitialSession(_session(_alice));
+  return _FlowAccount(client);
+}
+
+/// A store that never answers (a locked keychain, a stuck disk).
+class _HangingStore implements MotionMembershipStore {
+  _HangingStore({this.hangRead = false, this.hangWrite = false});
+
+  final bool hangRead;
+  final bool hangWrite;
+
+  @override
+  Future<MotionMembershipRecord?> read() =>
+      hangRead ? Completer<MotionMembershipRecord?>().future : Future.value();
+
+  @override
+  Future<void> write(MotionMembershipRecord record) =>
+      hangWrite ? Completer<void>().future : Future.value();
+
+  @override
+  Future<void> clear() async {}
+}
+
+/// A host that only overrides the plain read (no cache at all).
+class _PlainAccount extends MotionAccountClient {
+  _PlainAccount(SupabaseClient client)
+    : super(
+        supabase: client,
+        app: MotionApp.ostinato,
+        emailRedirectTo: 'com.yulalab.ostinato://auth/callback',
+      );
+
+  var reads = 0;
+
+  @override
+  Future<MotionMembershipStatus> membershipStatus() async {
+    reads++;
+    return const MotionMembershipStatus(active: true, anyActive: true);
+  }
+}
+
+Future<_PlainAccount> _plainAccount() async {
+  final client = SupabaseClient(
+    'https://motion.example.invalid',
+    'public-test-key',
+    authOptions: const AuthClientOptions(autoRefreshToken: false),
+    httpClient: MockClient((_) async => http.Response('', 500)),
+  );
+  addTearDown(client.dispose);
+  await client.auth.setInitialSession(_session(_alice));
+  return _PlainAccount(client);
+}
+
 class _Rig {
-  _Rig({MotionMembershipStore? store, this.withCache = true}) {
+  _Rig({
+    MotionMembershipStore? store,
+    this.withCache = true,
+    Duration? storeTimeout,
+  }) {
     cache = MotionMembershipCache(
       clock: () => now,
       store: store ?? MotionMemoryMembershipStore(),
+      storeTimeout: storeTimeout ?? const Duration(seconds: 2),
     );
     client = SupabaseClient(
       'https://motion.example.invalid',
@@ -154,7 +322,10 @@ void main() {
         await rig.signIn();
         rig.server.respond = (_) async =>
             throw http.ClientException('network is down');
-        await expectLater(rig.account.membershipStatus(), throwsA(anything));
+        await expectLater(
+          rig.account.membershipStatus(),
+          throwsA(isA<FunctionException>()),
+        );
       },
     );
   });
@@ -311,9 +482,15 @@ void main() {
       await rig.signIn();
       rig.server.respond = (_) async =>
           _json({'error': 'store_unavailable'}, status: 503);
-      await expectLater(rig.account.membershipStatus(), throwsA(anything));
+      await expectLater(
+        rig.account.membershipStatus(),
+        throwsA(isA<FunctionException>()),
+      );
       rig.server.respond = (_) async => _json({'unexpected': true});
-      await expectLater(rig.account.membershipStatus(), throwsA(anything));
+      await expectLater(
+        rig.account.membershipStatus(),
+        throwsA(isA<FunctionException>()),
+      );
       rig.server.respond = (_) async => _answer(active: true);
       final ok = await rig.account.membershipStatus();
       expect(ok.active, isTrue);
@@ -407,7 +584,10 @@ void main() {
       await rig.signIn();
       rig.server.respond = (_) async =>
           throw http.ClientException('network is down');
-      await expectLater(rig.account.membershipStatus(), throwsA(anything));
+      await expectLater(
+        rig.account.membershipStatus(),
+        throwsA(isA<FunctionException>()),
+      );
       expect(await rig.account.cachedMembershipStatus(), isNull);
     });
 
@@ -420,7 +600,10 @@ void main() {
       await rig.signIn();
       rig.server.respond = (_) async =>
           throw http.ClientException('network is down');
-      await expectLater(rig.account.membershipStatus(), throwsA(anything));
+      await expectLater(
+        rig.account.membershipStatus(),
+        throwsA(isA<FunctionException>()),
+      );
     });
 
     test(
@@ -451,7 +634,10 @@ void main() {
       await rig.signIn(_bob, 'bob-token');
       rig.server.respond = (_) async =>
           throw http.ClientException('network is down');
-      await expectLater(rig.account.membershipStatus(), throwsA(anything));
+      await expectLater(
+        rig.account.membershipStatus(),
+        throwsA(isA<FunctionException>()),
+      );
       expect(await rig.account.cachedMembershipStatus(), isNull);
     });
 
@@ -470,7 +656,10 @@ void main() {
       await rig.signIn();
       rig.server.respond = (_) async =>
           throw http.ClientException('network is down');
-      await expectLater(rig.account.membershipStatus(), throwsA(anything));
+      await expectLater(
+        rig.account.membershipStatus(),
+        throwsA(isA<FunctionException>()),
+      );
     });
 
     test(
@@ -528,6 +717,255 @@ void main() {
       expect((await rig.account.membershipStatus()).active, isTrue);
       expect((await rig.account.membershipStatus()).active, isTrue);
       expect(rig.server.calls, 1, reason: 'memory still serves the 10 minutes');
+    });
+  });
+
+  group(
+    'store limits, clearing and refresh without a cache (review follow-up)',
+    () {
+      test(
+        'a store that never answers a read does not hold the answer back',
+        () async {
+          final rig = _Rig(
+            store: _HangingStore(hangRead: true),
+            storeTimeout: const Duration(milliseconds: 50),
+          );
+          await rig.signIn();
+          final status = await rig.account.membershipStatus().timeout(
+            const Duration(seconds: 3),
+          );
+          expect(status.active, isTrue);
+          expect(rig.server.calls, 1);
+        },
+      );
+
+      test(
+        'a store that never finishes a write does not hold the answer back',
+        () async {
+          final rig = _Rig(
+            store: _HangingStore(hangWrite: true),
+            storeTimeout: const Duration(milliseconds: 50),
+          );
+          await rig.signIn();
+          final first = await rig.account.membershipStatus().timeout(
+            const Duration(seconds: 3),
+          );
+          expect(first.active, isTrue);
+          final second = await rig.account.membershipStatus().timeout(
+            const Duration(seconds: 3),
+          );
+          expect(second.fromCache, isTrue, reason: 'memory serves the TTL');
+          expect(rig.server.calls, 1);
+        },
+      );
+
+      test(
+        'clearMembershipCache forgets the record in memory and in the store',
+        () async {
+          final store = MotionMemoryMembershipStore();
+          final rig = _Rig(store: store);
+          await rig.signIn();
+          await rig.account.membershipStatus();
+          expect(await store.read(), isNotNull);
+          await rig.account.clearMembershipCache();
+          expect(await store.read(), isNull);
+          expect(await rig.account.cachedMembershipStatus(), isNull);
+          await rig.account.membershipStatus();
+          expect(rig.server.calls, 2, reason: 'nothing left to serve');
+        },
+      );
+
+      test('clearMembershipCache is harmless without a cache', () async {
+        final rig = _Rig(withCache: false);
+        await rig.signIn();
+        await rig.account.clearMembershipCache();
+        expect((await rig.account.membershipStatus()).active, isTrue);
+      });
+
+      test('refresh without a cache is the plain membership read', () async {
+        final account = await _plainAccount();
+        final status = await account.refreshMembershipStatus();
+        expect(status.active, isTrue);
+        expect(
+          account.reads,
+          1,
+          reason: 'an override of membershipStatus() counts',
+        );
+      });
+    },
+  );
+
+  group('ordering and invalidation (review follow-up)', () {
+    test('a read after an invalidation never joins the request that started before it', () async {
+      final rig = _Rig();
+      await rig.signIn();
+      final slow = Completer<http.Response>();
+      rig.server.respond = (index) =>
+          index == 0 ? slow.future : Future.value(_answer(active: true));
+      final early = rig.account.membershipStatus(); // asked before the purchase
+      await Future<void>.delayed(Duration.zero);
+      rig.account.invalidateMembershipCache(); // the purchase was verified
+      final gate = await rig.account
+          .membershipStatus(); // the gate asks at once
+      expect(gate.active, isTrue, reason: 'a new question, not the old answer');
+      expect(rig.server.calls, 2);
+      slow.complete(_answer(active: false));
+      expect((await early).active, isFalse, reason: 'it keeps what it asked');
+      expect((await rig.account.membershipStatus()).active, isTrue);
+      expect(rig.server.calls, 2);
+    });
+
+    test('a refresh that finishes first is not overwritten by an older, slower request', () async {
+      final store = MotionMemoryMembershipStore();
+      final rig = _Rig(store: store);
+      await rig.signIn();
+      final slow = Completer<http.Response>();
+      rig.server.respond = (index) =>
+          index == 0 ? slow.future : Future.value(_answer(active: true));
+      final early = rig.account.membershipStatus(); // pre-purchase "no", slow
+      await Future<void>.delayed(Duration.zero);
+      final fresh = await rig.account.refreshMembershipStatus(); // after: "yes"
+      expect(fresh.active, isTrue);
+      slow.complete(_answer(active: false));
+      expect((await early).active, isFalse);
+      expect((await rig.account.membershipStatus()).active, isTrue);
+      expect(rig.server.calls, 2);
+      expect((await store.read())!.active, isTrue, reason: 'the store too');
+    });
+
+    test(
+      'an invalidation also makes a record loaded from the store stale',
+      () async {
+        final store = MotionMemoryMembershipStore();
+        final first = _Rig(store: store);
+        await first.signIn();
+        first.server.respond = (_) async => _answer(active: false);
+        await first.account.membershipStatus(); // stored: "no"
+        final second = _Rig(store: store); // a new process, same device storage
+        second.now = first.now.add(const Duration(minutes: 1));
+        await second.signIn();
+        second.account.invalidateMembershipCache();
+        second.server.respond = (_) async => _answer(active: true);
+        final status = await second.account.membershipStatus();
+        expect(status.active, isTrue);
+        expect(second.server.calls, 1);
+      },
+    );
+
+    test('an account switch while the store is being read never mislabels an answer', () async {
+      final store = _GatedStore();
+      final rig = _Rig(store: store);
+      await rig.signIn(_alice, 'alice-token');
+      final read = rig.account
+          .membershipStatus(); // Alice, waiting for the store
+      await Future<void>.delayed(Duration.zero);
+      await rig.signIn(_bob, 'bob-token'); // the account switches meanwhile
+      store.release();
+      await expectLater(read, throwsStateError);
+      expect(rig.server.calls, 0, reason: 'no question for a stale caller');
+      expect(store.record, isNull, reason: 'nothing was written under Alice');
+    });
+  });
+
+  group('Core page and gate with the cache (review follow-up)', () {
+    testWidgets(
+      'the gate drops the cache before it re-checks after the membership page',
+      (tester) async {
+        final account = await _flowAccount();
+        late BuildContext context;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (c) {
+                context = c;
+                return const SizedBox();
+              },
+            ),
+          ),
+        );
+        final result = requireMotionPaidAccess(
+          context,
+          account: account,
+          accountPageBuilder: (_) => const SizedBox(),
+          membershipPageBuilder: (page) => Scaffold(
+            body: TextButton(
+              onPressed: () {
+                account.activeNow = true; // the purchase was verified
+                Navigator.of(page).pop();
+              },
+              child: const Text('bought'),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('bought'));
+        await tester.pumpAndSettle();
+        expect(await result, isTrue);
+        expect(account.events, ['status', 'invalidate', 'status']);
+        account.supabase.dispose();
+      },
+    );
+
+    testWidgets(
+      'the page re-checks the server, not the cache, before it opens the payment sheet',
+      (tester) async {
+        final account = await _flowAccount();
+        final store = _PageStore();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(platform: TargetPlatform.android),
+            home: MotionMembershipPage(
+              account: account,
+              purchaseAdapter: store,
+              serverAdapter: _GrantServer(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(account.events, ['status'], reason: 'opening may use the cache');
+        account.activeNow = true; // bought elsewhere meanwhile
+        await tester.tap(find.widgetWithText(FilledButton, 'Choose'));
+        await tester.pumpAndSettle();
+        expect(account.events, ['status', 'refresh']);
+        expect(store.purchased, isNull, reason: 'no second subscription');
+        await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+        await store.changes.close();
+        account.supabase.dispose();
+      },
+    );
+
+    testWidgets('a verified purchase drops the cache', (tester) async {
+      final account = await _flowAccount();
+      final store = _PageStore();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(platform: TargetPlatform.android),
+          home: MotionMembershipPage(
+            account: account,
+            purchaseAdapter: store,
+            serverAdapter: _GrantServer(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      store.changes.add(
+        const StorePurchaseUpdate(
+          kind: StorePurchaseKind.purchased,
+          localHandle: 'handle',
+          evidence: StorePurchaseEvidence(
+            platform: StorePlatform.android,
+            originatingAppId: 'ostinato',
+            productId: 'ostinato_individual',
+            verificationData: 'synthetic-store-proof',
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Membership active.'), findsOneWidget);
+      expect(account.events, contains('invalidate'));
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      await store.changes.close();
+      account.supabase.dispose();
     });
   });
 
