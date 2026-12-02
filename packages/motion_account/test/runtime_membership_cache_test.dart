@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -105,6 +106,30 @@ class _Rig {
   }
 }
 
+/// A store whose FIRST read hands out what it held when the read began, but
+/// only once the test lets it go (a slow disk read that started earlier).
+class _SlowReadStore implements MotionMembershipStore {
+  final _gate = Completer<void>();
+  MotionMembershipRecord? record;
+  var _reads = 0;
+
+  void release() => _gate.complete();
+
+  @override
+  Future<MotionMembershipRecord?> read() async {
+    final snapshot = record;
+    if (_reads++ > 0) return snapshot; // only the first read is slow
+    await _gate.future;
+    return snapshot;
+  }
+
+  @override
+  Future<void> write(MotionMembershipRecord value) async => record = value;
+
+  @override
+  Future<void> clear() async => record = null;
+}
+
 /// Polls until [done] holds (the runtime reacts to Auth events asynchronously).
 Future<void> _until(Future<bool> Function() done) async {
   final deadline = DateTime.now().add(const Duration(seconds: 3));
@@ -145,32 +170,36 @@ void main() {
       await rig.close();
     });
 
-    test('identity behaves the same as with a cache: same phases, same '
-        'requests', () async {
-      Future<(List<String>, List<String>)> run(MotionMembershipCache? c) async {
-        final rig = _Rig(cache: c);
-        await rig.start(_alice);
-        final trace = <String>[];
-        rig.runtime.phase.addListener(
-          () => trace.add('phase ${rig.runtime.phase.value.name}'),
-        );
-        rig.runtime.userId.addListener(
-          () => trace.add('user ${rig.runtime.userId.value}'),
-        );
-        await rig.client.auth.setInitialSession(_session(_bob));
-        await _settle();
-        await rig.client.auth.signOut(scope: SignOutScope.local);
-        await _settle();
-        final requests = List<String>.of(rig.requests);
-        await rig.close();
-        return (trace, requests);
-      }
+    test(
+      'a cache does not disturb identity: same phases, same requests',
+      () async {
+        Future<(List<String>, List<String>)> run(
+          MotionMembershipCache? c,
+        ) async {
+          final rig = _Rig(cache: c);
+          await rig.start(_alice);
+          final trace = <String>[];
+          rig.runtime.phase.addListener(
+            () => trace.add('phase ${rig.runtime.phase.value.name}'),
+          );
+          rig.runtime.userId.addListener(
+            () => trace.add('user ${rig.runtime.userId.value}'),
+          );
+          await rig.client.auth.setInitialSession(_session(_bob));
+          await _settle();
+          await rig.client.auth.signOut(scope: SignOutScope.local);
+          await _settle();
+          final requests = List<String>.of(rig.requests);
+          await rig.close();
+          return (trace, requests);
+        }
 
-      final plain = await run(null);
-      final cached = await run(MotionMembershipCache());
-      expect(cached.$1, plain.$1, reason: 'identity phases and user ids');
-      expect(cached.$2, plain.$2, reason: 'the cache adds no request');
-    });
+        final plain = await run(null);
+        final cached = await run(MotionMembershipCache());
+        expect(cached.$1, plain.$1, reason: 'identity phases and user ids');
+        expect(cached.$2, plain.$2, reason: 'the cache adds no request');
+      },
+    );
   });
 
   group('with a cache', () {
@@ -195,6 +224,28 @@ void main() {
         await rig.runtime.account.cachedMembershipStatus(),
         isNull,
         reason: 'nothing left in memory either',
+      );
+      await rig.close();
+    });
+
+    test('a store read still running at sign-out cannot bring the answer '
+        'back', () async {
+      // A slow store (secure storage on a busy phone): the read began while
+      // Alice was signed in and returns Alice's record after she signed out.
+      final store = _SlowReadStore()..record = _record(_alice);
+      final rig = _Rig(cache: MotionMembershipCache(store: store));
+      await rig.start(_alice);
+      final pending = rig.runtime.account.cachedMembershipStatus();
+      await _settle(); // the read is now waiting inside the store
+      await rig.client.auth.signOut(scope: SignOutScope.local);
+      await _until(() async => store.record == null);
+      store.release();
+      expect(await pending, isNull);
+      await rig.client.auth.setInitialSession(_session(_alice));
+      expect(
+        await rig.runtime.account.cachedMembershipStatus(),
+        isNull,
+        reason: 'signing out forgot the answer, also the one read late',
       );
       await rig.close();
     });
