@@ -132,6 +132,9 @@ Deno.test("consent request: unauthenticated -> 401, unrestricted adult -> 409", 
   }
 });
 
+// Closing the listener cancels its pending accept(), which Deno's resource and
+// op sanitizers would report as a leak of the very server this test shuts
+// down on purpose; every other test above keeps both sanitizers on.
 Deno.test({
   name: "consent request: fake SMTP closed",
   fn: () => smtp.close(),

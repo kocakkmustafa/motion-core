@@ -7,7 +7,9 @@
 #   run_local_suite.sh reset              supabase db reset --local
 #   run_local_suite.sh test               all checks against a running stack
 #   run_local_suite.sh down               supabase stop (never --all/--no-backup)
-#   run_local_suite.sh all                up -> reset -> test -> down (always stops)
+#   run_local_suite.sh all                up -> reset -> test -> down (always stops).
+#                                         Single stack: REJECT when a stack is
+#                                         already up or another run holds the lock
 #   run_local_suite.sh upgrade            reset to the 11-migration prod state,
 #                                         `migration up`, then 12/12 + SQL tests
 #   run_local_suite.sh sql <file>...      psql -v ON_ERROR_STOP=1 per file
@@ -17,9 +19,14 @@
 #       MOTION_LOCAL_DB_URL, MOTION_LOCAL_MAILPIT_URL
 #
 # Exit codes: 0 pass | 1 a step failed ("FAIL" line) | 2 guard rejection
-# ("REJECT" line, raised BEFORE any supabase/docker/psql/deno/flutter call).
+# ("REJECT" line; every static guard is raised BEFORE any supabase/docker/psql/
+# deno/flutter call; the runtime guards - `all` finding a stack already up,
+# a database URL that is not the running stack's - come after one `supabase
+# status`, never after a start/reset/stop/psql).
 # No xtrace anywhere: local keys live only in the process environment and every
-# logged line passes through redact().
+# logged line passes through redact(). The caller's PG*, SUPABASE_*, DOCKER_*
+# and proxy variables are scrubbed before any tool runs (no redirected psql, no
+# proxy sees a loopback request).
 set -euo pipefail
 set +x # an inherited xtrace (bash -x, SHELLOPTS) would print the local keys
 
@@ -31,8 +38,16 @@ MAIL_PORT=55324
 # Not needed by the migrations, RLS tests or edge functions under test.
 EXCLUDED_SERVICES="realtime,storage-api,imgproxy,studio,postgres-meta,logflare,vector,supavisor"
 PROD_STATE_VERSION="20261029120000" # 11th migration = prod's count (HOLD-045)
+# The two lists below are copies of .github/workflows/ci.yml lines; the guard
+# test fails when they drift.
 CI_DENO_FILES="supabase/functions/_shared/motion_purchase_claim_test.ts supabase/functions/_shared/motion_entitlement_refresh_test.ts supabase/functions/_shared/motion_smtp_test.ts supabase/functions/_shared/motion_store_provider_test.ts supabase/functions/_shared/motion_review_access_test.ts supabase/functions/tests/deletion_contract_test.ts supabase/functions/tests/parental_consent_contract_test.ts supabase/functions/tests/store_notifications_test.ts supabase/functions/tests/trial_ledger_test.ts"
+CI_DENO_CHECK="supabase/functions/motion-verify-purchase/index.ts supabase/functions/motion-check-membership/index.ts supabase/functions/motion-delete-account/index.ts supabase/functions/motion-parental-consent/index.ts supabase/functions/motion-store-notifications/index.ts supabase/functions/motion-offer-eligibility/index.ts"
+# Floors (today's counts): a deleted or silently skipped test must not stay green.
+DENO_CI_MIN=95
+DENO_LOCAL_MIN=6
 CANARY="$SELF_DIR/fixtures/failing_canary.sql"
+LOCK_DIR="${TMPDIR:-/tmp}/ostinato-motion-local-supabase.lock"
+LOCK_HELD=0
 
 reject() { echo "REJECT: $*" >&2; exit 2; }
 
@@ -69,14 +84,16 @@ esac
 # ------------------------------------------------------------------- guards
 # grep anchors match per LINE, so a value with an embedded newline could slip a
 # second line past the check: control characters are rejected first.
+# Only the literal IPv4 loopback: `localhost` may resolve elsewhere, and the
+# Deno tests are allowed to reach 127.0.0.1 only.
 valid_http() {
   case "$1" in *[[:cntrl:]]*) return 1 ;; esac
-  printf '%s' "$1" | grep -Eq "^http://(127\\.0\\.0\\.1|localhost):$2\$"
+  printf '%s' "$1" | grep -Eq "^http://127\\.0\\.0\\.1:$2\$"
 }
 valid_db() {
   case "$1" in *[[:cntrl:]]*) return 1 ;; esac
   printf '%s' "$1" |
-    grep -Eq "^postgres(ql)?://[A-Za-z0-9_.%-]+(:[^@/]*)?@(127\\.0\\.0\\.1|localhost):${DB_PORT}/[A-Za-z0-9_]+\$"
+    grep -Eq "^postgres(ql)?://[A-Za-z0-9_.%-]+(:[^@/]*)?@127\\.0\\.0\\.1:${DB_PORT}/[A-Za-z0-9_]+\$"
 }
 config_port() { # <section> -> port number from supabase/config.toml, or empty
   awk -v sec="[$1]" '
@@ -127,8 +144,20 @@ guard
 if [ -n "${DOCKER_HOST:-}" ] && [ "$DOCKER_HOST" != "unix://$SOCK" ]; then
   echo "NOTE: ambient DOCKER_HOST ignored; using the local socket $SOCK" >&2
 fi
+# Scrub the caller's environment before any tool runs: PG* (PGHOSTADDR/PGSERVICE
+# would silently redirect psql past the URL check), SUPABASE_* (CLI port/project
+# overrides, access tokens), DATABASE_URL, every DOCKER_* (the daemon is the
+# runner's choice) and all proxy variables (a proxy would carry loopback
+# requests, and the local keys in them, off the machine).
+for _v in $(compgen -e); do
+  _lc="$(printf '%s' "$_v" | tr 'A-Z' 'a-z')"
+  case "$_lc" in
+    pg*|supabase_*|database_url|docker_*|*_proxy) unset "$_v" 2>/dev/null || true ;;
+  esac
+done
+unset _v _lc
+export NO_PROXY="127.0.0.1" no_proxy="127.0.0.1"
 export DOCKER_HOST="unix://$SOCK"
-unset DOCKER_CONTEXT
 [ "$CMD" != "check" ] || { echo "OK: guards passed (loopback targets, no linked markers, config ports pinned)"; exit 0; }
 
 # ------------------------------------------------------------------ helpers
@@ -138,7 +167,8 @@ redact() {
     -e 's/sb_(secret|publishable)_[A-Za-z0-9_-]+/<redacted-key>/g' \
     -e 's#(://[^:/@ ]+):[^@/ ]*@#\1:<redacted>@#g' \
     -e 's/((JWT_SECRET|ANON_KEY|SERVICE_ROLE_KEY|PUBLISHABLE_KEY|SECRET_KEY|S3_PROTOCOL_ACCESS_KEY_[A-Z_]*)[=:] *)"?[^" ]+"?/\1<redacted>/g' \
-    -e 's/(([Aa]non|[Ss]ervice_role|[Ss]ecret|[Pp]ublishable|[Jj][Ww][Tt] [Ss]ecret)[A-Za-z _]*(│|\|):? *)[^ │|]{12,}/\1<redacted>/g'
+    -e 's/(([Aa]non|[Ss]ervice_role|[Ss]ecret|[Pp]ublishable|[Aa]ccess|[Jj][Ww][Tt] [Ss]ecret)[A-Za-z _]*((│|\|):?|:) *)[^ │|]{12,}/\1<redacted>/g' \
+    -e 's/("[A-Za-z_]*([Kk][Ee][Yy]|[Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd])[A-Za-z_]*" *: *")[^"]+"/\1<redacted>"/g'
 }
 [ -z "$LOG_DIR" ] || mkdir -p "$LOG_DIR"
 SUMMARY=()
@@ -155,11 +185,11 @@ read_status() { # `supabase status -o env`, kept in memory only (it holds the lo
 }
 status_val() { printf '%s\n' "$STATUS" | sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" | head -1; }
 
-resolve_db() { # database URL: env override (validated) or the running stack's
-  if [ -z "$DB" ]; then
-    read_status || return 1
-    DB="$(status_val DB_URL)"
-  fi
+resolve_db() { # database URL: env override (validated) or the running stack's.
+  # Either way the local supabase CLI must report a running stack first, so a
+  # URL that merely looks like loopback (e.g. a tunnel on 55322) is not enough.
+  read_status || return 1
+  [ -n "$DB" ] || DB="$(status_val DB_URL)"
   [ -n "$DB" ] || { echo "FAIL: stack reported no database URL"; return 1; }
   valid_db "$DB" || reject "database URL is not a loopback URL on port $DB_PORT"
   export MOTION_LOCAL_DB_URL="$DB"
@@ -239,24 +269,40 @@ deno_count() { # parse "ok | N passed | M failed" from a deno summary line
 # Edge runtime smoke: an unauthenticated POST {} to each of the 6 functions must
 # be refused with the status of its FIRST rejection in the code: the four
 # JWT-protected functions 401, parental-consent 400 (invalid_action),
-# store-notifications 404 (not_found). Proves the functions run on the real
-# local edge runtime; only the pinned loopback API is contacted, no key is sent.
+# store-notifications 404 (not_found). Only the pinned loopback API is
+# contacted (no proxy), no key is sent.
+# What this proves: the local edge runtime and its gateway answer for all six
+# paths. The four JWT functions are refused by the gateway BEFORE their code
+# runs, so for them 401 does not prove the function boots; the two functions
+# without a gateway JWT check (parental-consent, store-notifications) do run
+# their handler, and their body is checked too. Handler behaviour is covered by
+# the Deno tests under supabase/functions/tests/local/.
 EDGE_EXPECT="motion-check-membership:401 motion-delete-account:401 motion-offer-eligibility:401 motion-verify-purchase:401 motion-parental-consent:400 motion-store-notifications:404"
+EDGE_BODY="motion-parental-consent:invalid_action motion-store-notifications:not_found"
 edge_smoke() {
-  local pair fn want got good=0 total=0 detail=""
+  local pair fn want got good=0 total=0 detail="" body_file needle body_ok
+  body_file="$(mktemp "${TMPDIR:-/tmp}/local-suite-edge.XXXXXX")" || { echo "FAIL  edge smoke: cannot create a temp file"; return 1; }
   for pair in $EDGE_EXPECT; do
     fn="${pair%%:*}"
     want="${pair##*:}"
     total=$((total + 1))
-    got="$(curl -s -o /dev/null -m 20 -w '%{http_code}' -X POST \
+    : >"$body_file"
+    got="$(curl -s --noproxy '*' -o "$body_file" -m 20 -w '%{http_code}' -X POST \
       -H 'Content-Type: application/json' -d '{}' "$API/functions/v1/$fn" 2>/dev/null)" || got="curl-error"
-    if [ "$got" = "$want" ]; then
+    body_ok=1
+    for needle in $EDGE_BODY; do
+      if [ "${needle%%:*}" = "$fn" ] && ! grep -q "${needle##*:}" "$body_file"; then body_ok=0; fi
+    done
+    if [ "$got" = "$want" ] && [ "$body_ok" = 1 ]; then
       good=$((good + 1))
       detail="$detail      ok   $fn -> $got"$'\n'
+    elif [ "$got" = "$want" ]; then
+      detail="$detail      FAIL $fn answered $got but the body lacks its expected error name"$'\n'
     else
       detail="$detail      FAIL $fn expected $want, got ${got:-none}"$'\n'
     fi
   done
+  rm -f "$body_file"
   [ -z "$LOG_DIR" ] || printf '%s' "$detail" >"$LOG_DIR/edge-smoke.log"
   if [ "$good" -eq "$total" ]; then
     echo "PASS  edge smoke: $good/$total functions answered with the expected status"
@@ -267,18 +313,19 @@ edge_smoke() {
   fi
 }
 
-deno_suite() { # <label> <log-name> <deno test paths...>: >= 1 passed and 0 failed
-  local label="$1" logname="$2" out rc=0 counts p f
-  shift 2
+deno_suite() { # <label> <log-name> <min-passed> <deno test paths...>
+  local label="$1" logname="$2" min="$3" out rc=0 counts p f ignored
+  shift 3
   out="$(cd "$ROOT" && NO_COLOR=1 deno test --allow-env --allow-net=127.0.0.1 "$@" 2>&1 | redact)" || rc=1
   [ -z "$LOG_DIR" ] || printf '%s\n' "$out" >"$LOG_DIR/$logname.log"
   counts="$(printf '%s\n' "$out" | deno_count)"
+  ignored="$(printf '%s\n' "$out" | sed -n 's/.*| \([0-9][0-9]*\) ignored.*/\1/p' | tail -1)"
   p="${counts%% *}"
   f="${counts##* }"
-  if [ "$rc" -eq 0 ] && [ -n "$counts" ] && [ "$p" -ge 1 ] && [ "$f" -eq 0 ]; then
-    note "PASS  $label: $p passed, $f failed"
+  if [ "$rc" -eq 0 ] && [ -n "$counts" ] && [ "$p" -ge "$min" ] && [ "$f" -eq 0 ] && [ "${ignored:-0}" -eq 0 ]; then
+    note "PASS  $label: $p passed, $f failed, ${ignored:-0} ignored"
   else
-    note "FAIL  $label: ${p:-?} passed, ${f:-?} failed (need >= 1 passed and 0 failed)"
+    note "FAIL  $label: ${p:-?} passed, ${f:-?} failed, ${ignored:-0} ignored, exit $rc (need >= $min passed, 0 failed, 0 ignored, exit 0)"
     return 1
   fi
 }
@@ -311,15 +358,25 @@ do_test() {
   fi
   if out="$(edge_smoke 2>&1)"; then note "$out"; else note "$(printf '%s\n' "$out" | sed -n 1p)"; printf '%s\n' "$out" | sed 1d; rc=1; fi
   # shellcheck disable=SC2086
-  deno_suite "deno CI suite (9 files)" deno-ci $CI_DENO_FILES || rc=1
+  deno_suite "deno CI suite (9 files)" deno-ci "$DENO_CI_MIN" $CI_DENO_FILES || rc=1
   if ls "$ROOT"/supabase/functions/tests/local/*_test.ts >/dev/null 2>&1; then
-    deno_suite "deno local suite" deno-local supabase/functions/tests/local/ || rc=1
+    deno_suite "deno local suite" deno-local "$DENO_LOCAL_MIN" supabase/functions/tests/local/ || rc=1
   else
     note "FAIL  deno local suite: no supabase/functions/tests/local/*_test.ts"; rc=1
   fi
   if (cd "$ROOT" && deno fmt --check supabase/functions >/dev/null 2>&1); then
     note "PASS  deno fmt --check supabase/functions"
   else note "FAIL  deno fmt --check supabase/functions"; rc=1; fi
+  # shellcheck disable=SC2086
+  out="$(cd "$ROOT" && deno check $CI_DENO_CHECK 2>&1 | redact)" && counts=ok || counts=fail
+  [ -z "$LOG_DIR" ] || printf '%s\n' "$out" >"$LOG_DIR/deno-check.log"
+  if [ "$counts" = ok ]; then
+    note "PASS  deno check (6 function entries)"
+  else
+    note "FAIL  deno check (6 function entries)"
+    printf '%s\n' "$out" | head -8 | sed 's/^/      /'
+    rc=1
+  fi
   out="$(cd "$ROOT/packages/motion_account" && flutter test test/local_account_integration_test.dart 2>&1 | redact)" && counts="ok" || counts="fail"
   [ -z "$LOG_DIR" ] || printf '%s\n' "$out" >"$LOG_DIR/dart-account.log"
   local passed skipped
@@ -356,6 +413,33 @@ do_upgrade() {
 }
 
 # ---------------------------------------------------------------- dispatcher
+# One local stack at a time: project_id is the same in every worktree, so two
+# `all` runs would reset each other's database and stop each other's containers.
+# `all` takes a lock (a directory in $TMPDIR holding its pid) and refuses to run
+# over a stack that is already up. A lock whose owner is gone is taken over.
+acquire_lock() {
+  local pid
+  if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+    if [ -z "$pid" ]; then
+      reject "the single-stack lock $LOCK_DIR exists without an owner pid; if no run is active, remove it with rmdir"
+    elif kill -0 "$pid" 2>/dev/null; then
+      reject "another local-suite run (pid $pid) holds the single-stack lock $LOCK_DIR"
+    fi
+    rm -f "$LOCK_DIR/pid"
+    rmdir "$LOCK_DIR" 2>/dev/null || true
+    mkdir "$LOCK_DIR" 2>/dev/null || reject "cannot take the single-stack lock $LOCK_DIR"
+  fi
+  echo "$$" >"$LOCK_DIR/pid"
+  LOCK_HELD=1
+}
+release_lock() {
+  [ "$LOCK_HELD" = 1 ] || return 0
+  rm -f "$LOCK_DIR/pid"
+  rmdir "$LOCK_DIR" 2>/dev/null || true
+  LOCK_HELD=0
+}
+
 STACK_STARTED=0
 finish() {
   local rc=$?
@@ -366,6 +450,7 @@ finish() {
       [ "$rc" -ne 0 ] || rc=1
     fi
   fi
+  release_lock
   exit "$rc"
 }
 
@@ -378,7 +463,11 @@ case "$CMD" in
   test) do_test || exit 1 ;;
   upgrade) do_upgrade || { echo "FAIL: upgrade rehearsal"; exit 1; } ;;
   all)
+    acquire_lock
     trap finish EXIT
+    if in_root supabase status -o env >/dev/null 2>&1; then
+      reject "a local Supabase stack is already running (project_id is shared by every worktree); stop it first: run_local_suite.sh down"
+    fi
     STACK_STARTED=1
     do_up || { echo "FAIL: supabase start"; exit 1; }
     do_reset || { echo "FAIL: supabase db reset"; exit 1; }

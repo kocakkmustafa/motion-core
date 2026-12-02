@@ -231,6 +231,10 @@ export async function deleteTestUser(
     headers: serviceHeaders(env),
   });
   await response.body?.cancel();
+  // 404 = already gone; anything else would leave a stray user and rows behind.
+  if (!response.ok && response.status !== 404) {
+    throw new Error(`test user cleanup failed: HTTP ${response.status}`);
+  }
 }
 
 /** PostgREST call as service_role; returns parsed JSON (or null on 204). */
