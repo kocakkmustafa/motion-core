@@ -879,7 +879,10 @@ void main() {
           await tester.pumpAndSettle();
           expect(account.reads, 1, reason: 'opening the page');
           await tester.tap(find.widgetWithText(FilledButton, 'Choose'));
-          await tester.pumpAndSettle();
+          // The page now waits for the store (a progress indicator that never
+          // settles): pump frames, do not wait for quiet.
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
           expect(account.reads, 2, reason: 'the re-check, as before');
           expect(store.purchased, isNotNull, reason: 'the payment sheet opens');
           await tester.pumpWidget(const MaterialApp(home: SizedBox()));
