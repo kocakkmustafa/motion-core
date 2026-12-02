@@ -76,6 +76,16 @@ class _Rig {
     );
   }
 
+  /// The runtime starts with nobody signed in; a session may arrive later.
+  void startSignedOut() {
+    runtime = MotionAccountRuntime.forTesting(
+      client: client,
+      app: MotionApp.ostinato,
+      onDeletedAccount: (_) async {},
+      membershipCache: cache,
+    );
+  }
+
   Future<void> close() async {
     runtime.dispose();
     await client.dispose();
@@ -148,7 +158,31 @@ void main() {
       await rig.close();
     });
 
-    test('the same account\'s events keep the answer', () async {
+    test('an explicit sign-out clears even when nobody was tracked', () async {
+      final store = MotionMemoryMembershipStore();
+      final rig = _Rig(cache: MotionMembershipCache(store: store));
+      rig.startSignedOut();
+      await store.write(_record(_alice));
+      await rig.client.auth.signOut(scope: SignOutScope.local);
+      await _until(() async => await store.read() == null);
+      await rig.close();
+    });
+
+    test('a session restored late for the same account keeps it', () async {
+      // The first sign-in the runtime sees (nobody was signed in before): the
+      // record on the device may be this very account's from the last launch.
+      final store = MotionMemoryMembershipStore();
+      final rig = _Rig(cache: MotionMembershipCache(store: store));
+      rig.startSignedOut();
+      await store.write(_record(_alice));
+      await rig.client.auth.setInitialSession(_session(_alice));
+      await _settle();
+      expect(await store.read(), isNotNull);
+      expect(await rig.runtime.account.cachedMembershipStatus(), isNotNull);
+      await rig.close();
+    });
+
+    test("the same account's events keep the answer", () async {
       final store = MotionMemoryMembershipStore();
       final rig = _Rig(cache: MotionMembershipCache(store: store));
       await rig.start(_alice);
