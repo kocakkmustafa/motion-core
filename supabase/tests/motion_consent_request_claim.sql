@@ -192,6 +192,20 @@ begin
      or r.requests_today <> 1 then
     raise exception 'unclaim without a snapshot changed the row: %', to_jsonb(r);
   end if;
+  -- A snapshot that is not a complete object restores nothing either.
+  perform public.motion_consent_request_unclaim(
+    teen2, first_token || 'x', 'null'::jsonb);
+  perform public.motion_consent_request_unclaim(
+    teen2, first_token || 'x', '{}'::jsonb);
+  perform public.motion_consent_request_unclaim(
+    teen2, first_token || 'x', '[1]'::jsonb);
+  perform public.motion_consent_request_unclaim(
+    teen2, first_token || 'x', '{"status":"approved","token_digest":null}'::jsonb);
+  select * into r from public.motion_parental_consents where user_id = teen2;
+  if r.status <> 'pending' or r.token_digest <> first_token || 'x'
+     or r.requests_today <> 1 then
+    raise exception 'an incomplete snapshot changed the row: %', to_jsonb(r);
+  end if;
 end;
 $test$;
 

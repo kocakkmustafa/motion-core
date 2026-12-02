@@ -89,6 +89,17 @@ type ConsentRow = {
   requests_today: number;
 };
 
+/** Every column of the account row (support.ts `rest`, select=*). */
+async function wholeRow(teen: TestUser): Promise<Record<string, unknown>> {
+  const rows = await rest(
+    env,
+    "GET",
+    `motion_parental_consents?user_id=eq.${teen.id}&select=*`,
+  ) as Record<string, unknown>[];
+  assertEquals(rows.length, 1, "one account row");
+  return rows[0];
+}
+
 async function consentRows(teen: TestUser): Promise<ConsentRow[]> {
   return await rest(
     env,
@@ -271,16 +282,14 @@ Deno.test("consent request rollback: a mail that cannot be sent restores the row
     await patchConsent(teen, {
       requested_at: new Date(Date.now() - 20 * 60_000).toISOString(),
     });
-    const aged = (await consentRows(teen))[0];
+    const aged = await wholeRow(teen);
     smtp.options = { authReply: "535 5.7.8 bad credentials" };
     const resend = await requestConsent(teen);
     assertEquals(resend.status, 503, "failed resend");
     await resend.body?.cancel();
-    const back = (await consentRows(teen))[0];
-    assertEquals(back.status, "pending", "still pending");
+    const back = await wholeRow(teen);
     assertEquals(back.token_digest, sent.token_digest, "old link is valid");
-    assertEquals(back.requested_at, aged.requested_at, "old request time");
-    assertEquals(back.requests_today, sent.requests_today, "no extra count");
+    assertEquals(back, aged, "every column is back to its value before");
     assertEquals(await counter(`g:${utcDay()}`), 1, "only the delivered mail");
     rows = await consentRows(teen);
     assertEquals(rows.length, 1, "still one row");
