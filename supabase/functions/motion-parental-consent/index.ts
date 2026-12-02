@@ -130,34 +130,56 @@ const MAX_ADDRESS_REQUESTS_PER_DAY = 20;
 // release must still find the row it reserved across midnight).
 const ADDRESS_COUNTER_KEEP_MS = 24 * 60 * 60 * 1000;
 
-function usableIpv4(value: string): boolean {
+// A public IPv4 address, normalised; null for anything else. "This network",
+// loopback, private, link-local, shared (carrier-grade NAT) and multicast or
+// reserved ranges are never a client address.
+function publicIpv4(value: string): string | null {
   const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
-  if (!match) return false;
-  const [a, b, c, d] = match.slice(1).map(Number);
-  if ([a, b, c, d].some((part) => part > 255)) return false;
-  // "This network", loopback, private, link-local, shared (carrier-grade NAT)
-  // and multicast/reserved ranges are never a client address.
-  return !(a === 0 || a === 10 || a === 127 || a >= 224 ||
+  if (!match) return null;
+  const parts = match.slice(1).map(Number);
+  const [a, b] = parts;
+  if (parts.some((part) => part > 255)) return null;
+  const reserved = a === 0 || a === 10 || a === 127 || a >= 224 ||
     (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127));
+    (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  return reserved ? null : parts.join(".");
 }
 
-function usableIpv6(value: string): boolean {
-  if (!/^[0-9a-f:]{3,39}$/i.test(value) || value.split(":").length < 3) {
-    return false;
+// The /64 prefix (four 4-digit groups) of a public IPv6 address; null for
+// anything else. A /128 key would let one subscriber's /64 dodge the cap.
+function publicIpv6Prefix(value: string): string | null {
+  if (!/^[0-9a-f:]{3,39}$/.test(value)) return null;
+  const halves = value.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] === "" ? [] : halves[0].split(":");
+  const tail = halves.length === 2 && halves[1] !== ""
+    ? halves[1].split(":")
+    : [];
+  if (halves.length === 2 && head.length + tail.length > 7) return null;
+  const groups = halves.length === 2
+    ? [...head, ...Array(8 - head.length - tail.length).fill("0"), ...tail]
+    : head;
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) {
+    return null;
   }
-  const v = value.toLowerCase();
-  // Unspecified, loopback, unique-local (fc00::/7), link-local (fe80::/10).
-  return !(v === "::" || v === "::1" || /^f[cd]/.test(v) ||
-    /^fe[89ab]/.test(v));
+  const prefix = groups.slice(0, 4).map((g) => g.padStart(4, "0"));
+  const first = parseInt(groups[0], 16);
+  // Unspecified and loopback (no prefix), unique-local (fc00::/7), link-local
+  // (fe80::/10) and multicast (ff00::/8).
+  if (
+    prefix.every((g) => g === "0000") || (first & 0xfe00) === 0xfc00 ||
+    (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00
+  ) return null;
+  return prefix.join(":");
 }
 
 // The address the PLATFORM saw, never one the client wrote. Order: the
 // gateway's single-value `cf-connecting-ip`; else the RIGHT-MOST entry of
 // `x-forwarded-for` (what the nearest proxy appended: the entries to its left
-// are the client's own words and are ignored). Anything that is not a public
-// address counts as "no address": only the global cap then applies. NOT
-// verified against the hosted Supabase gateway (see the PR).
+// are the client's own words and are ignored). An IPv4-mapped IPv6 address
+// counts as its IPv4; any other IPv6 address as its /64. Anything that is not
+// a public address counts as "no address": only the global cap then applies.
+// NOT verified against the hosted Supabase gateway (see the PR).
 function platformAddress(headers: Headers | undefined): string | null {
   if (!headers) return null;
   const candidates = [
@@ -166,9 +188,25 @@ function platformAddress(headers: Headers | undefined): string | null {
   ];
   for (const raw of candidates) {
     const value = raw?.trim().toLowerCase();
-    if (value && (usableIpv4(value) || usableIpv6(value))) return value;
+    if (!value) continue;
+    const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(value);
+    const usable = mapped
+      ? publicIpv4(mapped[1])
+      : publicIpv4(value) ?? publicIpv6Prefix(value);
+    if (usable) return usable;
   }
   return null;
+}
+
+// Per-address day cap: 20 by default; MOTION_CONSENT_ADDRESS_CAP (digits,
+// at most four) changes it and 0 switches it off, so the cap can be relaxed
+// without a deploy if the gateway's address header turns out to be shared.
+// Anything else keeps the default.
+function addressRequestCap(): number {
+  const raw = Deno.env.get("MOTION_CONSENT_ADDRESS_CAP");
+  return raw !== undefined && /^\d{1,4}$/.test(raw)
+    ? Number(raw)
+    : MAX_ADDRESS_REQUESTS_PER_DAY;
 }
 
 // Counter key of an address: a keyed digest (HMAC-SHA256 with the server key
@@ -302,10 +340,11 @@ async function handleRequest(
   // across midnight).
   const address = platformAddress(headers);
   const wanted = [{ key: `g:${today}`, limit: MAX_GLOBAL_REQUESTS_PER_DAY }];
-  if (address) {
+  const addressCap = addressRequestCap();
+  if (address && addressCap > 0) {
     wanted.push({
       key: await addressCounterKey(env, address, today),
-      limit: MAX_ADDRESS_REQUESTS_PER_DAY,
+      limit: addressCap,
     });
   }
   const held: string[] = [];
@@ -386,20 +425,27 @@ async function handleRequest(
     // Never delivered: the row goes back to what it was before the request
     // (an earlier pending link stays valid) and the slots return. With no
     // earlier row, the row this very claim created is removed (guarded by its
-    // link digest and status): as if the request never happened.
-    if (existing) {
-      await admin.rpc("motion_consent_request_unclaim", {
-        p_user_id: teen.id,
-        p_token_digest: linkDigest,
-        p_prev: existing,
-      });
-    } else {
-      await admin
-        .from("motion_parental_consents")
-        .delete()
-        .eq("user_id", teen.id)
-        .eq("token_digest", linkDigest)
-        .eq("status", "pending");
+    // link digest and status): as if the request never happened. One retry; a
+    // second failure leaves one data-free log line.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { error: handBackError } = existing
+        ? await admin.rpc("motion_consent_request_unclaim", {
+          p_user_id: teen.id,
+          p_token_digest: linkDigest,
+          p_prev: existing,
+        })
+        : await admin
+          .from("motion_parental_consents")
+          .delete()
+          .eq("user_id", teen.id)
+          .eq("token_digest", linkDigest)
+          .eq("status", "pending");
+      if (!handBackError) break;
+      if (attempt === 1) {
+        console.error(
+          JSON.stringify({ event: "motion_consent_unclaim_failed" }),
+        );
+      }
     }
     await releaseSlots();
     return Response.json({ error: "mail_unavailable" }, { status: 503 });

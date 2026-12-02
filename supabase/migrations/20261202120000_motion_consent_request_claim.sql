@@ -100,7 +100,8 @@ grant execute on function public.motion_consent_request_claim(
 -- this very link digest changes (nobody could have decided on a link that was
 -- never delivered). p_prev is the snapshot of the row taken before the claim
 -- (status, digests, locale, requested_at, expires_at, decided_at,
--- requests_today, requests_day). Without a snapshot nothing is restored.
+-- requests_today, requests_day). Without a complete snapshot (an object that
+-- names every one of those keys) nothing is restored.
 create function public.motion_consent_request_unclaim(
   p_user_id uuid,
   p_token_digest text,
@@ -124,7 +125,11 @@ begin
         decided_at = (p_prev ->> 'decided_at')::timestamptz,
         requests_today = coalesce((p_prev ->> 'requests_today')::integer, 0),
         requests_day = coalesce((p_prev ->> 'requests_day')::date, requests_day)
-    where p_prev is not null
+    where jsonb_typeof(p_prev) = 'object'
+      and p_prev ?& array[
+        'status', 'parent_email_digest', 'token_digest', 'manage_digest',
+        'locale', 'requested_at', 'expires_at', 'decided_at',
+        'requests_today', 'requests_day']
       and user_id = p_user_id
       and token_digest = p_token_digest
       and status = 'pending';
