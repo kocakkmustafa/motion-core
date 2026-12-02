@@ -21,3 +21,8 @@ __pycache__/
 # paketler için tek noktadan uygulanıyor. motion_core'un ZATEN İZLENEN kendi
 # pubspec.lock'ı bundan etkilenmez (gitignore izlenen dosyayı geri almaz).
 packages/*/pubspec.lock
+
+# Ortam dosyaları (anahtar/sır içerebilir) repoya girmez; yalnız boş örnek girer.
+.env
+.env.*
+!.env.example
