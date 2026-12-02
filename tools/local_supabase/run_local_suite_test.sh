@@ -29,20 +29,21 @@ BIN="$TMP/bin"
 CALLS="$TMP/calls.log"
 VERSIONS="$TMP/versions.txt"
 OKSQL="$TMP/ok.sql"
-mkdir -p "$ROOT/supabase/migrations" "$ROOT/supabase/.temp" "$BIN"
+HOME_FIXTURE="$TMP/home"
+mkdir -p "$ROOT/supabase/migrations" "$ROOT/supabase/.temp" "$BIN" "$HOME_FIXTURE"
 
 cleanup() {
   rm -f "$ROOT/supabase/migrations/"*.sql "$ROOT/supabase/.temp/"* "$BIN/"* \
-    "$CALLS" "$VERSIONS" "$OKSQL" 2>/dev/null
+    "$CALLS" "$VERSIONS" "$OKSQL" "$TMP/out.txt" 2>/dev/null
   rmdir "$ROOT/supabase/migrations" "$ROOT/supabase/.temp" "$ROOT/supabase" \
-    "$ROOT" "$BIN" "$TMP" 2>/dev/null
+    "$ROOT" "$BIN" "$HOME_FIXTURE" "$TMP" 2>/dev/null
   return 0
 }
 trap cleanup EXIT
 
 # Shims: record every call; psql mimics ON_ERROR_STOP for "raise exception" files.
 for tool in supabase docker deno flutter; do
-  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s"\nexit "${SHIM_EXIT_%s:-0}"\n' \
+  printf '#!/usr/bin/env bash\necho "%s $* [DOCKER_HOST=${DOCKER_HOST-unset}]" >> "%s"\nexit "${SHIM_EXIT_%s:-0}"\n' \
     "$tool" "$CALLS" "$(printf '%s' "$tool" | tr '[:lower:]' '[:upper:]')" > "$BIN/$tool"
 done
 cat > "$BIN/psql" <<EOF
@@ -70,10 +71,13 @@ GOOD_MAIL="http://127.0.0.1:55324"
 # runner <args...>; env knobs via R_* ; returns runner exit code.
 runner() {
   : > "$CALLS"
-  env PATH="$BIN:$PATH" LOCAL_SUITE_ROOT="$ROOT" \
+  env -u DOCKER_HOST -u LOCAL_SUITE_DOCKER_SOCK -u DOCKER_CONTEXT \
+    HOME="$HOME_FIXTURE" PATH="$BIN:$PATH" LOCAL_SUITE_ROOT="$ROOT" \
     MOTION_LOCAL_API_URL="${R_API-$GOOD_API}" \
     MOTION_LOCAL_DB_URL="${R_DB-$GOOD_DB}" \
     MOTION_LOCAL_MAILPIT_URL="${R_MAIL-$GOOD_MAIL}" \
+    ${R_DOCKER:+"DOCKER_HOST=$R_DOCKER"} \
+    ${R_SOCK:+"LOCAL_SUITE_DOCKER_SOCK=$R_SOCK"} \
     "$RUNNER" "$@" > "$TMP/out.txt" 2>&1
 }
 calls_empty() { [ ! -s "$CALLS" ]; }
@@ -134,6 +138,29 @@ bad_case "remote DB db.example:5432" DB "postgresql://u@db.example:5432/postgres
 bad_case "DB wrong port 5432" DB "postgresql://postgres@127.0.0.1:5432/postgres"
 bad_case "remote Mailpit" MAIL "http://example.com:55324"
 bad_case "Mailpit wrong port" MAIL "http://127.0.0.1:8025"
+
+# 4b) the container daemon is chosen by the runner, never taken from the caller:
+#     an ambient (possibly remote) DOCKER_HOST is ignored and the tools see the
+#     local colima socket; an explicit override must be a local absolute .sock
+runner up; rc=$?
+if [ "$rc" -eq 0 ] && grep -q "^supabase start .*\[DOCKER_HOST=unix://$HOME_FIXTURE/.colima/default/docker.sock\]" "$CALLS"; then
+  ok "up: DOCKER_HOST set by the runner to the local colima socket"
+else no "up must run supabase with the runner's own colima DOCKER_HOST (rc=$rc)"; fi
+R_DOCKER="tcp://203.0.113.5:2375" runner up; rc=$?
+if [ "$rc" -eq 0 ] && ! grep -q 'tcp://' "$CALLS" \
+  && grep -q "\[DOCKER_HOST=unix://$HOME_FIXTURE/.colima/default/docker.sock\]" "$CALLS"; then
+  ok "ambient remote DOCKER_HOST (tcp://) is ignored, never reaches a tool"
+else no "ambient remote DOCKER_HOST must be ignored (rc=$rc)"; fi
+for sock in "tcp://203.0.113.5:2375" "ssh://user@host.example" "relative/docker.sock" "/tmp/not-a-socket.txt"; do
+  R_SOCK="$sock" runner up; rc=$?
+  if was_rejected "$rc"; then ok "rejects docker socket override '$sock', 0 tool calls"; else
+    no "must reject docker socket override '$sock' with 0 tool calls (rc=$rc)"
+  fi
+done
+R_SOCK="/tmp/other-provider/docker.sock" runner up; rc=$?
+if [ "$rc" -eq 0 ] && grep -q "\[DOCKER_HOST=unix:///tmp/other-provider/docker.sock\]" "$CALLS"; then
+  ok "explicit local .sock override works (provider independent)"
+else no "explicit local .sock override must work (rc=$rc)"; fi
 
 # 5) SQL step: psql with ON_ERROR_STOP=1, canary -> exit != 0, ok file -> 0
 if runner sql "$OKSQL" && grep -q 'ON_ERROR_STOP=1' "$CALLS"; then
