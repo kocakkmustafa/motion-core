@@ -82,6 +82,10 @@ config_port() { # <section> -> port number from supabase/config.toml, or empty
 API="${MOTION_LOCAL_API_URL:-http://127.0.0.1:$API_PORT}"
 MAIL="${MOTION_LOCAL_MAILPIT_URL:-http://127.0.0.1:$MAIL_PORT}"
 DB="${MOTION_LOCAL_DB_URL:-}"
+# The runner, not the caller, chooses the container daemon: a local socket only
+# (default: colima). An ambient DOCKER_HOST/DOCKER_CONTEXT is ignored, so a
+# remote or paid daemon can never be picked up by accident.
+SOCK="${LOCAL_SUITE_DOCKER_SOCK:-$HOME/.colima/default/docker.sock}"
 
 guard() {
   local marker want got
@@ -90,6 +94,11 @@ guard() {
       reject "this checkout is linked to a remote project (supabase/.temp/$marker exists); run only in a fresh ticket worktree"
     fi
   done
+  case "$SOCK" in
+    *..*|*[[:space:]]*) reject "docker socket path must not contain '..' or whitespace" ;;
+    /*.sock) ;;
+    *) reject "docker socket must be a local absolute path ending in .sock (LOCAL_SUITE_DOCKER_SOCK); remote daemons are not accepted" ;;
+  esac
   valid_http "$API" "$API_PORT" || reject "API URL must be exactly http://127.0.0.1:$API_PORT (loopback + config port)"
   valid_http "$MAIL" "$MAIL_PORT" || reject "Mailpit URL must be exactly http://127.0.0.1:$MAIL_PORT (loopback + config port)"
   if [ -n "$DB" ]; then
@@ -103,6 +112,11 @@ guard() {
   done
 }
 guard
+if [ -n "${DOCKER_HOST:-}" ] && [ "$DOCKER_HOST" != "unix://$SOCK" ]; then
+  echo "NOTE: ambient DOCKER_HOST ignored; using the local socket $SOCK" >&2
+fi
+export DOCKER_HOST="unix://$SOCK"
+unset DOCKER_CONTEXT
 [ "$CMD" != "check" ] || { echo "OK: guards passed (loopback targets, no linked markers, config ports pinned)"; exit 0; }
 
 # ------------------------------------------------------------------ helpers
@@ -223,12 +237,12 @@ do_test() {
     note "PASS  canary: the failing canary FAILED as it must (SQL step really executes)"
   fi
   # shellcheck disable=SC2086
-  out="$(cd "$ROOT" && deno test --allow-env --allow-net=127.0.0.1 $CI_DENO_FILES 2>&1 | redact)" && counts="ok" || counts="fail"
+  out="$(cd "$ROOT" && NO_COLOR=1 deno test --allow-env --allow-net=127.0.0.1 $CI_DENO_FILES 2>&1 | redact)" && counts="ok" || counts="fail"
   [ -z "$LOG_DIR" ] || printf '%s\n' "$out" >"$LOG_DIR/deno-ci.log"
   note "$( [ "$counts" = ok ] && echo PASS || echo FAIL )  deno CI suite (9 files): $(printf '%s\n' "$out" | deno_count | sed 's/ / passed, /; s/$/ failed/')"
   [ "$counts" = ok ] || rc=1
   if ls "$ROOT"/supabase/functions/tests/local/*_test.ts >/dev/null 2>&1; then
-    out="$(cd "$ROOT" && deno test --allow-env --allow-net=127.0.0.1 supabase/functions/tests/local/ 2>&1 | redact)" && counts="ok" || counts="fail"
+    out="$(cd "$ROOT" && NO_COLOR=1 deno test --allow-env --allow-net=127.0.0.1 supabase/functions/tests/local/ 2>&1 | redact)" && counts="ok" || counts="fail"
     [ -z "$LOG_DIR" ] || printf '%s\n' "$out" >"$LOG_DIR/deno-local.log"
     note "$( [ "$counts" = ok ] && echo PASS || echo FAIL )  deno local suite: $(printf '%s\n' "$out" | deno_count | sed 's/ / passed, /; s/$/ failed/')"
     [ "$counts" = ok ] || rc=1
