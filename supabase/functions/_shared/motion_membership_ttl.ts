@@ -31,7 +31,8 @@ export interface MembershipTtlRow {
 export type MembershipRowDecision =
   | {
     action: "use_stored";
-    /** Same rule as the refresh: active or grace AND a future expiry. */
+    /** Same rule as the refresh: active or grace AND a future expiry (a row
+     * past its expiry is never "stored": it goes back to the store). */
     granting: boolean;
     /** The row's scope: an app ID or "motion_plus". */
     appId: string;
@@ -62,10 +63,11 @@ export function decideMembershipRow(
   // Not yet old enough to ask again, and not implausibly far in the future
   // (a corrupt or tampered value must never keep the store out for good).
   if (age < -FUTURE_SKEW_MS || age >= ttlSeconds * 1000) return refresh;
-  return {
-    action: "use_stored",
-    granting: (state === "active" || state === "grace") &&
-      expires > now.getTime(),
-    appId,
-  };
+  // An active or grace row past its expiry contradicts itself (a renewal due
+  // that the store notification has not recorded yet): only the store can tell
+  // a renewal from a lapse, so such a row goes back to it. Only a row the store
+  // itself just marked "expired" is trusted as "no".
+  const granting = state === "active" || state === "grace";
+  if (granting && expires <= now.getTime()) return refresh;
+  return { action: "use_stored", granting, appId };
 }

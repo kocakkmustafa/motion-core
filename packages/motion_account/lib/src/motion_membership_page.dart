@@ -6,6 +6,7 @@ import 'package:motion_platform_signals/motion_platform_signals.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'membership_cache_calls.dart';
 import 'motion_account_client.dart';
 import 'motion_account_localizations.dart';
 import 'motion_app_brand.dart';
@@ -230,7 +231,7 @@ class _MotionMembershipPageState extends State<MotionMembershipPage> {
       // Another app may have purchased since this page loaded. Recheck before
       // opening the platform payment sheet, while preserving separate app
       // subscriptions when only a different app is active.
-      final status = await widget.account.membershipStatus();
+      final status = await recheckMembership(widget.account);
       if (!mounted || !_sameUser) return;
       if (status.active || (status.anyActive && _isMotionPlus(offer))) {
         setState(() {
@@ -295,6 +296,9 @@ class _MotionMembershipPageState extends State<MotionMembershipPage> {
     }
     try {
       final result = await _coordinator.verifyAndComplete(update);
+      // A verified purchase changes the answer whether or not this page is
+      // still the one on screen.
+      if (result != null) dropMembershipCache(widget.account);
       if (!mounted || !_sameUser) return;
       setState(() {
         _busy = false;

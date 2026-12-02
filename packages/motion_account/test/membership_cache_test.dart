@@ -228,12 +228,24 @@ class _PlainAccount extends MotionAccountClient {
       );
 
   var reads = 0;
+  var activeNow = true;
 
   @override
   Future<MotionMembershipStatus> membershipStatus() async {
     reads++;
-    return const MotionMembershipStatus(active: true, anyActive: true);
+    return MotionMembershipStatus(active: activeNow, anyActive: activeNow);
   }
+
+  @override
+  Future<MotionAgeStatus> ageStatus() async => const MotionAgeStatus(
+    declaration: MotionAgeDeclaration(
+      birthYear: 1990,
+      birthMonth: 1,
+      countryCode: 'TR',
+      policyVersion: MotionAgePolicy.version,
+    ),
+    consent: MotionParentalConsent.none,
+  );
 }
 
 Future<_PlainAccount> _plainAccount() async {
@@ -243,7 +255,6 @@ Future<_PlainAccount> _plainAccount() async {
     authOptions: const AuthClientOptions(autoRefreshToken: false),
     httpClient: MockClient((_) async => http.Response('', 500)),
   );
-  addTearDown(client.dispose);
   await client.auth.setInitialSession(_session(_alice));
   return _PlainAccount(client);
 }
@@ -331,26 +342,29 @@ void main() {
   });
 
   group('cache (in memory)', () {
-    test('one round trip serves reads for 10 minutes, then the server is asked again', () async {
-      final rig = _Rig();
-      await rig.signIn();
-      final first = await rig.account.membershipStatus();
-      expect(first.active, isTrue);
-      expect(first.fromCache, isFalse);
-      expect(first.verifiedAt, rig.now);
-      expect(rig.server.calls, 1);
+    test(
+      'one round trip serves reads for 10 minutes, then the server is asked again',
+      () async {
+        final rig = _Rig();
+        await rig.signIn();
+        final first = await rig.account.membershipStatus();
+        expect(first.active, isTrue);
+        expect(first.fromCache, isFalse);
+        expect(first.verifiedAt, rig.now);
+        expect(rig.server.calls, 1);
 
-      rig.later(const Duration(minutes: 9, seconds: 59));
-      final cached = await rig.account.membershipStatus();
-      expect(cached.active, isTrue);
-      expect(cached.anyActive, isTrue);
-      expect(cached.fromCache, isTrue);
-      expect(rig.server.calls, 1, reason: 'still inside the 10 minutes');
+        rig.later(const Duration(minutes: 9, seconds: 59));
+        final cached = await rig.account.membershipStatus();
+        expect(cached.active, isTrue);
+        expect(cached.anyActive, isTrue);
+        expect(cached.fromCache, isTrue);
+        expect(rig.server.calls, 1, reason: 'still inside the 10 minutes');
 
-      rig.later(const Duration(seconds: 1));
-      await rig.account.membershipStatus();
-      expect(rig.server.calls, 2, reason: 'exactly 10 minutes: ask again');
-    });
+        rig.later(const Duration(seconds: 1));
+        await rig.account.membershipStatus();
+        expect(rig.server.calls, 2, reason: 'exactly 10 minutes: ask again');
+      },
+    );
 
     test('hasActiveMembership uses the same cache', () async {
       final rig = _Rig();
@@ -389,25 +403,28 @@ void main() {
       expect(rig.server.calls, 1);
     });
 
-    test('refreshMembershipStatus always asks the server and replaces the cached answer', () async {
-      final rig = _Rig();
-      await rig.signIn();
-      rig.server.respond = (_) async => _answer(active: false);
-      expect((await rig.account.membershipStatus()).active, isFalse);
-      // The purchase was verified: the answer changed on the server.
-      rig.server.respond = (_) async => _answer(active: true);
-      final refreshed = await rig.account.refreshMembershipStatus();
-      expect(refreshed.active, isTrue);
-      expect(refreshed.fromCache, isFalse);
-      expect(rig.server.calls, 2);
-      final next = await rig.account.membershipStatus();
-      expect(
-        next.active,
-        isTrue,
-        reason: 'the refresh replaced the stale "no"',
-      );
-      expect(rig.server.calls, 2);
-    });
+    test(
+      'refreshMembershipStatus always asks the server and replaces the cached answer',
+      () async {
+        final rig = _Rig();
+        await rig.signIn();
+        rig.server.respond = (_) async => _answer(active: false);
+        expect((await rig.account.membershipStatus()).active, isFalse);
+        // The purchase was verified: the answer changed on the server.
+        rig.server.respond = (_) async => _answer(active: true);
+        final refreshed = await rig.account.refreshMembershipStatus();
+        expect(refreshed.active, isTrue);
+        expect(refreshed.fromCache, isFalse);
+        expect(rig.server.calls, 2);
+        final next = await rig.account.membershipStatus();
+        expect(
+          next.active,
+          isTrue,
+          reason: 'the refresh replaced the stale "no"',
+        );
+        expect(rig.server.calls, 2);
+      },
+    );
 
     test(
       'invalidateMembershipCache makes the next read ask the server',
@@ -487,10 +504,7 @@ void main() {
         throwsA(isA<FunctionException>()),
       );
       rig.server.respond = (_) async => _json({'unexpected': true});
-      await expectLater(
-        rig.account.membershipStatus(),
-        throwsA(isA<FunctionException>()),
-      );
+      await expectLater(rig.account.membershipStatus(), throwsStateError);
       rig.server.respond = (_) async => _answer(active: true);
       final ok = await rig.account.membershipStatus();
       expect(ok.active, isTrue);
@@ -691,25 +705,28 @@ void main() {
       },
     );
 
-    test('a record persists across a cold start and serves a fresh one without a round trip', () async {
-      final store = MotionMemoryMembershipStore();
-      final first = _Rig(store: store);
-      await first.signIn();
-      await first.account.membershipStatus();
-      expect(first.server.calls, 1);
-      // A new process: new client, new cache object, same device storage.
-      final second = _Rig(store: store);
-      second.now = first.now.add(const Duration(minutes: 4));
-      await second.signIn();
-      final status = await second.account.membershipStatus();
-      expect(status.active, isTrue);
-      expect(status.fromCache, isTrue);
-      expect(second.server.calls, 0, reason: 'verified 4 minutes ago');
-      // Past the 10 minutes the new process asks.
-      second.later(const Duration(minutes: 7));
-      await second.account.membershipStatus();
-      expect(second.server.calls, 1);
-    });
+    test(
+      'a record persists across a cold start and serves a fresh one without a round trip',
+      () async {
+        final store = MotionMemoryMembershipStore();
+        final first = _Rig(store: store);
+        await first.signIn();
+        await first.account.membershipStatus();
+        expect(first.server.calls, 1);
+        // A new process: new client, new cache object, same device storage.
+        final second = _Rig(store: store);
+        second.now = first.now.add(const Duration(minutes: 4));
+        await second.signIn();
+        final status = await second.account.membershipStatus();
+        expect(status.active, isTrue);
+        expect(status.fromCache, isTrue);
+        expect(second.server.calls, 0, reason: 'verified 4 minutes ago');
+        // Past the 10 minutes the new process asks.
+        second.later(const Duration(minutes: 7));
+        await second.account.membershipStatus();
+        expect(second.server.calls, 1);
+      },
+    );
 
     test('a broken store never breaks the read', () async {
       final rig = _Rig(store: _FlakyStore(failRead: true, failWrite: true));
@@ -791,47 +808,137 @@ void main() {
           1,
           reason: 'an override of membershipStatus() counts',
         );
+        account.supabase.dispose();
       });
     },
   );
 
-  group('ordering and invalidation (review follow-up)', () {
-    test('a read after an invalidation never joins the request that started before it', () async {
-      final rig = _Rig();
-      await rig.signIn();
-      final slow = Completer<http.Response>();
-      rig.server.respond = (index) =>
-          index == 0 ? slow.future : Future.value(_answer(active: true));
-      final early = rig.account.membershipStatus(); // asked before the purchase
-      await Future<void>.delayed(Duration.zero);
-      rig.account.invalidateMembershipCache(); // the purchase was verified
-      final gate = await rig.account
-          .membershipStatus(); // the gate asks at once
-      expect(gate.active, isTrue, reason: 'a new question, not the old answer');
-      expect(rig.server.calls, 2);
-      slow.complete(_answer(active: false));
-      expect((await early).active, isFalse, reason: 'it keeps what it asked');
-      expect((await rig.account.membershipStatus()).active, isTrue);
-      expect(rig.server.calls, 2);
-    });
+  group(
+    'without a cache the Core page and gate behave as before (frozen apps)',
+    () {
+      testWidgets(
+        'the gate reads membership twice around a purchase, nothing else',
+        (tester) async {
+          final account = await _plainAccount();
+          account.activeNow = false;
+          late BuildContext context;
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Builder(
+                builder: (c) {
+                  context = c;
+                  return const SizedBox();
+                },
+              ),
+            ),
+          );
+          final result = requireMotionPaidAccess(
+            context,
+            account: account,
+            accountPageBuilder: (_) => const SizedBox(),
+            membershipPageBuilder: (page) => Scaffold(
+              body: TextButton(
+                onPressed: () {
+                  account.activeNow = true; // the purchase was verified
+                  Navigator.of(page).pop();
+                },
+                child: const Text('bought'),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(account.reads, 1, reason: 'the first check');
+          await tester.tap(find.text('bought'));
+          await tester.pumpAndSettle();
+          expect(await result, isTrue);
+          expect(
+            account.reads,
+            2,
+            reason: 'one more read after the page, as before',
+          );
+          account.supabase.dispose();
+        },
+      );
 
-    test('a refresh that finishes first is not overwritten by an older, slower request', () async {
-      final store = MotionMemoryMembershipStore();
-      final rig = _Rig(store: store);
-      await rig.signIn();
-      final slow = Completer<http.Response>();
-      rig.server.respond = (index) =>
-          index == 0 ? slow.future : Future.value(_answer(active: true));
-      final early = rig.account.membershipStatus(); // pre-purchase "no", slow
-      await Future<void>.delayed(Duration.zero);
-      final fresh = await rig.account.refreshMembershipStatus(); // after: "yes"
-      expect(fresh.active, isTrue);
-      slow.complete(_answer(active: false));
-      expect((await early).active, isFalse);
-      expect((await rig.account.membershipStatus()).active, isTrue);
-      expect(rig.server.calls, 2);
-      expect((await store.read())!.active, isTrue, reason: 'the store too');
-    });
+      testWidgets(
+        'the page re-check before the payment sheet is one plain read',
+        (tester) async {
+          final account = await _plainAccount();
+          account.activeNow = false;
+          final store = _PageStore();
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: ThemeData(platform: TargetPlatform.android),
+              home: MotionMembershipPage(
+                account: account,
+                purchaseAdapter: store,
+                serverAdapter: _GrantServer(),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(account.reads, 1, reason: 'opening the page');
+          await tester.tap(find.widgetWithText(FilledButton, 'Choose'));
+          await tester.pumpAndSettle();
+          expect(account.reads, 2, reason: 'the re-check, as before');
+          expect(store.purchased, isNotNull, reason: 'the payment sheet opens');
+          await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+          await store.changes.close();
+          account.supabase.dispose();
+        },
+      );
+    },
+  );
+
+  group('ordering and invalidation (review follow-up)', () {
+    test(
+      'a read after an invalidation never joins the request that started before it',
+      () async {
+        final rig = _Rig();
+        await rig.signIn();
+        final slow = Completer<http.Response>();
+        rig.server.respond = (index) =>
+            index == 0 ? slow.future : Future.value(_answer(active: true));
+        final early = rig.account
+            .membershipStatus(); // asked before the purchase
+        await Future<void>.delayed(Duration.zero);
+        rig.account.invalidateMembershipCache(); // the purchase was verified
+        final gate = await rig.account
+            .membershipStatus(); // the gate asks at once
+        expect(
+          gate.active,
+          isTrue,
+          reason: 'a new question, not the old answer',
+        );
+        expect(rig.server.calls, 2);
+        slow.complete(_answer(active: false));
+        expect((await early).active, isFalse, reason: 'it keeps what it asked');
+        expect((await rig.account.membershipStatus()).active, isTrue);
+        expect(rig.server.calls, 2);
+      },
+    );
+
+    test(
+      'a refresh that finishes first is not overwritten by an older, slower request',
+      () async {
+        final store = MotionMemoryMembershipStore();
+        final rig = _Rig(store: store);
+        await rig.signIn();
+        final slow = Completer<http.Response>();
+        rig.server.respond = (index) =>
+            index == 0 ? slow.future : Future.value(_answer(active: true));
+        final early = rig.account.membershipStatus(); // pre-purchase "no", slow
+        await Future<void>.delayed(Duration.zero);
+        final fresh = await rig.account
+            .refreshMembershipStatus(); // after: "yes"
+        expect(fresh.active, isTrue);
+        slow.complete(_answer(active: false));
+        expect((await early).active, isFalse);
+        expect((await rig.account.membershipStatus()).active, isTrue);
+        expect(rig.server.calls, 2);
+        expect((await store.read())!.active, isTrue, reason: 'the store too');
+      },
+    );
 
     test(
       'an invalidation also makes a record loaded from the store stale',
@@ -852,19 +959,22 @@ void main() {
       },
     );
 
-    test('an account switch while the store is being read never mislabels an answer', () async {
-      final store = _GatedStore();
-      final rig = _Rig(store: store);
-      await rig.signIn(_alice, 'alice-token');
-      final read = rig.account
-          .membershipStatus(); // Alice, waiting for the store
-      await Future<void>.delayed(Duration.zero);
-      await rig.signIn(_bob, 'bob-token'); // the account switches meanwhile
-      store.release();
-      await expectLater(read, throwsStateError);
-      expect(rig.server.calls, 0, reason: 'no question for a stale caller');
-      expect(store.record, isNull, reason: 'nothing was written under Alice');
-    });
+    test(
+      'an account switch while the store is being read never mislabels an answer',
+      () async {
+        final store = _GatedStore();
+        final rig = _Rig(store: store);
+        await rig.signIn(_alice, 'alice-token');
+        final read = rig.account
+            .membershipStatus(); // Alice, waiting for the store
+        await Future<void>.delayed(Duration.zero);
+        await rig.signIn(_bob, 'bob-token'); // the account switches meanwhile
+        store.release();
+        await expectLater(read, throwsStateError);
+        expect(rig.server.calls, 0, reason: 'no question for a stale caller');
+        expect(store.record, isNull, reason: 'nothing was written under Alice');
+      },
+    );
   });
 
   group('Core page and gate with the cache (review follow-up)', () {
