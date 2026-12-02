@@ -8,8 +8,9 @@
 --     row. PostgreSQL locks the conflicting row; a waiting request evaluates
 --     the guard again against the committed row, so exactly one wins.
 --   * motion_consent_request_unclaim: the mail could not be sent; the row goes
---     back to the snapshot taken before the claim (or, with no earlier row,
---     to an expired row with no link), and the request is not counted.
+--     back to the snapshot taken before the claim, and the request is not
+--     counted. With no earlier row there is no snapshot: the caller removes
+--     the row its own claim created (guarded by user, link digest and status).
 -- Additive only: two new functions, no table, column or existing function
 -- changes. Server only (service_role), like the device functions.
 
@@ -99,12 +100,11 @@ grant execute on function public.motion_consent_request_claim(
 -- this very link digest changes (nobody could have decided on a link that was
 -- never delivered). p_prev is the snapshot of the row taken before the claim
 -- (status, digests, locale, requested_at, expires_at, decided_at,
--- requests_today, requests_day); null means there was no row: the row becomes
--- expired, without digests, and the failed mail is not counted.
+-- requests_today, requests_day). Without a snapshot nothing is restored.
 create function public.motion_consent_request_unclaim(
   p_user_id uuid,
   p_token_digest text,
-  p_prev jsonb default null
+  p_prev jsonb
 )
 returns void
 language plpgsql
@@ -113,7 +113,7 @@ set search_path = ''
 as $$
 begin
   update public.motion_parental_consents
-    set status = coalesce(p_prev ->> 'status', 'expired'),
+    set status = coalesce(p_prev ->> 'status', status),
         parent_email_digest = p_prev ->> 'parent_email_digest',
         token_digest = p_prev ->> 'token_digest',
         manage_digest = p_prev ->> 'manage_digest',
@@ -124,7 +124,8 @@ begin
         decided_at = (p_prev ->> 'decided_at')::timestamptz,
         requests_today = coalesce((p_prev ->> 'requests_today')::integer, 0),
         requests_day = coalesce((p_prev ->> 'requests_day')::date, requests_day)
-    where user_id = p_user_id
+    where p_prev is not null
+      and user_id = p_user_id
       and token_digest = p_token_digest
       and status = 'pending';
 end;

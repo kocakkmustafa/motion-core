@@ -384,12 +384,23 @@ async function handleRequest(
   });
   if (!(await sendMail(env, parentEmail, copy.subject, copy.text))) {
     // Never delivered: the row goes back to what it was before the request
-    // (an earlier pending link stays valid) and the slots return.
-    await admin.rpc("motion_consent_request_unclaim", {
-      p_user_id: teen.id,
-      p_token_digest: linkDigest,
-      p_prev: existing ?? null,
-    });
+    // (an earlier pending link stays valid) and the slots return. With no
+    // earlier row, the row this very claim created is removed (guarded by its
+    // link digest and status): as if the request never happened.
+    if (existing) {
+      await admin.rpc("motion_consent_request_unclaim", {
+        p_user_id: teen.id,
+        p_token_digest: linkDigest,
+        p_prev: existing,
+      });
+    } else {
+      await admin
+        .from("motion_parental_consents")
+        .delete()
+        .eq("user_id", teen.id)
+        .eq("token_digest", linkDigest)
+        .eq("status", "pending");
+    }
     await releaseSlots();
     return Response.json({ error: "mail_unavailable" }, { status: 503 });
   }
