@@ -252,16 +252,14 @@ Deno.test("consent request rollback: a mail that cannot be sent restores the row
   const teen = await newTeen();
   try {
     await setGlobalCounter(0);
-    // 1) No row before: the failed mail leaves no pending link and no count.
+    // 1) No row before: the failed mail leaves no row at all (as if the
+    //    request never happened) and no count.
     smtp.options = { authReply: "535 5.7.8 bad credentials" };
     const failed = await requestConsent(teen);
     assertEquals(failed.status, 503, "mail unavailable");
     assertEquals(await failed.json(), { error: "mail_unavailable" }, "body");
     let rows = await consentRows(teen);
-    assertEquals(rows.length, 1, "one row");
-    assertEquals(rows[0].status, "expired", "no pending link is left");
-    assertEquals(rows[0].token_digest, null, "no link digest is left");
-    assertEquals(rows[0].requests_today, 0, "the failed mail is not counted");
+    assertEquals(rows.length, 0, "no row is left");
     assertEquals(await counter(`g:${utcDay()}`), 0, "global slot back");
 
     // 2) A delivered mail, then an old pending link, then a failed resend.

@@ -30,6 +30,7 @@ let releaseDays: unknown[] = [];
 let claimCalls: Record<string, unknown>[] = [];
 let unclaimCalls: Record<string, unknown>[] = [];
 let purgeCalls: string[] = [];
+let deleteCalls: string[] = [];
 let claimFault = false;
 
 // PostgREST filters of the fixture: eq.<v> and gte.<v> on any column.
@@ -212,21 +213,17 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes("/rest/v1/rpc/motion_consent_request_unclaim")) {
     // Mirrors the SQL: only the still pending row that carries this very link
-    // digest goes back to the snapshot taken before the claim (none: expired).
+    // digest goes back to the snapshot taken before the claim (no snapshot:
+    // nothing to restore).
     unclaimCalls.push(body);
     if (
       stored !== null && stored.token_digest === body.p_token_digest &&
       stored.status === "pending"
     ) {
-      stored = body.p_prev ? { ...stored, ...body.p_prev } : {
-        ...stored,
-        status: "expired",
-        parent_email_digest: null,
-        token_digest: null,
-        manage_digest: null,
-        requests_today: 0,
-      };
-      upserts = upserts.filter((u) => u.token_digest !== body.p_token_digest);
+      if (body.p_prev) {
+        stored = { ...stored, ...body.p_prev };
+        upserts = upserts.filter((u) => u.token_digest !== body.p_token_digest);
+      }
     }
     return new Response(null, { status: 204 });
   }
@@ -295,6 +292,18 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (hit) stored = { ...stored, ...body };
       return Response.json(hit ? [stored] : []);
     }
+    if (method === "DELETE") {
+      // OST-053: a failed first mail removes the row its own claim created
+      // (filters: user_id, token_digest and status=pending).
+      deleteCalls.push(url);
+      if (stored !== null && matches(stored, url)) {
+        upserts = upserts.filter((u) =>
+          u.token_digest !== stored!.token_digest
+        );
+        stored = null;
+      }
+      return new Response(null, { status: 204 });
+    }
   }
   return Response.json({ message: "unexpected " + method + " " + url }, {
     status: 500,
@@ -320,6 +329,7 @@ function reset() {
   claimCalls = [];
   unclaimCalls = [];
   purgeCalls = [];
+  deleteCalls = [];
   claimFault = false;
   authCalls = 0;
 }
@@ -1494,18 +1504,19 @@ Deno.test("OST-053: a mail that cannot be sent restores the earlier pending link
   assert(mails.length === 1, "one mail once SMTP is back");
 });
 
-Deno.test("OST-053: a mail failure without an earlier row leaves an expired row that can start over", async () => {
+Deno.test("OST-053: a mail failure without an earlier row leaves no row at all and the account can start over", async () => {
   reset();
   smtp.options = { authReply: "535 5.7.8 bad credentials" };
   const { result } = await capturingErrors(() => post(REQUEST, "teen-token"));
   assert(result.status === 503, "mail unavailable");
-  assert(unclaimCalls.length === 1, "claim handed back");
-  assert(stored!.status === "expired", "no pending link is left");
-  assert(stored!.token_digest === null, "no link digest is left");
-  assert(stored!.requests_today === 0, "the failed mail is not counted");
+  assert(unclaimCalls.length === 0, "no snapshot to restore");
+  assert(deleteCalls.length === 1, "the row this request created was removed");
+  assert(stored === null, "as if the request never happened");
+  assert(upserts.length === 0, "no pending write is left");
   assert(globalCount() === 0, "slot back");
   smtp.options = {};
   assert((await post(REQUEST, "teen-token")).status === 200, "start over");
+  assert(mails.length === 1, "one mail once SMTP is back");
 });
 
 Deno.test("OST-053: the global day cap answers 429 daily_limit before any claim or mail", async () => {

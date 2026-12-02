@@ -177,7 +177,8 @@ begin
     raise exception 'unclaim touched a row that is not pending';
   end if;
 
-  -- Unclaim without a snapshot: expired, no digests, the request not counted.
+  -- Unclaim without a snapshot restores nothing (the caller removes a row it
+  -- created itself): the claimed row stays as it is.
   outcome := public.motion_consent_request_claim(
     teen2, repeat('q', 64), first_token || 'x', first_token || 'x', 'en',
     now() + interval '7 days', 5);
@@ -187,16 +188,9 @@ begin
   perform public.motion_consent_request_unclaim(
     teen2, first_token || 'x', null);
   select * into r from public.motion_parental_consents where user_id = teen2;
-  if r.status <> 'expired' or r.token_digest is not null
-     or r.parent_email_digest is not null or r.manage_digest is not null
-     or r.requests_today <> 0 then
-    raise exception 'unclaim without a snapshot left: %', to_jsonb(r);
-  end if;
-  -- ... and the account can claim again at once.
-  if public.motion_consent_request_claim(
-       teen2, repeat('q', 64), second_token || 'y', second_token || 'y', 'en',
-       now() + interval '7 days', 5) <> 'ok' then
-    raise exception 'an unclaimed account could not start over';
+  if r.status <> 'pending' or r.token_digest <> first_token || 'x'
+     or r.requests_today <> 1 then
+    raise exception 'unclaim without a snapshot changed the row: %', to_jsonb(r);
   end if;
 end;
 $test$;
