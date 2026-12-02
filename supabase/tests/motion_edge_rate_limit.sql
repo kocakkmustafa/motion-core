@@ -43,8 +43,9 @@ begin
   answer := public.motion_edge_rate_slot(u1, 'check-membership', 3, 600);
   select * into r from public.motion_edge_rate_limits
     where user_id = u1 and endpoint = 'check-membership';
-  if answer < 1 or r.count <> 3 then
-    raise exception 'a refused call changed the count: %', r.count;
+  if answer < 1 or answer > 600 or r.count <> 3 then
+    raise exception 'a refused call changed the count or answered %: %',
+      answer, r.count;
   end if;
 
   -- One row per (user, endpoint): another endpoint and another user are
@@ -76,6 +77,28 @@ begin
     where user_id = u1 and endpoint = 'check-membership';
   if answer <> 0 or r.count <> 1 or r.window_start < now() - interval '1 second' then
     raise exception 'an elapsed window did not restart: % %', answer, to_jsonb(r);
+  end if;
+
+  -- The window edge, exactly: a window 599 s old has one second left and
+  -- still refuses; a window exactly 600 s old has ended and starts again.
+  update public.motion_edge_rate_limits
+    set window_start = now() - interval '599 seconds', count = 3
+    where user_id = u1 and endpoint = 'check-membership';
+  answer := public.motion_edge_rate_slot(u1, 'check-membership', 3, 600);
+  select * into r from public.motion_edge_rate_limits
+    where user_id = u1 and endpoint = 'check-membership';
+  if answer <> 1 or r.count <> 3 then
+    raise exception 'a 599 s old window answered % (count %)', answer, r.count;
+  end if;
+  update public.motion_edge_rate_limits
+    set window_start = now() - interval '600 seconds', count = 3
+    where user_id = u1 and endpoint = 'check-membership';
+  answer := public.motion_edge_rate_slot(u1, 'check-membership', 3, 600);
+  select * into r from public.motion_edge_rate_limits
+    where user_id = u1 and endpoint = 'check-membership';
+  if answer <> 0 or r.count <> 1 or r.window_start <> now() then
+    raise exception 'a 600 s old window did not restart: % %',
+      answer, to_jsonb(r);
   end if;
 
   -- No positive limit: never allowed, and no row is created.
@@ -118,6 +141,13 @@ begin
     perform public.motion_edge_rate_slot(u2, repeat('x', 41), 3, 600);
     raise exception 'an over-long endpoint was accepted';
   exception when sqlstate '22023' then
+    null;
+  end;
+  -- An id that is not an account fails the foreign key and leaves no row.
+  begin
+    perform public.motion_edge_rate_slot(gen_random_uuid(), 'new-endpoint', 3, 600);
+    raise exception 'an unknown account was counted';
+  exception when foreign_key_violation then
     null;
   end;
 

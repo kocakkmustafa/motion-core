@@ -34,8 +34,10 @@ grant select on public.motion_edge_rate_limits to service_role;
 -- `p_limit` calls win per window. A refused call changes nothing.
 -- Returns 0 when allowed, else the seconds left in the window (1..window).
 -- No positive limit: never allowed (the first insert would otherwise count 1).
--- A missing account, a bad endpoint name or a window that is not positive is
--- an error (22023), never an "allowed".
+-- A missing (null) user id, a bad endpoint name or a window that is not
+-- positive is an error (22023); an id that is not an account fails the foreign
+-- key (23503). Never an "allowed": the edge function treats any error as a
+-- limiter failure (it lets the call go on and logs one line).
 create function public.motion_edge_rate_slot(
   p_user_id uuid,
   p_endpoint text,

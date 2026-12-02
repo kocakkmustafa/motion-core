@@ -47,6 +47,10 @@ let clock = Date.now();
 const windows = new Map<string, { start: number; count: number }>();
 let slotCalls: Record<string, unknown>[] = [];
 let slotFault = false;
+// When set, the slot call answers whatever this returns (or throws) instead of
+// the mirror below: used to feed the limiter answers a real database never
+// gives.
+let slotOverride: (() => Response) | null = null;
 const slotCount = () => slotCalls.length;
 let tableReads: string[] = [];
 let playCalls = 0;
@@ -59,6 +63,7 @@ function reset() {
   windows.clear();
   slotCalls = [];
   slotFault = false;
+  slotOverride = null;
   tableReads = [];
   playCalls = 0;
   entitlementRows = [];
@@ -109,6 +114,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     // restarts when it has elapsed; 0 = allowed, else seconds until the window
     // ends. No positive limit or window: never allowed.
     slotCalls.push(body);
+    if (slotOverride) return slotOverride();
     if (slotFault) {
       return Response.json({ message: "slot fault" }, { status: 500 });
     }
@@ -409,6 +415,70 @@ Deno.test("OST-054: a failing slot call lets the request through and logs one li
     ),
     "no user id, token or e-mail in any log line",
   );
+});
+
+Deno.test("OST-054: a failing slot call on verify-purchase lets the request through too", async () => {
+  reset();
+  slotFault = true;
+  const { result, logged } = await capturingErrors(() =>
+    verifyPurchase("tok-a")
+  );
+  // Without a limiter answer the call behaves as it always did: the store
+  // does not know the token (404), so the endpoint answers 403.
+  assert(result.status === 403, `fail-open: ${result.status}`);
+  await drain(result);
+  assert(playCalls === 1, `the store was asked once: ${playCalls}`);
+  same(
+    logged.filter((line) => line.includes("rate_limit")),
+    ['{"event":"motion_rate_limit_unavailable"}'],
+    "one data-free line",
+  );
+});
+
+Deno.test("OST-054: a limiter answer that is not a whole number >= 0 counts as a failure (let through, one data-free line)", async () => {
+  const badAnswers: Array<[string, () => Response]> = [
+    ["null", () => Response.json(null)],
+    ["number as text", () => Response.json("5")],
+    ["fraction", () => Response.json(1.5)],
+    ["negative", () => Response.json(-1)],
+    ["object", () => Response.json({ seconds: 5 })],
+    ["boolean", () => Response.json(true)],
+    ["network failure", () => {
+      throw new TypeError("connection reset");
+    }],
+  ];
+  for (const [label, answer] of badAnswers) {
+    reset();
+    slotOverride = answer;
+    const { result, logged } = await capturingErrors(() =>
+      checkMembership("tok-a")
+    );
+    assert(
+      result.status === 200,
+      `${label}: let through, got ${result.status}`,
+    );
+    await drain(result);
+    same(
+      logged.filter((line) => line.includes("rate_limit")),
+      ['{"event":"motion_rate_limit_unavailable"}'],
+      `${label}: one data-free line`,
+    );
+  }
+});
+
+Deno.test("OST-054: Retry-After never exceeds the window, whatever the database answers", async () => {
+  reset();
+  slotOverride = () => Response.json(99_999);
+  const response = await checkMembership("tok-a");
+  assert(response.status === 429, `refused: ${response.status}`);
+  assert(retryAfter(response) === WINDOW_SECONDS, "capped at the window");
+  same(await response.json(), { error: "rate_limited" }, "429 body");
+  reset();
+  slotOverride = () => Response.json(1);
+  const last = await checkMembership("tok-a");
+  assert(last.status === 429, `refused: ${last.status}`);
+  assert(retryAfter(last) === 1, "one second left");
+  await drain(last);
 });
 
 Deno.test("OST-054: below the limit the 200 answers are exactly the old ones", async () => {
