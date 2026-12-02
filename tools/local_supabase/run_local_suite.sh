@@ -236,6 +236,37 @@ deno_count() { # parse "ok | N passed | M failed" from a deno summary line
   sed -n 's/.*| \([0-9][0-9]*\) passed | \([0-9][0-9]*\) failed.*/\1 \2/p' | tail -1
 }
 
+# Edge runtime smoke: an unauthenticated POST {} to each of the 6 functions must
+# be refused with the status of its FIRST rejection in the code: the four
+# JWT-protected functions 401, parental-consent 400 (invalid_action),
+# store-notifications 404 (not_found). Proves the functions run on the real
+# local edge runtime; only the pinned loopback API is contacted, no key is sent.
+EDGE_EXPECT="motion-check-membership:401 motion-delete-account:401 motion-offer-eligibility:401 motion-verify-purchase:401 motion-parental-consent:400 motion-store-notifications:404"
+edge_smoke() {
+  local pair fn want got good=0 total=0 detail=""
+  for pair in $EDGE_EXPECT; do
+    fn="${pair%%:*}"
+    want="${pair##*:}"
+    total=$((total + 1))
+    got="$(curl -s -o /dev/null -m 20 -w '%{http_code}' -X POST \
+      -H 'Content-Type: application/json' -d '{}' "$API/functions/v1/$fn" 2>/dev/null)" || got="curl-error"
+    if [ "$got" = "$want" ]; then
+      good=$((good + 1))
+      detail="$detail      ok   $fn -> $got"$'\n'
+    else
+      detail="$detail      FAIL $fn expected $want, got ${got:-none}"$'\n'
+    fi
+  done
+  [ -z "$LOG_DIR" ] || printf '%s' "$detail" >"$LOG_DIR/edge-smoke.log"
+  if [ "$good" -eq "$total" ]; then
+    echo "PASS  edge smoke: $good/$total functions answered with the expected status"
+  else
+    echo "FAIL  edge smoke: $good/$total functions answered with the expected status"
+    printf '%s' "$detail" | grep 'FAIL' || true
+    return 1
+  fi
+}
+
 deno_suite() { # <label> <log-name> <deno test paths...>: >= 1 passed and 0 failed
   local label="$1" logname="$2" out rc=0 counts p f
   shift 2
@@ -278,6 +309,7 @@ do_test() {
     printf '%s\n' "$out" | log_to canary >/dev/null
     note "FAIL  canary: failed for another reason than its own exception (see canary.log)"; rc=1
   fi
+  if out="$(edge_smoke 2>&1)"; then note "$out"; else note "$(printf '%s\n' "$out" | sed -n 1p)"; printf '%s\n' "$out" | sed 1d; rc=1; fi
   # shellcheck disable=SC2086
   deno_suite "deno CI suite (9 files)" deno-ci $CI_DENO_FILES || rc=1
   if ls "$ROOT"/supabase/functions/tests/local/*_test.ts >/dev/null 2>&1; then
