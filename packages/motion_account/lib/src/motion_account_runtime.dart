@@ -186,9 +186,10 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   // Observation only: this reference is neither proof nor a host storage epoch.
   Session? _observedSession;
   // Whose answer the membership cache may hold: a change from one account to
-  // another, and every sign-out, empties it, so a remembered answer never
-  // outlives the account that earned it. Only a host that opted into a cache
-  // is affected; without one nothing here does anything.
+  // another, and every sign-out, empties it. A record of another account is
+  // never served either way (the cache matches the account on every lookup).
+  // Only a host that opted into a cache is affected; without one nothing here
+  // does anything.
   String? _membershipOwner;
   late final StreamSubscription<AuthState> _subscription;
   int _verificationGeneration = 0;
@@ -297,7 +298,12 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     _membershipOwner = owner;
     if (account.membershipCache == null) return;
     if (signedOut || (previous != null && owner != previous)) {
-      unawaited(account.clearMembershipCache());
+      unawaited(
+        account.clearMembershipCache().catchError((Object _) {
+          // Best effort: the cache's own clear() already absorbs store
+          // failures, and a forgotten answer is only ever asked for again.
+        }),
+      );
     }
   }
 
