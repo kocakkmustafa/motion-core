@@ -52,13 +52,22 @@ let slotFault = false;
 // gives.
 let slotOverride: (() => Response) | null = null;
 const slotCount = () => slotCalls.length;
+const writeCount = () => entitlementWrites;
 let tableReads: string[] = [];
 let playCalls = 0;
 let entitlementRows: Record<string, unknown>[] = [];
 let playAnswer: () => Response = () => new Response(null, { status: 404 });
 let entitlementWrites = 0;
+// verify-purchase paths below the limit: the row looked up by transaction id,
+// and faults on that lookup / on the write.
+let lookupRows: Record<string, unknown>[] = [];
+let lookupFault = false;
+let writeFault = false;
 
 function reset() {
+  lookupRows = [];
+  lookupFault = false;
+  writeFault = false;
   clock = Date.now();
   windows.clear();
   slotCalls = [];
@@ -148,10 +157,18 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (method === "GET") {
       tableReads.push("entitlements");
       // The purchase endpoint asks for one row by transaction id: none yet.
-      const byTransaction = url.searchParams.has("original_transaction_id");
-      return Response.json(byTransaction ? [] : entitlementRows);
+      if (url.searchParams.has("original_transaction_id")) {
+        if (lookupFault) {
+          return Response.json({ message: "lookup fault" }, { status: 500 });
+        }
+        return Response.json(lookupRows);
+      }
+      return Response.json(entitlementRows);
     }
     entitlementWrites++;
+    if (writeFault) {
+      return Response.json({ message: "write fault" }, { status: 500 });
+    }
     return new Response(null, { status: 201 });
   }
   return Response.json({ message: `unexpected ${method} ${url}` }, {
@@ -479,6 +496,100 @@ Deno.test("OST-054: Retry-After never exceeds the window, whatever the database 
   assert(last.status === 429, `refused: ${last.status}`);
   assert(retryAfter(last) === 1, "one second left");
   await drain(last);
+});
+
+// The admin client of verify-purchase is created right after authentication
+// now (it used to be created after the store check). This test pins every
+// answer of the endpoint below the limit; it passes on the old handler too
+// (nothing here depends on the slot call), which is the proof that nothing but
+// the new 429 changed.
+Deno.test("OST-054: verify-purchase keeps every answer below the limit (the admin client is created earlier now)", async () => {
+  const answerOf = async (response: Response) => ({
+    status: response.status,
+    body: await response.json(),
+  });
+  const active = () =>
+    Response.json({
+      subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+      externalAccountIdentifiers: { obfuscatedExternalAccountId: MARKER_A },
+      lineItems: [{
+        productId: "jablab_individual",
+        expiryTime: new Date(Date.now() + 86_400_000).toISOString(),
+        autoRenewingPlan: { autoRenewEnabled: true },
+        offerDetails: { basePlanId: "monthly", offerTags: [] },
+      }],
+    });
+
+  reset();
+  playAnswer = () => Response.json({ error: "unavailable" }, { status: 503 });
+  same(
+    await answerOf(await verifyPurchase("tok-a")),
+    { status: 503, body: { error: "store_unavailable" } },
+    "store unavailable",
+  );
+
+  reset();
+  same(
+    await answerOf(await verifyPurchase("tok-a")),
+    { status: 403, body: { error: "purchase_not_verified" } },
+    "token unknown to the store",
+  );
+
+  reset();
+  playAnswer = active;
+  lookupFault = true;
+  same(
+    await answerOf(await verifyPurchase("tok-a")),
+    { status: 503, body: { error: "verification_write_failed" } },
+    "transaction lookup fails",
+  );
+  assert(writeCount() === 0, "nothing written after a failed lookup");
+
+  reset();
+  playAnswer = active;
+  lookupRows = [{
+    user_id: USER_B,
+    app_id: "jablab",
+    product_id: "jablab_individual",
+  }];
+  same(
+    await answerOf(await verifyPurchase("tok-a")),
+    { status: 409, body: { error: "purchase_account_conflict" } },
+    "transaction belongs to another account",
+  );
+  assert(writeCount() === 0, "nothing written on a conflict");
+
+  reset();
+  playAnswer = active;
+  writeFault = true;
+  same(
+    await answerOf(await verifyPurchase("tok-a")),
+    { status: 503, body: { error: "verification_write_failed" } },
+    "the write fails",
+  );
+
+  reset();
+  playAnswer = active;
+  const ok = await answerOf(await verifyPurchase("tok-a"));
+  assert(ok.status === 200, `a good purchase: ${ok.status}`);
+  assert(writeCount() === 1, "one write for a good purchase");
+
+  // Missing server configuration answers before anything else, as before.
+  reset();
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  Deno.env.delete("SUPABASE_SERVICE_ROLE_KEY");
+  try {
+    same(
+      await answerOf(await verifyPurchase("tok-a")),
+      { status: 503, body: { error: "server_unavailable" } },
+      "server key missing",
+    );
+  } finally {
+    if (serviceKey !== undefined) {
+      Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", serviceKey);
+    }
+  }
+  assert(playCalls === 0 && slotCount() === 0, "no store call, no slot");
 });
 
 Deno.test("OST-054: below the limit the 200 answers are exactly the old ones", async () => {
