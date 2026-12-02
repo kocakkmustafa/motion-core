@@ -101,6 +101,9 @@ class MotionMembershipRecord {
 /// Where the last server-verified answer lives between app launches. Hosts
 /// back it with their own storage (the package adds no storage dependency).
 /// One record at a time: a different account's answer replaces the previous.
+/// The cache does not wait for a write or clear before it issues the next one:
+/// a host store should run its operations in the order they are called (for
+/// example through one queue), or a late write can outlive a clear.
 abstract interface class MotionMembershipStore {
   Future<MotionMembershipRecord?> read();
   Future<void> write(MotionMembershipRecord record);
@@ -155,6 +158,10 @@ class MotionMembershipCache {
   // evidence the offline grace is measured from.
   int _epoch = 0;
 
+  // Counts [clear] calls: a store read that began before one must not put the
+  // record it returns back into memory (the account it belonged to is gone).
+  int _clears = 0;
+
   // Requests are numbered in the order they were asked: a slower, older
   // request never overwrites what a newer one already remembered.
   int _requests = 0;
@@ -174,6 +181,7 @@ class MotionMembershipCache {
   /// the store. For sign-out and account deletion.
   Future<void> clear() async {
     invalidate();
+    _clears++;
     _entry = null;
     try {
       await store.clear().timeout(storeTimeout);
@@ -189,8 +197,11 @@ class MotionMembershipCache {
   Future<_MembershipEntry?> _lookup(String userId, String app) async {
     var entry = _entry;
     if (entry == null) {
+      final clears = _clears;
       try {
         final stored = await store.read().timeout(storeTimeout);
+        // Cleared while the read was running: what it returned is forgotten.
+        if (clears != _clears) return null;
         entry = _entry;
         if (entry == null && stored != null) {
           // A record from an earlier run predates every invalidation of this
