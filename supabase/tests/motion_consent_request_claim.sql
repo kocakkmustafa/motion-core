@@ -177,6 +177,22 @@ begin
     raise exception 'unclaim touched a row that is not pending';
   end if;
 
+  -- No positive limit and no row yet: the answer is daily_limit and nothing is
+  -- created (the first insert would otherwise count one request).
+  if public.motion_consent_request_claim(
+       teen2, repeat('q', 64), first_token || 'x', first_token || 'x', 'en',
+       now() + interval '7 days', 0) <> 'daily_limit'
+     or public.motion_consent_request_claim(
+       teen2, repeat('q', 64), first_token || 'x', first_token || 'x', 'en',
+       now() + interval '7 days', -1) <> 'daily_limit'
+     or public.motion_consent_request_claim(
+       teen2, repeat('q', 64), first_token || 'x', first_token || 'x', 'en',
+       now() + interval '7 days', null) <> 'daily_limit'
+     or exists (
+       select 1 from public.motion_parental_consents where user_id = teen2) then
+    raise exception 'a claim without a positive limit created a row';
+  end if;
+
   -- Unclaim without a snapshot restores nothing (the caller removes a row it
   -- created itself): the claimed row stays as it is.
   outcome := public.motion_consent_request_claim(
@@ -205,6 +221,31 @@ begin
   if r.status <> 'pending' or r.token_digest <> first_token || 'x'
      or r.requests_today <> 1 then
     raise exception 'an incomplete snapshot changed the row: %', to_jsonb(r);
+  end if;
+  -- Another account naming this link digest changes nothing: the account is
+  -- part of the guard (a complete snapshot, the right digest, the wrong user).
+  perform public.motion_consent_request_unclaim(teen, first_token || 'x', prev);
+  select * into r from public.motion_parental_consents where user_id = teen2;
+  if r.status <> 'pending' or r.token_digest <> first_token || 'x'
+     or r.requests_today <> 1 or r.locale <> 'en' then
+    raise exception 'unclaim by another account changed the row: %', to_jsonb(r);
+  end if;
+  -- A snapshot of a row that had no link (denied: digests null, decided_at
+  -- set) restores those nulls too.
+  perform public.motion_consent_request_unclaim(
+    teen2, first_token || 'x',
+    jsonb_build_object(
+      'status', 'denied', 'parent_email_digest', repeat('p', 64),
+      'token_digest', null, 'manage_digest', null, 'locale', 'en',
+      'requested_at', now() - interval '2 hours',
+      'expires_at', now() + interval '1 day',
+      'decided_at', now() - interval '1 hour',
+      'requests_today', 3, 'requests_day', utc_day));
+  select * into r from public.motion_parental_consents where user_id = teen2;
+  if r.status <> 'denied' or r.token_digest is not null
+     or r.manage_digest is not null or r.decided_at is null
+     or r.requests_today <> 3 or r.parent_email_digest <> repeat('p', 64) then
+    raise exception 'a snapshot with nulls was not restored: %', to_jsonb(r);
   end if;
 end;
 $test$;
