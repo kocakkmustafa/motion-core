@@ -36,6 +36,9 @@ let claimAnswer: string | null = null;
 let readFault = false;
 let slotFault: string | null = null;
 let unclaimFault = 0;
+// Runs right after the claim mirror wrote the row: lets a test play "someone
+// else changed the row while the mail was being sent".
+let onClaim: (() => void) | undefined;
 
 // PostgREST filters of the fixture: eq.<v> and gte.<v> on any column.
 function matches(row: Record<string, unknown>, url: string): boolean {
@@ -212,6 +215,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       };
       upserts.push(fresh);
       stored = { ...fresh };
+      onClaim?.();
       return Response.json("ok");
     }
     if (row === null) return Response.json("gone");
@@ -354,6 +358,7 @@ function reset() {
   decisions = [];
   counters = new Map();
   onSlot = undefined;
+  onClaim = undefined;
   onDevicePatch = undefined;
   releaseDays = [];
   claimCalls = [];
@@ -2021,6 +2026,129 @@ Deno.test("OST-053: a failed hand-back is retried once, then logged without any 
   assert(run.result.status === 503, "mail unavailable");
   assert(deleteCalls.length === 2, "the removal was retried");
   assert(stored === null, "the created row is gone");
+});
+
+Deno.test("OST-053: a failed first mail removes only the row its own claim created, never another row", async () => {
+  const failFirstMail = async (change: (() => void) | null) => {
+    reset();
+    onClaim = change ?? undefined;
+    smtp.options = { authReply: "535 5.7.8 bad credentials" };
+    const { result } = await capturingErrors(() => post(REQUEST, "teen-token"));
+    assert(result.status === 503, "mail unavailable");
+    assert(deleteCalls.length === 1, "one removal was attempted");
+    return stored;
+  };
+  // Control: nobody touched the row, so the row this claim created goes.
+  assert((await failFirstMail(null)) === null, "its own row is removed");
+  // The row was decided meanwhile: not pending any more, so it stays.
+  let kept = await failFirstMail(() => {
+    stored = {
+      ...stored!,
+      status: "approved",
+      decided_at: new Date().toISOString(),
+    };
+  });
+  assert(kept !== null && kept.status === "approved", "a decided row stays");
+  // A newer link replaced the claim's link: not this request's row.
+  kept = await failFirstMail(() => {
+    stored = { ...stored!, token_digest: "newer-link-digest" };
+  });
+  assert(
+    kept !== null && kept.token_digest === "newer-link-digest",
+    "a row with another link stays",
+  );
+  // Another account's row is never matched.
+  const other = "00000000-0000-4000-8000-0000000000ff";
+  kept = await failFirstMail(() => {
+    stored = { ...stored!, user_id: other };
+  });
+  assert(
+    kept !== null && kept.user_id === other,
+    "another account's row stays",
+  );
+  // The same guards on the restore path (an earlier row exists): a row that
+  // carries a newer link is not overwritten with the old snapshot.
+  reset();
+  stored = {
+    user_id: teen,
+    status: "pending",
+    parent_email_digest: "old-parent-digest",
+    token_digest: "old-link-digest",
+    manage_digest: "old-link-digest",
+    locale: "en",
+    requested_at: ago(20),
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    decided_at: null,
+    requests_today: 2,
+    requests_day: today(),
+  };
+  onClaim = () => {
+    stored = { ...stored!, token_digest: "newer-link-digest" };
+  };
+  smtp.options = { authReply: "535 5.7.8 bad credentials" };
+  const { result } = await capturingErrors(() => postFrom({}));
+  assert(result.status === 503, "mail unavailable");
+  assert(unclaimCalls.length === 1, "a restore was attempted");
+  assert(
+    stored!.token_digest === "newer-link-digest" &&
+      stored!.parent_email_digest !== "old-parent-digest",
+    "the newer row is not overwritten by the old snapshot",
+  );
+});
+
+Deno.test("OST-053: with the address cap switched off the answers equal the global cap alone", async () => {
+  const observe = async (
+    headers: Record<string, string>,
+    cap: string | null,
+  ) => {
+    reset();
+    if (cap === null) Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
+    else Deno.env.set("MOTION_CONSENT_ADDRESS_CAP", cap);
+    counters.set(`g:${today()}|${today()}`, 298);
+    const seen: [number, string][] = [];
+    for (let i = 0; i < 4; i++) {
+      stored = null;
+      const response = await postFrom(headers);
+      const answer = await response.json();
+      seen.push([response.status, answer.error ?? answer.status]);
+    }
+    return {
+      seen,
+      mails: mails.length,
+      global: globalCount(),
+      addressKeys: usedKeys("i:").length,
+      claims: claimCalls.length,
+    };
+  };
+  try {
+    const alone = await observe({}, null);
+    assert(
+      JSON.stringify(alone.seen) ===
+        JSON.stringify([
+          [200, "pending"],
+          [200, "pending"],
+          [429, "daily_limit"],
+          [429, "daily_limit"],
+        ]),
+      `global cap alone: ${JSON.stringify(alone.seen)}`,
+    );
+    assert(alone.mails === 2 && alone.global === 300, "two mails, 300 used");
+    const withAddress: Record<string, string>[] = [
+      { "cf-connecting-ip": RAW_ADDRESS },
+      { "x-forwarded-for": `198.51.100.7, ${RAW_ADDRESS}` },
+    ];
+    for (const headers of withAddress) {
+      const off = await observe(headers, "0");
+      assert(
+        JSON.stringify(off) === JSON.stringify(alone),
+        `cap off with an address equals the global cap alone: ${
+          JSON.stringify(off)
+        }`,
+      );
+    }
+  } finally {
+    Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
+  }
 });
 
 Deno.test("OST-053: every claim answer maps to the old error names and gives the slots back", async () => {
