@@ -82,7 +82,7 @@ fi
 if [ "\${1:-}" = "start" ]; then
   printf 'anon key: eyJhbGciOiJIUzI1NiJ9.eyJmYWtlIjoxfQ.c2lnbmF0dXJlLWZpeHR1cmU\n'
   printf 'JWT secret │ super-secret-jwt-token-fixture-0123456789\n'
-  printf 'Secret key │ sb_secret_abcdEFGH1234ijklMNOP\n'
+  printf 'Secret key │ sb_%s_abcdEFGH1234ijklMNOP\n' secret
   printf 'ANON_KEY=eyJhbGciOiJIUzI1NiJ9.eyJmYWtlIjoxfQ.c2lnbmF0dXJlLWZpeHR1cmU\n'
 fi
 exit "\${SHIM_EXIT_SUPABASE:-0}"
@@ -162,7 +162,7 @@ calls_empty() { [ ! -s "$CALLS" ]; }
 was_rejected() { [ "$1" -eq 2 ] && calls_empty && grep -q '^REJECT' "$OUT"; }
 step_failed() { [ "$1" -eq 1 ] && grep -q '^FAIL' "$OUT"; }
 no_key_material() { # no JWT, sb_ key or JWT secret in the run output or its logs
-  ! grep -rqE 'eyJ[A-Za-z0-9_-]{10,}|sb_secret_[A-Za-z0-9]|super-secret-jwt-token' "$OUT" "$LOGS" 2>/dev/null
+  ! grep -rqE 'eyJ[A-Za-z0-9_-]{10,}|sb_(secret|publishable)_[A-Za-z0-9]|super-secret-jwt-token' "$OUT" "$LOGS" 2>/dev/null
 }
 
 # 1) runner must exist and be callable (red until implemented)
@@ -388,7 +388,7 @@ fi
 rm -f "$LOGS/"*
 runner up --log-dir "$LOGS"; rc=$?
 if [ "$rc" -eq 0 ] && no_key_material && [ -s "$LOGS/up.log" ] && grep -q 'redacted' "$LOGS/up.log"; then
-  ok "up: supabase start output is redacted in output and log (jwt, secret table row, sb_secret_)"
+  ok "up: supabase start output is redacted in output and log (jwt, secret table row, new-style secret key)"
 else no "up must redact keys printed by supabase start (rc=$rc)"; fi
 
 # 11) source hygiene
