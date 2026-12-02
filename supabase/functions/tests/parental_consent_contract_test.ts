@@ -27,6 +27,18 @@ let onSlot: (() => void) | undefined;
 let authCalls = 0;
 let onDevicePatch: (() => void) | undefined;
 let releaseDays: unknown[] = [];
+let claimCalls: Record<string, unknown>[] = [];
+let unclaimCalls: Record<string, unknown>[] = [];
+let purgeCalls: string[] = [];
+let deleteCalls: string[] = [];
+let claimFault = false;
+let claimAnswer: string | null = null;
+let readFault = false;
+let slotFault: string | null = null;
+let unclaimFault = 0;
+// Runs right after the claim mirror wrote the row: lets a test play "someone
+// else changed the row while the mail was being sent".
+let onClaim: (() => void) | undefined;
 
 // PostgREST filters of the fixture: eq.<v> and gte.<v> on any column.
 function matches(row: Record<string, unknown>, url: string): boolean {
@@ -87,6 +99,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.endsWith("/rest/v1/rpc/motion_consent_mail_slot")) {
     // Mirrors the SQL: all keys or none, day keyed, never decremented.
+    if (
+      slotFault &&
+      (body.p_keys as string[]).some((k) => k.startsWith(slotFault!))
+    ) {
+      return Response.json({ message: "slot fault" }, { status: 500 });
+    }
     const day = body.p_day ?? new Date().toISOString().slice(0, 10);
     const keys: string[] = body.p_keys;
     if (keys.some((k) => (counters.get(`${k}|${day}`) ?? 0) >= body.p_limit)) {
@@ -163,6 +181,89 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     });
     return Response.json("ok");
   }
+  if (url.includes("/rest/v1/rpc/motion_consent_request_claim")) {
+    // Mirrors the SQL (OST-053): ONE state-guarded upsert on the account row;
+    // synchronous, so it is atomic like the row lock. A loser gets the reason.
+    claimCalls.push(body);
+    if (claimFault) {
+      return Response.json({ message: "claim fault" }, { status: 500 });
+    }
+    if (claimAnswer !== null) return Response.json(claimAnswer);
+    const utcDay = new Date().toISOString().slice(0, 10);
+    const row = stored;
+    const todayCount = row && row.requests_day === utcDay
+      ? Number(row.requests_today ?? 0)
+      : 0;
+    const resendable = row !== null &&
+      row.status === "pending" &&
+      Date.parse(String(row.requested_at)) <= Date.now() - 10 * 60_000;
+    const claimable = row === null || row.status === "denied" ||
+      row.status === "expired" || resendable;
+    if (claimable && todayCount < body.p_day_limit) {
+      const fresh = {
+        user_id: body.p_user_id,
+        status: "pending",
+        parent_email_digest: body.p_parent_digest,
+        token_digest: body.p_token_digest,
+        manage_digest: body.p_manage_digest,
+        locale: body.p_locale,
+        requested_at: new Date().toISOString(),
+        expires_at: body.p_expires_at,
+        decided_at: null,
+        requests_today: todayCount + 1,
+        requests_day: utcDay,
+      };
+      upserts.push(fresh);
+      stored = { ...fresh };
+      onClaim?.();
+      return Response.json("ok");
+    }
+    if (row === null) return Response.json("gone");
+    if (row.status === "approved") return Response.json("approved");
+    if (row.status === "withdrawn") return Response.json("withdrawn");
+    if (
+      row.status === "pending" && !resendable
+    ) return Response.json("too_soon");
+    return Response.json("daily_limit");
+  }
+  if (url.includes("/rest/v1/rpc/motion_consent_request_unclaim")) {
+    // Mirrors the SQL: only the still pending row that carries this very link
+    // digest goes back to the snapshot taken before the claim (no snapshot:
+    // nothing to restore).
+    unclaimCalls.push(body);
+    if (unclaimFault > 0) {
+      unclaimFault--;
+      return Response.json({ message: "unclaim fault" }, { status: 500 });
+    }
+    if (
+      stored !== null && stored.token_digest === body.p_token_digest &&
+      stored.status === "pending"
+    ) {
+      if (body.p_prev) {
+        stored = { ...stored, ...body.p_prev };
+        upserts = upserts.filter((u) => u.token_digest !== body.p_token_digest);
+      }
+    }
+    return new Response(null, { status: 204 });
+  }
+  if (
+    url.includes("/rest/v1/motion_consent_mail_counters") &&
+    method === "DELETE"
+  ) {
+    // Best-effort retention of the IP day counters: only `i:` keys older than
+    // the given day (filters: counter_key=like.i:* and day=lt.<date>).
+    const params = new URL(url).searchParams;
+    const like = params.get("counter_key") ?? "";
+    const before = (params.get("day") ?? "").replace(/^lt\./, "");
+    purgeCalls.push(url);
+    for (const at of [...counters.keys()]) {
+      const [key, day] = at.split("|");
+      if (like === "like.i:*" && key.startsWith("i:") && day < before) {
+        counters.delete(at);
+      }
+    }
+    return new Response(null, { status: 204 });
+  }
   if (url.includes("/rest/v1/rpc/motion_account_restricted")) {
     return Response.json(restricted);
   }
@@ -195,9 +296,20 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes("/rest/v1/motion_parental_consents")) {
     if (method === "GET") {
+      if (readFault) {
+        return Response.json({ message: "read fault" }, { status: 500 });
+      }
       const match = stored && matches(stored, url) ? stored : null;
+      // Like PostgREST, answer only the selected columns (OST-053: the
+      // snapshot a failed mail restores must name every column it restores).
+      const select = new URL(url).searchParams.get("select");
+      const shaped = match && select && select !== "*"
+        ? Object.fromEntries(
+          select.split(",").filter((c) => c in match).map((c) => [c, match[c]]),
+        )
+        : match;
       // maybeSingle() reads a plain JSON array and maps [] to null.
-      return Response.json(match ? [match] : []);
+      return Response.json(shaped ? [shaped] : []);
     }
     if (method === "POST") {
       upserts.push(body);
@@ -209,6 +321,22 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const hit = stored !== null && matches(stored, url);
       if (hit) stored = { ...stored, ...body };
       return Response.json(hit ? [stored] : []);
+    }
+    if (method === "DELETE") {
+      // OST-053: a failed first mail removes the row its own claim created
+      // (filters: user_id, token_digest and status=pending).
+      deleteCalls.push(url);
+      if (unclaimFault > 0) {
+        unclaimFault--;
+        return Response.json({ message: "delete fault" }, { status: 500 });
+      }
+      if (stored !== null && matches(stored, url)) {
+        upserts = upserts.filter((u) =>
+          u.token_digest !== stored!.token_digest
+        );
+        stored = null;
+      }
+      return new Response(null, { status: 204 });
     }
   }
   return Response.json({ message: "unexpected " + method + " " + url }, {
@@ -230,8 +358,18 @@ function reset() {
   decisions = [];
   counters = new Map();
   onSlot = undefined;
+  onClaim = undefined;
   onDevicePatch = undefined;
   releaseDays = [];
+  claimCalls = [];
+  unclaimCalls = [];
+  purgeCalls = [];
+  deleteCalls = [];
+  claimFault = false;
+  claimAnswer = null;
+  readFault = false;
+  slotFault = null;
+  unclaimFault = 0;
   authCalls = 0;
 }
 
@@ -1313,6 +1451,759 @@ Deno.test("a delivered mail keeps its slot and a lost claim sends nothing", asyn
     (counters.get(`d:${await sha256(DEVICE)}|${today()}`) ?? 0) === 1,
     "only the delivered mail counts",
   );
+});
+
+// ---------------------------------------------------------------------------
+// OST-053: the 13+ `request` claims the row BEFORE the mail, and a global and
+// a per-address day cap guard the mail. Shared helpers.
+const REQUEST = { action: "request", parentEmail: "p@example.invalid" };
+const RAW_ADDRESS = "203.0.113.9";
+
+function postFrom(headers: Record<string, string>, body: unknown = REQUEST) {
+  return handler(
+    new Request("http://local/motion-parental-consent", {
+      method: "POST",
+      headers: { Authorization: "Bearer teen-token", ...headers },
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+function dayOffset(days: number): string {
+  return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** Counter keys (without the day) that hold a positive count. */
+function usedKeys(prefix: string): string[] {
+  return [...counters.entries()]
+    .filter(([at, count]) => at.startsWith(prefix) && count > 0)
+    .map(([at]) => at.split("|")[0]);
+}
+
+function globalCount(): number {
+  return counters.get(`g:${today()}|${today()}`) ?? 0;
+}
+
+Deno.test("OST-053: five parallel requests for one teen send exactly one mail", async () => {
+  reset();
+  smtp.options = { delayMs: 150 };
+  const responses = await Promise.all(
+    Array.from({ length: 5 }, () => post(REQUEST, "teen-token")),
+  );
+  const statuses = responses.map((r) => r.status).sort();
+  assert(
+    JSON.stringify(statuses) === JSON.stringify([200, 429, 429, 429, 429]),
+    `statuses ${statuses}`,
+  );
+  for (const r of responses.filter((x) => x.status === 429)) {
+    assert((await r.json()).error === "too_soon", "the losers get too_soon");
+  }
+  assert(mails.length === 1, `mails ${mails.length}`);
+  assert(upserts.length === 1, "one pending write");
+  assert(stored!.requests_today === 1, "the daily counter went up once");
+  assert(globalCount() === 1, "the four losers returned their global slot");
+});
+
+Deno.test("OST-053: a mail that cannot be sent restores the earlier pending link and the slots", async () => {
+  reset();
+  stored = {
+    user_id: teen,
+    status: "pending",
+    parent_email_digest: "old-parent-digest",
+    token_digest: "old-link-digest",
+    manage_digest: "old-link-digest",
+    locale: "en",
+    requested_at: ago(20),
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    decided_at: null,
+    requests_today: 2,
+    requests_day: today(),
+  };
+  const before = { ...stored };
+  smtp.options = { authReply: "535 5.7.8 bad credentials" };
+  const { result } = await capturingErrors(() =>
+    postFrom({ "cf-connecting-ip": RAW_ADDRESS })
+  );
+  assert(result.status === 503, "mail unavailable");
+  assert((await result.json()).error === "mail_unavailable", "same error");
+  assert(unclaimCalls.length === 1, "the claim was handed back");
+  assert(
+    JSON.stringify(Object.keys(unclaimCalls[0].p_prev as object).sort()) ===
+      JSON.stringify(Object.keys(before).filter((k) => k !== "user_id").sort()),
+    "the snapshot carries every restorable column",
+  );
+  for (const [key, value] of Object.entries(before)) {
+    assert(
+      stored![key] === value,
+      `${key} is back to its value before the request`,
+    );
+  }
+  assert(upserts.length === 0, "no pending write is left");
+  assert(
+    usedKeys("g:").length === 0 && usedKeys("i:").length === 0,
+    "global and address slots are back",
+  );
+  smtp.options = {};
+  assert((await postFrom({})).status === 200, "the resend works at once");
+  assert(mails.length === 1, "one mail once SMTP is back");
+});
+
+Deno.test("OST-053: a mail failure without an earlier row leaves no row at all and the account can start over", async () => {
+  reset();
+  smtp.options = { authReply: "535 5.7.8 bad credentials" };
+  const { result } = await capturingErrors(() => post(REQUEST, "teen-token"));
+  assert(result.status === 503, "mail unavailable");
+  assert(unclaimCalls.length === 0, "no snapshot to restore");
+  assert(deleteCalls.length === 1, "the row this request created was removed");
+  const removal = new URL(deleteCalls[0]).searchParams;
+  assert(removal.get("user_id") === `eq.${teen}`, "removal names the account");
+  assert(
+    /^eq\.[0-9a-f]{64}$/.test(removal.get("token_digest") ?? ""),
+    "removal names the link digest of this request",
+  );
+  assert(removal.get("status") === "eq.pending", "removal needs pending");
+  assert(stored === null, "as if the request never happened");
+  assert(upserts.length === 0, "no pending write is left");
+  assert(globalCount() === 0, "slot back");
+  smtp.options = {};
+  assert((await post(REQUEST, "teen-token")).status === 200, "start over");
+  assert(mails.length === 1, "one mail once SMTP is back");
+});
+
+Deno.test("OST-053: the global day cap answers 429 daily_limit before any claim or mail", async () => {
+  reset();
+  counters.set(`g:${today()}|${today()}`, 300);
+  const response = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+  assert(response.status === 429, `status ${response.status}`);
+  assert((await response.json()).error === "daily_limit", "error name");
+  assert(mails.length === 0, "no mail");
+  assert(claimCalls.length === 0, "no claim");
+  assert(upserts.length === 0 && stored === null, "nothing written");
+  assert(usedKeys("i:").length === 0, "no address slot was taken");
+  assert(globalCount() === 300, "the cap is not pushed past 300");
+
+  counters.set(`g:${today()}|${today()}`, 299);
+  assert((await post(REQUEST, "teen-token")).status === 200, "299 -> last");
+  assert(globalCount() === 300, "now full");
+  stored = null;
+  const next = await post(REQUEST, "teen-token");
+  assert(next.status === 429, "the 301st mail is refused");
+  assert(mails.length === 1, "only one mail went out");
+});
+
+Deno.test("OST-053: no address header means only the global cap applies", async () => {
+  reset();
+  assert((await post(REQUEST, "teen-token")).status === 200, "ok");
+  assert(usedKeys("i:").length === 0, "no address key");
+  assert(usedKeys("g:").length === 1, "one global key");
+  for (const odd of ["unknown", "1.2.3.4:5060", "", "10.0.0.5", "127.0.0.1"]) {
+    stored = null;
+    const r = await postFrom({ "x-forwarded-for": odd });
+    assert(r.status === 200, `status for "${odd}"`);
+  }
+  assert(
+    usedKeys("i:").length === 0,
+    "unusable, private and loopback values are not an address",
+  );
+});
+
+Deno.test("OST-053: one address is capped at 20 a day; another address is not affected", async () => {
+  reset();
+  for (let i = 0; i < 20; i++) {
+    stored = null;
+    const r = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+    assert(r.status === 200, `request ${i + 1} status ${r.status}`);
+  }
+  stored = null;
+  const over = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+  assert(over.status === 429, `21st status ${over.status}`);
+  assert((await over.json()).error === "daily_limit", "error name");
+  assert(mails.length === 20, `mails ${mails.length}`);
+  assert(globalCount() === 20, "the refused request returned its global slot");
+  stored = null;
+  const other = await postFrom({ "cf-connecting-ip": "203.0.113.10" });
+  assert(other.status === 200, "another address is independent");
+  assert(usedKeys("i:").length === 2, "two address keys");
+});
+
+Deno.test("OST-053: the platform address decides; the client-written left values never do", async () => {
+  reset();
+  const send = async (headers: Record<string, string>) => {
+    stored = null;
+    assert((await postFrom(headers)).status === 200, "ok");
+  };
+  // The right-most value is the one the platform adds; left values are the
+  // client's own words and change nothing.
+  await send({ "x-forwarded-for": "198.51.100.7, 203.0.113.9" });
+  await send({ "x-forwarded-for": "10.9.9.9,   203.0.113.9" });
+  assert(usedKeys("i:").length === 1, "same right-most value, one key");
+  const [key] = usedKeys("i:");
+  assert(
+    [...counters.entries()].find(([at]) => at.startsWith(key + "|"))![1] === 2,
+    "both requests counted on it",
+  );
+  await send({ "x-forwarded-for": "203.0.113.9, 198.51.100.77" });
+  assert(usedKeys("i:").length === 2, "another right-most value, another key");
+  // The gateway's own single-value header wins over any forwarded list.
+  await send({
+    "cf-connecting-ip": "203.0.113.50",
+    "x-forwarded-for": "1.1.1.1, 2.2.2.2",
+  });
+  await send({ "cf-connecting-ip": "203.0.113.50" });
+  assert(usedKeys("i:").length === 3, "the gateway header has its own key");
+  const gateway = usedKeys("i:").filter((k) =>
+    [...counters.entries()].find(([at]) => at.startsWith(k + "|"))![1] === 2
+  );
+  assert(gateway.length === 2, "gateway header: two requests on one key");
+});
+
+Deno.test("OST-053: the address is never logged, answered or stored in clear", async () => {
+  reset();
+  const seen: string[] = [];
+  const originals = {
+    log: console.log,
+    info: console.info,
+    warn: console.warn,
+    error: console.error,
+    debug: console.debug,
+  };
+  const capture = (...args: unknown[]) => {
+    seen.push(args.map(String).join(" "));
+  };
+  console.log =
+    console.info =
+    console.warn =
+    console.error =
+      capture;
+  console.debug = capture;
+  const bodies: string[] = [];
+  try {
+    bodies.push(
+      await (await postFrom({ "cf-connecting-ip": RAW_ADDRESS })).text(),
+    );
+    stored = null;
+    smtp.options = { authReply: "535 5.7.8 bad credentials" };
+    bodies.push(
+      await (await postFrom({ "cf-connecting-ip": RAW_ADDRESS })).text(),
+    );
+    smtp.options = {};
+    // Third round: the address is at its cap, so the refusal path runs too.
+    for (const key of usedKeys("i:")) counters.set(`${key}|${today()}`, 20);
+    stored = null;
+    bodies.push(
+      await (await postFrom({ "cf-connecting-ip": RAW_ADDRESS })).text(),
+    );
+  } finally {
+    Object.assign(console, originals);
+  }
+  assert(seen.length > 0, "the failed mail logs its own secret-free line");
+  const haystacks = [
+    ...seen,
+    ...bodies,
+    JSON.stringify([...counters.keys()]),
+    JSON.stringify(stored),
+    JSON.stringify(upserts),
+    JSON.stringify(claimCalls),
+    JSON.stringify(unclaimCalls),
+    ...purgeCalls,
+    JSON.stringify(mails),
+  ];
+  for (const text of haystacks) {
+    assert(!text.includes(RAW_ADDRESS), "the raw address leaked");
+  }
+  for (const key of usedKeys("i:")) {
+    assert(/^i:[0-9a-f]{64}$/.test(key), `address key shape ${key}`);
+  }
+});
+
+Deno.test("OST-053: address day counters older than yesterday are removed; other keys stay", async () => {
+  reset();
+  const old = dayOffset(-3);
+  const dayBefore = dayOffset(-2);
+  const yesterday = dayOffset(-1);
+  counters.set(`i:${"a".repeat(64)}|${old}`, 4);
+  counters.set(`i:${"d".repeat(64)}|${dayBefore}`, 4);
+  counters.set(`i:${"b".repeat(64)}|${yesterday}`, 4);
+  counters.set(`p:${"c".repeat(64)}|${old}`, 4);
+  counters.set(`g:${old}|${old}`, 4);
+  assert(
+    (await postFrom({ "cf-connecting-ip": RAW_ADDRESS })).status === 200,
+    "ok",
+  );
+  assert(purgeCalls.length >= 1, "the retention call was made");
+  assert(!counters.has(`i:${"a".repeat(64)}|${old}`), "old address key gone");
+  assert(
+    !counters.has(`i:${"d".repeat(64)}|${dayBefore}`),
+    "two days old is gone",
+  );
+  assert(counters.has(`i:${"b".repeat(64)}|${yesterday}`), "yesterday stays");
+  assert(counters.has(`p:${"c".repeat(64)}|${old}`), "parent keys untouched");
+  assert(counters.has(`g:${old}|${old}`), "global keys untouched");
+});
+
+Deno.test("OST-053: a lost claim sends nothing and gives every slot back", async () => {
+  reset();
+  onSlot = () => {
+    // Another request claimed the row between our slots and our claim.
+    stored = {
+      user_id: teen,
+      status: "pending",
+      requested_at: new Date().toISOString(),
+      requests_today: 1,
+      requests_day: today(),
+    };
+  };
+  const response = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+  onSlot = undefined;
+  assert(response.status === 429, `status ${response.status}`);
+  assert((await response.json()).error === "too_soon", "too_soon");
+  assert(mails.length === 0, "no mail");
+  assert(
+    usedKeys("g:").length === 0 && usedKeys("i:").length === 0,
+    "slots back",
+  );
+});
+
+Deno.test("OST-053: a failing claim answers 503 and gives every slot back", async () => {
+  reset();
+  claimFault = true;
+  const response = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+  assert(response.status === 503, `status ${response.status}`);
+  assert((await response.json()).error === "server_unavailable", "error");
+  assert(mails.length === 0, "no mail");
+  assert(
+    usedKeys("g:").length === 0 && usedKeys("i:").length === 0,
+    "slots back",
+  );
+});
+
+Deno.test("OST-053: refusals that need no mail do not burn a slot", async () => {
+  reset();
+  stored = {
+    user_id: teen,
+    status: "approved",
+    requested_at: ago(60),
+    requests_today: 1,
+    requests_day: today(),
+  };
+  let response = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+  assert(response.status === 409, "already approved");
+  stored = {
+    user_id: teen,
+    status: "pending",
+    requested_at: ago(2),
+    requests_today: 1,
+    requests_day: today(),
+  };
+  response = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+  assert(response.status === 429, "too soon");
+  stored = {
+    user_id: teen,
+    status: "pending",
+    requested_at: ago(20),
+    requests_today: 5,
+    requests_day: today(),
+  };
+  response = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+  assert(response.status === 429, "the per-teen day limit still holds");
+  assert((await response.json()).error === "daily_limit", "daily_limit");
+  assert(
+    claimCalls.length === 0 && usedKeys("g:").length === 0 &&
+      usedKeys("i:").length === 0,
+    "no claim and no slot for any of them",
+  );
+  assert(mails.length === 0, "no mail");
+});
+
+// ---- OST-053, review round 1: address rules, rollback failures, error paths.
+
+async function addressKeyFor(headers: Record<string, string>) {
+  reset();
+  assert((await postFrom(headers)).status === 200, "ok");
+  const keys = usedKeys("i:");
+  return keys.length === 1 ? keys[0] : null;
+}
+
+Deno.test("OST-053: only public client addresses count; private, loopback and reserved ranges do not", async () => {
+  reset();
+  const unusable = [
+    "172.16.0.1",
+    "172.31.255.255",
+    "192.168.1.1",
+    "169.254.1.1",
+    "100.64.0.1",
+    "100.127.255.255",
+    "224.0.0.1",
+    "0.1.2.3",
+    "255.255.255.255",
+    "::1",
+    "::",
+    "fe80::1",
+    "febf::1",
+    "fd00::1",
+    "fc00::1",
+    "ff02::1",
+    "999.1.1.1",
+    "1.2.3",
+    "2001:db8::1::2",
+    "2001:db8:1:2:3:4:5:6:7",
+  ];
+  for (const value of unusable) {
+    stored = null;
+    const r = await postFrom({ "cf-connecting-ip": value });
+    assert(r.status === 200, `status for ${value}`);
+  }
+  assert(usedKeys("i:").length === 0, "none of them is a client address");
+  const usable = [
+    "172.15.255.255",
+    "172.32.0.1",
+    "100.63.255.255",
+    "100.128.0.1",
+    "192.167.1.1",
+    "8.8.8.8",
+    "2001:db8::1",
+  ];
+  let expected = 0;
+  for (const value of usable) {
+    stored = null;
+    assert(
+      (await postFrom({ "cf-connecting-ip": value })).status === 200,
+      "ok",
+    );
+    expected++;
+    assert(usedKeys("i:").length === expected, `${value} is a client address`);
+  }
+});
+
+Deno.test("OST-053: an IPv6 client counts per /64; an IPv4-mapped address counts as its IPv4", async () => {
+  const base = await addressKeyFor({ "cf-connecting-ip": "2001:db8:1:2::1" });
+  assert(base !== null, "a key");
+  for (
+    const same of [
+      "2001:db8:1:2:aaaa:bbbb:cccc:dddd",
+      "2001:0DB8:0001:0002:0000:0000:0000:0001",
+      "2001:DB8:1:2::",
+    ]
+  ) {
+    assert(
+      await addressKeyFor({ "cf-connecting-ip": same }) === base,
+      `${same} shares the /64`,
+    );
+  }
+  assert(
+    await addressKeyFor({ "cf-connecting-ip": "2001:db8:1:3::1" }) !== base,
+    "another /64 has its own key",
+  );
+  assert(
+    await addressKeyFor({ "cf-connecting-ip": "2001:db8:2:2::1" }) !== base,
+    "another prefix has its own key",
+  );
+  const four = await addressKeyFor({ "cf-connecting-ip": RAW_ADDRESS });
+  assert(four !== null, "an IPv4 key");
+  for (const mapped of [`::ffff:${RAW_ADDRESS}`, `::FFFF:${RAW_ADDRESS}`]) {
+    assert(
+      await addressKeyFor({ "cf-connecting-ip": mapped }) === four,
+      `${mapped} counts as ${RAW_ADDRESS}`,
+    );
+  }
+  assert(
+    await addressKeyFor({ "cf-connecting-ip": "::ffff:10.0.0.1" }) === null,
+    "a mapped private address is still private",
+  );
+});
+
+Deno.test("OST-053: the address key is a keyed digest of the day and the address", async () => {
+  const key = await addressKeyFor({ "cf-connecting-ip": RAW_ADDRESS });
+  const hmac = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode("fixture-server"),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    hmac,
+    new TextEncoder().encode(`consent-ip-v1|${today()}|${RAW_ADDRESS}`),
+  );
+  const expected = "i:" +
+    Array.from(new Uint8Array(mac)).map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  assert(key === expected, "HMAC-SHA256 with the server key, per UTC day");
+  assert(key !== "i:" + await sha256(RAW_ADDRESS), "not a plain digest");
+});
+
+Deno.test("OST-053: the address cap can be switched off or changed by environment, a bad value keeps 20", async () => {
+  const run = async (value: string | null, requests: number) => {
+    reset();
+    if (value === null) Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
+    else Deno.env.set("MOTION_CONSENT_ADDRESS_CAP", value);
+    const statuses: number[] = [];
+    for (let i = 0; i < requests; i++) {
+      stored = null;
+      statuses.push(
+        (await postFrom({ "cf-connecting-ip": RAW_ADDRESS })).status,
+      );
+    }
+    return statuses;
+  };
+  try {
+    let statuses = await run("0", 25);
+    assert(statuses.every((s) => s === 200), "0 switches the address cap off");
+    assert(usedKeys("i:").length === 0, "and no address key is kept");
+    assert(globalCount() === 25, "the global cap still counts");
+    statuses = await run("3", 5);
+    assert(
+      JSON.stringify(statuses) === JSON.stringify([200, 200, 200, 429, 429]),
+      `cap 3: ${statuses}`,
+    );
+    for (const bad of ["abc", "-1", "1.5", "", "99999", " 3"]) {
+      statuses = await run(bad, 21);
+      assert(
+        statuses.slice(0, 20).every((s) => s === 200) && statuses[20] === 429,
+        `"${bad}" keeps the default of 20`,
+      );
+    }
+  } finally {
+    Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
+  }
+});
+
+Deno.test("OST-053: a failed hand-back is retried once, then logged without any data", async () => {
+  const earlier = () => {
+    stored = {
+      user_id: teen,
+      status: "pending",
+      parent_email_digest: "old-parent-digest",
+      token_digest: "old-link-digest",
+      manage_digest: "old-link-digest",
+      locale: "en",
+      requested_at: ago(20),
+      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      decided_at: null,
+      requests_today: 2,
+      requests_day: today(),
+    };
+  };
+  // One failure: the retry restores the row; nothing extra is logged.
+  reset();
+  earlier();
+  unclaimFault = 1;
+  smtp.options = { authReply: "535 5.7.8 bad credentials" };
+  let run = await capturingErrors(() => postFrom({}));
+  assert(run.result.status === 503, "mail unavailable");
+  assert(unclaimCalls.length === 2, "one retry");
+  assert(stored!.token_digest === "old-link-digest", "restored by the retry");
+  assert(
+    run.logged.every((line) => !line.includes("unclaim_failed")),
+    "no failure line when the retry worked",
+  );
+  // Two failures: one secret-free line, the answer stays the same.
+  reset();
+  earlier();
+  unclaimFault = 2;
+  smtp.options = { authReply: "535 5.7.8 bad credentials" };
+  run = await capturingErrors(() => postFrom({}));
+  assert(run.result.status === 503, "still mail unavailable");
+  assert(
+    (await run.result.json()).error === "mail_unavailable",
+    "same public error",
+  );
+  assert(unclaimCalls.length === 2, "two attempts, no more");
+  const line = run.logged.filter((l) => l.includes("unclaim_failed"));
+  assert(
+    line.length === 1 &&
+      line[0] === '{"event":"motion_consent_unclaim_failed"}',
+    `one line without data: ${line}`,
+  );
+  assert(globalCount() === 0, "the slots still go back");
+  // No earlier row: the removal is retried the same way.
+  reset();
+  deleteCalls = [];
+  unclaimFault = 1;
+  smtp.options = { authReply: "535 5.7.8 bad credentials" };
+  run = await capturingErrors(() => post(REQUEST, "teen-token"));
+  assert(run.result.status === 503, "mail unavailable");
+  assert(deleteCalls.length === 2, "the removal was retried");
+  assert(stored === null, "the created row is gone");
+});
+
+Deno.test("OST-053: a failed first mail removes only the row its own claim created, never another row", async () => {
+  const failFirstMail = async (change: (() => void) | null) => {
+    reset();
+    onClaim = change ?? undefined;
+    smtp.options = { authReply: "535 5.7.8 bad credentials" };
+    const { result } = await capturingErrors(() => post(REQUEST, "teen-token"));
+    assert(result.status === 503, "mail unavailable");
+    assert(deleteCalls.length === 1, "one removal was attempted");
+    return stored;
+  };
+  // Control: nobody touched the row, so the row this claim created goes.
+  assert((await failFirstMail(null)) === null, "its own row is removed");
+  // The row was decided meanwhile: not pending any more, so it stays.
+  let kept = await failFirstMail(() => {
+    stored = {
+      ...stored!,
+      status: "approved",
+      decided_at: new Date().toISOString(),
+    };
+  });
+  assert(kept !== null && kept.status === "approved", "a decided row stays");
+  // A newer link replaced the claim's link: not this request's row.
+  kept = await failFirstMail(() => {
+    stored = { ...stored!, token_digest: "newer-link-digest" };
+  });
+  assert(
+    kept !== null && kept.token_digest === "newer-link-digest",
+    "a row with another link stays",
+  );
+  // Another account's row is never matched.
+  const other = "00000000-0000-4000-8000-0000000000ff";
+  kept = await failFirstMail(() => {
+    stored = { ...stored!, user_id: other };
+  });
+  assert(
+    kept !== null && kept.user_id === other,
+    "another account's row stays",
+  );
+  // The same guards on the restore path (an earlier row exists): a row that
+  // carries a newer link is not overwritten with the old snapshot.
+  reset();
+  stored = {
+    user_id: teen,
+    status: "pending",
+    parent_email_digest: "old-parent-digest",
+    token_digest: "old-link-digest",
+    manage_digest: "old-link-digest",
+    locale: "en",
+    requested_at: ago(20),
+    expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    decided_at: null,
+    requests_today: 2,
+    requests_day: today(),
+  };
+  onClaim = () => {
+    stored = { ...stored!, token_digest: "newer-link-digest" };
+  };
+  smtp.options = { authReply: "535 5.7.8 bad credentials" };
+  const { result } = await capturingErrors(() => postFrom({}));
+  assert(result.status === 503, "mail unavailable");
+  assert(unclaimCalls.length === 1, "a restore was attempted");
+  assert(
+    stored!.token_digest === "newer-link-digest" &&
+      stored!.parent_email_digest !== "old-parent-digest",
+    "the newer row is not overwritten by the old snapshot",
+  );
+});
+
+Deno.test("OST-053: with the address cap switched off the answers equal the global cap alone", async () => {
+  const observe = async (
+    headers: Record<string, string>,
+    cap: string | null,
+  ) => {
+    reset();
+    if (cap === null) Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
+    else Deno.env.set("MOTION_CONSENT_ADDRESS_CAP", cap);
+    counters.set(`g:${today()}|${today()}`, 298);
+    const seen: [number, string][] = [];
+    for (let i = 0; i < 4; i++) {
+      stored = null;
+      const response = await postFrom(headers);
+      const answer = await response.json();
+      seen.push([response.status, answer.error ?? answer.status]);
+    }
+    return {
+      seen,
+      mails: mails.length,
+      global: globalCount(),
+      addressKeys: usedKeys("i:").length,
+      claims: claimCalls.length,
+    };
+  };
+  try {
+    const alone = await observe({}, null);
+    assert(
+      JSON.stringify(alone.seen) ===
+        JSON.stringify([
+          [200, "pending"],
+          [200, "pending"],
+          [429, "daily_limit"],
+          [429, "daily_limit"],
+        ]),
+      `global cap alone: ${JSON.stringify(alone.seen)}`,
+    );
+    assert(alone.mails === 2 && alone.global === 300, "two mails, 300 used");
+    const withAddress: Record<string, string>[] = [
+      { "cf-connecting-ip": RAW_ADDRESS },
+      { "x-forwarded-for": `198.51.100.7, ${RAW_ADDRESS}` },
+    ];
+    for (const headers of withAddress) {
+      const off = await observe(headers, "0");
+      assert(
+        JSON.stringify(off) === JSON.stringify(alone),
+        `cap off with an address equals the global cap alone: ${
+          JSON.stringify(off)
+        }`,
+      );
+    }
+  } finally {
+    Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
+  }
+});
+
+Deno.test("OST-053: every claim answer maps to the old error names and gives the slots back", async () => {
+  const cases: [string, number, string][] = [
+    ["approved", 409, "already_approved"],
+    ["withdrawn", 409, "already_decided"],
+    ["too_soon", 429, "too_soon"],
+    ["daily_limit", 429, "daily_limit"],
+    ["gone", 503, "server_unavailable"],
+    ["something else", 503, "server_unavailable"],
+  ];
+  for (const [answer, status, error] of cases) {
+    reset();
+    claimAnswer = answer;
+    const response = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+    assert(response.status === status, `${answer}: status ${response.status}`);
+    assert((await response.json()).error === error, `${answer}: error`);
+    assert(mails.length === 0, `${answer}: no mail`);
+    assert(
+      usedKeys("g:").length === 0 && usedKeys("i:").length === 0,
+      `${answer}: slots back`,
+    );
+    assert(
+      unclaimCalls.length === 0 && deleteCalls.length === 0,
+      `${answer}: nothing to hand back`,
+    );
+  }
+});
+
+Deno.test("OST-053: a failing row read answers 503 before any slot or claim", async () => {
+  reset();
+  readFault = true;
+  const response = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+  assert(response.status === 503, `status ${response.status}`);
+  assert((await response.json()).error === "server_unavailable", "error");
+  assert(mails.length === 0 && claimCalls.length === 0, "no claim, no mail");
+  assert(
+    usedKeys("g:").length === 0 && usedKeys("i:").length === 0,
+    "no slot was taken",
+  );
+});
+
+Deno.test("OST-053: a failing slot call answers 503 and returns what was taken", async () => {
+  reset();
+  slotFault = "i:";
+  let response = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+  assert(response.status === 503, `address slot: status ${response.status}`);
+  assert(globalCount() === 0, "the global slot went back");
+  assert(mails.length === 0 && claimCalls.length === 0, "no claim, no mail");
+  reset();
+  slotFault = "g:";
+  response = await postFrom({ "cf-connecting-ip": RAW_ADDRESS });
+  assert(response.status === 503, `global slot: status ${response.status}`);
+  assert(usedKeys("i:").length === 0, "no address slot was taken");
+  assert(mails.length === 0 && claimCalls.length === 0, "no claim, no mail");
 });
 
 Deno.test({

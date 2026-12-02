@@ -117,10 +117,149 @@ async function sendMail(
   return outcome.ok;
 }
 
+// OST-053: day caps on the 13+ request mail. One global key (`g:<UTC day>`,
+// shared with the device path later) and one key per client address
+// (`i:<keyed digest>`) in the append-only day counters (see migration 12).
+// The caps stop mail bombing of third-party inboxes and protect the sender
+// account's own daily SMTP quota; a spent global cap also refuses honest
+// requests until the next UTC day, which is the accepted price.
+const MAX_GLOBAL_REQUESTS_PER_DAY = 300;
+const MAX_ADDRESS_REQUESTS_PER_DAY = 20;
+
+// Address counters are kept for the UTC day and the day before it only (a
+// release must still find the row it reserved across midnight).
+const ADDRESS_COUNTER_KEEP_MS = 24 * 60 * 60 * 1000;
+
+// A public IPv4 address, normalised; null for anything else. "This network",
+// loopback, private, link-local, shared (carrier-grade NAT) and multicast or
+// reserved ranges are never a client address.
+function publicIpv4(value: string): string | null {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+  if (!match) return null;
+  const parts = match.slice(1).map(Number);
+  const [a, b] = parts;
+  if (parts.some((part) => part > 255)) return null;
+  const reserved = a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  return reserved ? null : parts.join(".");
+}
+
+// The /64 prefix (four 4-digit groups) of a public IPv6 address; null for
+// anything else. A /128 key would let one subscriber's /64 dodge the cap.
+function publicIpv6Prefix(value: string): string | null {
+  if (!/^[0-9a-f:]{3,39}$/.test(value)) return null;
+  const halves = value.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] === "" ? [] : halves[0].split(":");
+  const tail = halves.length === 2 && halves[1] !== ""
+    ? halves[1].split(":")
+    : [];
+  if (halves.length === 2 && head.length + tail.length > 7) return null;
+  const groups = halves.length === 2
+    ? [...head, ...Array(8 - head.length - tail.length).fill("0"), ...tail]
+    : head;
+  if (groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) {
+    return null;
+  }
+  const prefix = groups.slice(0, 4).map((g) => g.padStart(4, "0"));
+  const first = parseInt(groups[0], 16);
+  // Unspecified and loopback (no prefix), unique-local (fc00::/7), link-local
+  // (fe80::/10) and multicast (ff00::/8).
+  if (
+    prefix.every((g) => g === "0000") || (first & 0xfe00) === 0xfc00 ||
+    (first & 0xffc0) === 0xfe80 || (first & 0xff00) === 0xff00
+  ) return null;
+  return prefix.join(":");
+}
+
+// The address the PLATFORM saw, never one the client wrote. Order: the
+// gateway's single-value `cf-connecting-ip`; else the RIGHT-MOST entry of
+// `x-forwarded-for` (what the nearest proxy appended: the entries to its left
+// are the client's own words and are ignored). An IPv4-mapped IPv6 address
+// counts as its IPv4; any other IPv6 address as its /64. Anything that is not
+// a public address counts as "no address": only the global cap then applies.
+// NOT verified against the hosted Supabase gateway (see the PR).
+function platformAddress(headers: Headers | undefined): string | null {
+  if (!headers) return null;
+  const candidates = [
+    headers.get("cf-connecting-ip"),
+    headers.get("x-forwarded-for")?.split(",").at(-1),
+  ];
+  for (const raw of candidates) {
+    const value = raw?.trim().toLowerCase();
+    if (!value) continue;
+    const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(value);
+    const usable = mapped
+      ? publicIpv4(mapped[1])
+      : publicIpv4(value) ?? publicIpv6Prefix(value);
+    if (usable) return usable;
+  }
+  return null;
+}
+
+// Per-address day cap: 20 by default; MOTION_CONSENT_ADDRESS_CAP (digits,
+// at most four) changes it and 0 switches it off, so the cap can be relaxed
+// without a deploy if the gateway's address header turns out to be shared.
+// Anything else keeps the default.
+function addressRequestCap(): number {
+  const raw = Deno.env.get("MOTION_CONSENT_ADDRESS_CAP");
+  return raw !== undefined && /^\d{1,4}$/.test(raw)
+    ? Number(raw)
+    : MAX_ADDRESS_REQUESTS_PER_DAY;
+}
+
+// Counter key of an address: a keyed digest (HMAC-SHA256 with the server key
+// from the process environment, per UTC day), never the address. Nothing in
+// the code, the log or the table can be turned back into the address, and a
+// day's key says nothing about the next day's.
+async function addressCounterKey(
+  env: Env,
+  address: string,
+  day: string,
+): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(env.serviceKey),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(`consent-ip-v1|${day}|${address}`),
+  );
+  return "i:" + Array.from(new Uint8Array(mac))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+// Best effort retention of the address counters (the general purge job is not
+// scheduled yet): only `i:` keys older than yesterday go.
+async function purgeAddressCounters(
+  admin: Admin,
+  now: number,
+): Promise<void> {
+  const before = new Date(now - ADDRESS_COUNTER_KEEP_MS).toISOString()
+    .slice(0, 10);
+  await admin
+    .from("motion_consent_mail_counters")
+    .delete()
+    .like("counter_key", "i:*")
+    .lt("day", before);
+}
+
+// 13+ account request. Order (OST-053): restriction check -> read-only checks
+// (they burn no slot) -> global and address slots -> ONE guarded claim of the
+// account row in the database -> mail -> a mail that cannot be sent hands the
+// claim back (the row returns to what it was) and returns the slots. A request
+// that loses a race never sends a mail and gets its slots back.
 async function handleRequest(
   env: Env,
   authorization: string | null,
   body: Record<string, unknown>,
+  headers?: Headers,
 ): Promise<Response> {
   if (!authorization?.startsWith("Bearer ")) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
@@ -160,11 +299,19 @@ async function handleRequest(
   if (restricted !== true) {
     return Response.json({ error: "consent_not_required" }, { status: 409 });
   }
-  const { data: existing } = await admin
+  // The row as it is now: the quick refusals below and the snapshot that a
+  // failed mail restores. The claim in the database stays the judge.
+  const { data: existing, error: readError } = await admin
     .from("motion_parental_consents")
-    .select("status,requested_at,requests_today,requests_day")
+    // One literal: the client types the row from it.
+    .select(
+      "status,requested_at,requests_today,requests_day,parent_email_digest,token_digest,manage_digest,locale,expires_at,decided_at",
+    )
     .eq("user_id", teen.id)
     .maybeSingle();
+  if (readError) {
+    return Response.json({ error: "server_unavailable" }, { status: 503 });
+  }
   const now = Date.now();
   const today = new Date(now).toISOString().slice(0, 10);
   const requestsToday = existing?.requests_day === today
@@ -187,8 +334,87 @@ async function handleRequest(
     return Response.json({ error: "daily_limit" }, { status: 429 });
   }
 
+  // Slots: global first, then the client address (when the platform gave one).
+  // Each cap has its own limit, so each is one call; a refusal returns what
+  // was already taken. Day-keyed like the device path (up to twice a cap
+  // across midnight).
+  const address = platformAddress(headers);
+  const wanted = [{ key: `g:${today}`, limit: MAX_GLOBAL_REQUESTS_PER_DAY }];
+  const addressCap = addressRequestCap();
+  if (address && addressCap > 0) {
+    wanted.push({
+      key: await addressCounterKey(env, address, today),
+      limit: addressCap,
+    });
+  }
+  const held: string[] = [];
+  // Best effort, atomic in the database, on the day it was reserved.
+  const releaseSlots = async () => {
+    if (held.length === 0) return;
+    await admin.rpc("motion_consent_mail_slot_release", {
+      p_keys: held,
+      p_day: today,
+    });
+  };
+  for (const { key, limit } of wanted) {
+    const { data: slot, error: slotError } = await admin.rpc(
+      "motion_consent_mail_slot",
+      { p_keys: [key], p_limit: limit, p_day: today },
+    );
+    if (slotError) {
+      await releaseSlots();
+      return Response.json({ error: "server_unavailable" }, { status: 503 });
+    }
+    if (slot !== true) {
+      await releaseSlots();
+      return Response.json({ error: "daily_limit" }, { status: 429 });
+    }
+    held.push(key);
+  }
+  if (address) {
+    try {
+      await purgeAddressCounters(admin, now);
+    } catch {
+      // retention is best effort; the request goes on
+    }
+  }
+
   const linkToken = randomToken();
+  const linkDigest = await digest(linkToken);
   const expiresAt = new Date(now + TOKEN_TTL_MS).toISOString();
+  const { data: outcome, error: claimError } = await admin.rpc(
+    "motion_consent_request_claim",
+    {
+      p_user_id: teen.id,
+      p_parent_digest: await digest(parentEmail),
+      p_token_digest: linkDigest,
+      p_manage_digest: linkDigest,
+      p_locale: locale,
+      p_expires_at: expiresAt,
+      p_day_limit: MAX_REQUESTS_PER_DAY,
+    },
+  );
+  if (claimError) {
+    await releaseSlots();
+    return Response.json({ error: "server_unavailable" }, { status: 503 });
+  }
+  if (outcome !== "ok") {
+    // No mail has gone out: the slots go back.
+    await releaseSlots();
+    if (outcome === "approved") {
+      return Response.json({ error: "already_approved" }, { status: 409 });
+    }
+    if (outcome === "withdrawn") {
+      return Response.json({ error: "already_decided" }, { status: 409 });
+    }
+    if (outcome === "too_soon") {
+      return Response.json({ error: "too_soon" }, { status: 429 });
+    }
+    if (outcome === "daily_limit") {
+      return Response.json({ error: "daily_limit" }, { status: 429 });
+    }
+    return Response.json({ error: "server_unavailable" }, { status: 503 });
+  }
   // Fragment: the token never reaches a web server access log.
   const link = `${env.pageUrl}#token=${linkToken}`;
   const copy = consentEmail(locale, {
@@ -196,25 +422,33 @@ async function handleRequest(
     expiresAt: expiresAt.slice(0, 10),
   });
   if (!(await sendMail(env, parentEmail, copy.subject, copy.text))) {
+    // Never delivered: the row goes back to what it was before the request
+    // (an earlier pending link stays valid) and the slots return. With no
+    // earlier row, the row this very claim created is removed (guarded by its
+    // link digest and status): as if the request never happened. One retry; a
+    // second failure leaves one data-free log line.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { error: handBackError } = existing
+        ? await admin.rpc("motion_consent_request_unclaim", {
+          p_user_id: teen.id,
+          p_token_digest: linkDigest,
+          p_prev: existing,
+        })
+        : await admin
+          .from("motion_parental_consents")
+          .delete()
+          .eq("user_id", teen.id)
+          .eq("token_digest", linkDigest)
+          .eq("status", "pending");
+      if (!handBackError) break;
+      if (attempt === 1) {
+        console.error(
+          JSON.stringify({ event: "motion_consent_unclaim_failed" }),
+        );
+      }
+    }
+    await releaseSlots();
     return Response.json({ error: "mail_unavailable" }, { status: 503 });
-  }
-  const { error: writeError } = await admin
-    .from("motion_parental_consents")
-    .upsert({
-      user_id: teen.id,
-      status: "pending",
-      parent_email_digest: await digest(parentEmail),
-      token_digest: await digest(linkToken),
-      manage_digest: await digest(linkToken),
-      locale,
-      requested_at: new Date(now).toISOString(),
-      expires_at: expiresAt,
-      decided_at: null,
-      requests_today: requestsToday + 1,
-      requests_day: today,
-    });
-  if (writeError) {
-    return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
   return Response.json({ status: "pending", expiresAt });
 }
@@ -661,7 +895,12 @@ async function handle(request: Request): Promise<Response> {
   const payload = body as Record<string, unknown>;
   switch (payload.action) {
     case "request":
-      return handleRequest(env, request.headers.get("Authorization"), payload);
+      return handleRequest(
+        env,
+        request.headers.get("Authorization"),
+        payload,
+        request.headers,
+      );
     case "view":
       return handleView(env, payload);
     case "decide":
