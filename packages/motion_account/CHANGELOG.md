@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (OST-058)
+
+Additive, opt-in session storage. Defaults keep Supabase's own storage exactly.
+
+- `MotionAccountRuntime.initialize(..., LocalStorage? sessionStorage)`: null (default) leaves Supabase's default storage untouched; only a host that passes one changes where the session is persisted.
+- New pure-Dart `MotionMigratingSessionStorage(primary:, legacy:, onEvent:)` and `MotionSessionMigrationOutcome`: moves a session from the old store to the host's store once (write, read back, compare, only then clear the old copy), discards a corrupt old record, and falls back to the old store when the new one fails so a session is never lost. Core adds no platform dependency; the host supplies the `LocalStorage` (for example Keychain-backed).
+- Not covered: the PKCE code verifier (short-lived, single use) keeps its Supabase default storage.
+
 ## 0.9.0
 
 Additive, opt-in under-13 parental consent (ADR-008 / VELI-01). Defaults keep
