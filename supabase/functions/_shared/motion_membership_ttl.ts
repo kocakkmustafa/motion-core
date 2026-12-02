@@ -1,10 +1,24 @@
 // OST-083: server-side TTL for the membership check.
 //
-// SKELETON (red commit): the decision always asks the store, which is how
-// `motion-check-membership` behaves today. The green commit replaces the body.
+// `motion-check-membership` re-verifies every stored entitlement row with its
+// store. A verification already happened moments ago when the row's
+// `verified_at` (written by every successful refresh, store notification and
+// purchase verification) is younger than the TTL: the stored row answers and
+// the store is not asked again. Anything unexpected about the row goes back to
+// the store, exactly as before. The decision is pure: it reads the row and the
+// clock it is given, nothing else.
+//
+// Worst-case staleness of a cancellation whose store notification was missed:
+// this TTL plus the client cache (60 s + 10 min, decision 2026-12-01).
 
 /** How long a store verification (`verified_at`) answers for the store. */
 export const MEMBERSHIP_TTL_SECONDS = 60;
+
+/** Another isolate's clock may run a little ahead of this one. */
+const FUTURE_SKEW_MS = 5000;
+
+/** The states the membership query selects; a stored answer only for these. */
+const STORED_STATES = ["active", "grace", "expired"];
 
 /** The columns of a stored entitlement row this decision reads. */
 export interface MembershipTtlRow {
@@ -15,13 +29,43 @@ export interface MembershipTtlRow {
 }
 
 export type MembershipRowDecision =
-  | { action: "use_stored"; granting: boolean; appId: string }
+  | {
+    action: "use_stored";
+    /** Same rule as the refresh: active or grace AND a future expiry. */
+    granting: boolean;
+    /** The row's scope: an app ID or "motion_plus". */
+    appId: string;
+  }
   | { action: "refresh" };
 
 export function decideMembershipRow(
-  _row: MembershipTtlRow,
-  _now: Date,
-  _ttlSeconds: number = MEMBERSHIP_TTL_SECONDS,
+  row: MembershipTtlRow,
+  now: Date,
+  ttlSeconds: number = MEMBERSHIP_TTL_SECONDS,
 ): MembershipRowDecision {
-  return { action: "refresh" };
+  const refresh: MembershipRowDecision = { action: "refresh" };
+  const {
+    app_id: appId,
+    state,
+    expires_at: expiresAt,
+    verified_at: verifiedAt,
+  } = row;
+  if (
+    typeof appId !== "string" || typeof state !== "string" ||
+    typeof expiresAt !== "string" || typeof verifiedAt !== "string" ||
+    !STORED_STATES.includes(state)
+  ) return refresh;
+  const verified = Date.parse(verifiedAt);
+  const expires = Date.parse(expiresAt);
+  if (!Number.isFinite(verified) || !Number.isFinite(expires)) return refresh;
+  const age = now.getTime() - verified;
+  // Not yet old enough to ask again, and not implausibly far in the future
+  // (a corrupt or tampered value must never keep the store out for good).
+  if (age < -FUTURE_SKEW_MS || age >= ttlSeconds * 1000) return refresh;
+  return {
+    action: "use_stored",
+    granting: (state === "active" || state === "grace") &&
+      expires > now.getTime(),
+    appId,
+  };
 }
