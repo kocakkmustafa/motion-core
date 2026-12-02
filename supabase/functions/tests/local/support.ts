@@ -240,7 +240,7 @@ export async function deleteTestUser(
 /** PostgREST call as service_role; returns parsed JSON (or null on 204). */
 export async function rest(
   env: LocalEnv,
-  method: "GET" | "POST" | "DELETE",
+  method: "GET" | "POST" | "PATCH" | "DELETE",
   path: string,
   body?: unknown,
 ): Promise<unknown> {

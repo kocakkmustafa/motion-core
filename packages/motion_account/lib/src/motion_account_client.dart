@@ -17,10 +17,129 @@ enum MotionApp { ostinato, gravita, choreia, jablab, lissom }
 /// Store-refreshed rights for the selected app and the whole Motion account.
 /// [anyActive] lets the purchase screen prevent an overlapping subscription.
 class MotionMembershipStatus {
-  const MotionMembershipStatus({required this.active, required this.anyActive});
+  const MotionMembershipStatus({
+    required this.active,
+    required this.anyActive,
+    this.verifiedAt,
+    this.fromCache = false,
+  });
 
   final bool active;
   final bool anyActive;
+
+  /// Device-clock time of the server answer this status stands for. Null for
+  /// a status that did not come from this client's membership read.
+  final DateTime? verifiedAt;
+
+  /// True when the answer was served from the opt-in membership cache instead
+  /// of a fresh server round trip.
+  final bool fromCache;
+}
+
+/// How long an opt-in [MotionMembershipCache] reuses one server answer.
+const Duration motionMembershipCacheTtl = Duration(minutes: 10);
+
+/// How long the last server-verified ACTIVE answer keeps paid content open
+/// when the server cannot be reached (opt-in [MotionMembershipCache]).
+const Duration motionMembershipOfflineGrace = Duration(days: 7);
+
+/// One server-verified membership answer as the device keeps it. It is bound
+/// to the account and the app: a record never answers for anyone else.
+class MotionMembershipRecord {
+  const MotionMembershipRecord({
+    required this.userId,
+    required this.app,
+    required this.active,
+    required this.anyActive,
+    required this.verifiedAt,
+  });
+
+  final String userId;
+
+  /// [MotionApp.name] of the app that asked.
+  final String app;
+  final bool active;
+  final bool anyActive;
+  final DateTime verifiedAt;
+
+  Map<String, Object?> toJson() => {
+    'userId': userId,
+    'app': app,
+    'active': active,
+    'anyActive': anyActive,
+    'verifiedAt': verifiedAt.toUtc().toIso8601String(),
+  };
+
+  /// Null for anything that is not a complete, well-typed record.
+  static MotionMembershipRecord? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final userId = json['userId'];
+    final app = json['app'];
+    final active = json['active'];
+    final anyActive = json['anyActive'];
+    final at = json['verifiedAt'];
+    if (userId is! String ||
+        userId.isEmpty ||
+        app is! String ||
+        active is! bool ||
+        anyActive is! bool ||
+        at is! String) {
+      return null;
+    }
+    final verifiedAt = DateTime.tryParse(at);
+    if (verifiedAt == null) return null;
+    return MotionMembershipRecord(
+      userId: userId,
+      app: app,
+      active: active,
+      anyActive: anyActive,
+      verifiedAt: verifiedAt,
+    );
+  }
+}
+
+/// Where the last server-verified answer lives between app launches. Hosts
+/// back it with their own storage (the package adds no storage dependency).
+/// One record at a time: a different account's answer replaces the previous.
+abstract interface class MotionMembershipStore {
+  Future<MotionMembershipRecord?> read();
+  Future<void> write(MotionMembershipRecord record);
+  Future<void> clear();
+}
+
+/// Process-lifetime store: the default when a host gives none.
+class MotionMemoryMembershipStore implements MotionMembershipStore {
+  MotionMembershipRecord? _record;
+
+  @override
+  Future<MotionMembershipRecord?> read() async => _record;
+
+  @override
+  Future<void> write(MotionMembershipRecord record) async => _record = record;
+
+  @override
+  Future<void> clear() async => _record = null;
+}
+
+/// Opt-in membership answer cache for [MotionAccountClient].
+///
+/// Pass one to the client's `membershipCache` to reuse a server answer for
+/// [ttl], to serve the last verified ACTIVE answer for [offlineGrace] while
+/// the server cannot be reached, and to keep one request in flight per
+/// account. Without it the client behaves exactly as before.
+class MotionMembershipCache {
+  MotionMembershipCache({
+    this.ttl = motionMembershipCacheTtl,
+    this.offlineGrace = motionMembershipOfflineGrace,
+    MotionMembershipStore? store,
+    DateTime Function()? clock,
+  }) : store = store ?? MotionMemoryMembershipStore(),
+       clock = clock ?? DateTime.now;
+
+  final Duration ttl;
+  final Duration offlineGrace;
+  final MotionMembershipStore store;
+  final DateTime Function() clock;
 }
 
 /// Parent/guardian approval state of a teen account below its consent age.
@@ -119,6 +238,7 @@ class MotionAccountClient {
     Future<bool> Function(String userId)? deletionReceipt,
     this.operationTimeout = const Duration(seconds: 20),
     this.readTimeout = const Duration(seconds: 10),
+    this.membershipCache,
   }) : _supabase = supabase,
        _deletionReceipt = deletionReceipt;
 
@@ -140,6 +260,10 @@ class MotionAccountClient {
 
   /// Total budget for one read (profile, membership, deletion receipt).
   final Duration readTimeout;
+
+  /// Opt-in membership cache (null: every read asks the server, as before). A
+  /// host wrapper that `extends` this client passes it on to `super`.
+  final MotionMembershipCache? membershipCache;
 
   User? get currentUser => _supabase.auth.currentUser;
   Stream<AuthState> get authChanges => _supabase.auth.onAuthStateChange;
@@ -664,6 +788,21 @@ class MotionAccountClient {
   }
 
   Future<bool> hasActiveMembership() async => (await membershipStatus()).active;
+
+  /// Like [membershipStatus] but always asks the server (and refreshes the
+  /// cache). For the moment right after a purchase or a restore.
+  Future<MotionMembershipStatus> refreshMembershipStatus() =>
+      membershipStatus();
+
+  /// Makes the next [membershipStatus] ask the server. Call it when a purchase
+  /// or restore was verified, and when the account changes.
+  void invalidateMembershipCache() {}
+
+  /// The last server-verified answer for the signed-in account, never older
+  /// than [MotionMembershipCache.offlineGrace], without any network call; null
+  /// when there is none (or no cache). Lets a host open content at once and
+  /// verify in the background.
+  Future<MotionMembershipStatus?> cachedMembershipStatus() async => null;
 
   User _requireUser() {
     final user = currentUser;
