@@ -144,6 +144,22 @@ class ScanTest(unittest.TestCase):
                 self.setUp()
                 self.assertEqual(len(self.violations_for(GPL3, name, policy=policy)), 1)
 
+    def test_version_comes_from_pubspec_and_a_missing_one_is_0_0_0(self):
+        policy = {
+            "deny": gate.DEFAULT_DENY,
+            "exceptions": [
+                {"package": "sdkpkg", "version": "0.0.0", "reason": "SDK notice", "date": "2026-12-03"},
+            ],
+        }
+        pkg = self.ws.third_party("sdkpkg", "ignored-dir-name", GPL3)
+        (pkg / "pubspec.yaml").write_text("name: sdkpkg\n", encoding="utf-8")
+        violations, _, _ = self.ws.scan(policy)
+        self.assertEqual(violations, [])
+        (pkg / "pubspec.yaml").write_text("name: sdkpkg\nversion: 2.0.1\n", encoding="utf-8")
+        violations, _, _ = self.ws.scan(policy)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("2.0.1", violations[0])
+
     def test_the_repository_own_packages_are_skipped(self):
         self.ws.first_party("motion_core", GPL3)
         violations, warnings, checked = self.ws.scan()
