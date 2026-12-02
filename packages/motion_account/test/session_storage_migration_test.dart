@@ -10,11 +10,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 const _sentinel = 'SENTINEL-TOKEN-0f3a9c';
 
-String _session({String access = _sentinel}) => jsonEncode({
+String _session({String access = _sentinel, int? expiresAt}) => jsonEncode({
   'access_token': access,
   'refresh_token': 'SENTINEL-REFRESH-77be',
   'expires_in': 3600,
   'token_type': 'bearer',
+  if (expiresAt != null) 'expires_at': expiresAt,
 });
 
 class _FakeStorage extends LocalStorage {
@@ -217,7 +218,173 @@ void main() {
       expect(primary.persistCalls, 0);
     });
 
-    test('primary read fails after a good start: falls back, no loss', () async {
+    // Review MAJOR-1: a fallback write after a primary failure must win the
+    // next launch; the stale primary copy must not resurrect a revoked session.
+    test('stale primary + newer legacy (fallback write): newer wins', () async {
+      primary.value = _session(access: 'SENTINEL-OLD', expiresAt: 1000);
+      legacy.value = _session(access: 'SENTINEL-NEW', expiresAt: 2000);
+      final storage = build();
+      await storage.initialize();
+
+      expect(primary.value, _session(access: 'SENTINEL-NEW', expiresAt: 2000));
+      expect(legacy.value, isNull);
+      expect(await storage.accessToken(), _session(access: 'SENTINEL-NEW', expiresAt: 2000));
+      expect(storage.outcome, MotionSessionMigrationOutcome.migrated);
+    });
+
+    test('newer legacy but primary write fails again: legacy kept', () async {
+      primary.value = _session(access: 'SENTINEL-OLD', expiresAt: 1000);
+      legacy.value = _session(access: 'SENTINEL-NEW', expiresAt: 2000);
+      primary.failPersist = StateError('keychain locked');
+      final storage = build();
+      await storage.initialize();
+
+      expect(legacy.value, _session(access: 'SENTINEL-NEW', expiresAt: 2000));
+      expect(await storage.accessToken(), _session(access: 'SENTINEL-NEW', expiresAt: 2000));
+      expect(storage.outcome, MotionSessionMigrationOutcome.fellBackToLegacy);
+    });
+
+    test('newer primary + older legacy: primary kept, legacy cleared', () async {
+      primary.value = _session(access: 'SENTINEL-P', expiresAt: 3000);
+      legacy.value = _session(access: 'SENTINEL-L', expiresAt: 2000);
+      final storage = build();
+      await storage.initialize();
+
+      expect(primary.value, _session(access: 'SENTINEL-P', expiresAt: 3000));
+      expect(primary.persistCalls, 0);
+      expect(legacy.value, isNull);
+    });
+
+    // Review MAJOR-2: a garbage primary record must not delete a good legacy one.
+    test('garbage primary + good legacy: legacy migrates, not deleted', () async {
+      for (final bad in ['junk', '{}', '']) {
+        primary = _FakeStorage(bad);
+        legacy = _FakeStorage(_session());
+        final storage = build();
+        await storage.initialize();
+
+        expect(primary.value, _session(), reason: 'bad=$bad');
+        expect(legacy.value, isNull, reason: 'bad=$bad');
+        expect(storage.outcome, MotionSessionMigrationOutcome.migrated);
+      }
+    });
+
+    test('garbage primary + nothing in legacy: garbage removed', () async {
+      primary.value = 'junk';
+      final storage = build();
+      await storage.initialize();
+
+      expect(primary.value, isNull);
+      expect(await storage.hasAccessToken(), isFalse);
+      expect(storage.outcome, MotionSessionMigrationOutcome.corruptDiscarded);
+    });
+
+    test('garbage primary, legacy good, primary write fails: legacy kept', () async {
+      primary.value = 'junk';
+      legacy.value = _session();
+      primary.failPersist = StateError('keychain locked');
+      final storage = build();
+      await storage.initialize();
+
+      expect(legacy.value, _session());
+      expect(await storage.accessToken(), _session());
+    });
+
+    // Review MINOR-3: a failed legacy READ must not disable legacy cleanup.
+    test('legacy read failure at start: sign-out still clears legacy', () async {
+      legacy.value = _session();
+      legacy.failRead = StateError('transient');
+      final storage = build();
+      await storage.initialize();
+      legacy.failRead = null;
+      await storage.removePersistedSession();
+
+      expect(legacy.value, isNull);
+      expect(primary.value, isNull);
+    });
+
+    // Review MINOR-4: a failed primary removal is reported, also in fallback.
+    test('sign-out while primary removal fails reports an event', () async {
+      final storage = build();
+      await storage.initialize();
+      primary.failRemove = StateError('keychain locked');
+      await expectLater(storage.removePersistedSession(), throwsStateError);
+      expect(events, contains('primary_remove_failed'));
+    });
+
+    test('sign-out in fallback still clears legacy and reports primary error',
+        () async {
+      legacy.value = _session();
+      primary.failInitialize = StateError('no keychain');
+      primary.failRemove = StateError('no keychain');
+      final storage = build();
+      await storage.initialize();
+      await expectLater(storage.removePersistedSession(), throwsStateError);
+
+      expect(legacy.value, isNull);
+      expect(events, contains('primary_remove_failed'));
+    });
+
+    // Review MINOR-5: a persist that fails after sign-out began must not
+    // write the old session to legacy.
+    test('persist failing after a sign-out started is dropped', () async {
+      final storage = build();
+      await storage.initialize();
+      primary.failPersist = StateError('keychain locked');
+      final persist = storage.persistSession(_session());
+      await storage.removePersistedSession();
+      await persist;
+
+      expect(legacy.value, isNull);
+    });
+
+    // Review MINOR-6: no flip to a legacy store that never initialized.
+    test('legacy unusable + primary write fails: error surfaces, no flip', () async {
+      legacy.failInitialize = StateError('legacy down');
+      final storage = build();
+      await storage.initialize();
+      primary.failPersist = StateError('keychain locked');
+
+      await expectLater(storage.persistSession(_session()), throwsStateError);
+      expect(legacy.persistCalls, 0);
+    });
+
+    test('both stores down at initialize: rethrows', () async {
+      primary.failInitialize = StateError('a');
+      legacy.failInitialize = StateError('b');
+      await expectLater(build().initialize(), throwsStateError);
+    });
+
+    test('initialize twice starts from a clean state', () async {
+      primary.failInitialize = StateError('no keychain');
+      legacy.value = _session();
+      final storage = build();
+      await storage.initialize();
+      expect(storage.outcome, MotionSessionMigrationOutcome.fellBackToLegacy);
+
+      primary.failInitialize = null;
+      await storage.initialize();
+      expect(storage.outcome, MotionSessionMigrationOutcome.migrated);
+    });
+
+    test('mid-run primary read failure: falls back to legacy', () async {
+      final storage = build();
+      await storage.initialize();
+      primary.failRead = StateError('keychain locked');
+      expect(await storage.hasAccessToken(), isFalse);
+      expect(await storage.accessToken(), isNull);
+      expect(events, contains('primary_read_failed'));
+    });
+
+    test('legacy key helper matches Supabase derivation', () {
+      expect(
+        motionLegacySessionKey('https://abcd1234.supabase.co'),
+        'sb-abcd1234-auth-token',
+      );
+      expect(motionLegacySessionKey('http://127.0.0.1:54321'), 'sb-127-auth-token');
+    });
+
+    test('persist failure after a good start: falls back, no loss', () async {
       final storage = build();
       await storage.initialize();
       primary.failPersist = StateError('keychain locked');
