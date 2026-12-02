@@ -205,6 +205,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     Duration reconcileTimeout = const Duration(seconds: 20),
     Duration guestTimeout = const Duration(seconds: 20),
     Duration operationTimeout = const Duration(seconds: 20),
+    MotionMembershipCache? membershipCache,
   }) {
     final receipt = wasAccountDeleted ?? (_) async => false;
     return MotionAccountRuntime._(
@@ -592,6 +593,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     required String emailRedirectTo,
     required Future<void> Function(String userId) onDeletedAccount,
     required Future<Iterable<String>> Function() localAccountIds,
+    MotionMembershipCache? membershipCache,
   }) async {
     final server = Uri.tryParse(url);
     final redirect = Uri.tryParse(emailRedirectTo);
