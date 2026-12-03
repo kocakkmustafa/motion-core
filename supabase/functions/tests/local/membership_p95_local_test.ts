@@ -28,6 +28,7 @@
 //
 // Local numbers of one machine, not a capacity figure. The store is a counted
 // stub (installFetchGuard); no real store is contacted.
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   assertEquals,
   createTestUser,
@@ -48,6 +49,53 @@ Deno.env.set(
   await fixtureGoogleServiceAccount(),
 );
 const guard = installFetchGuard();
+
+// Diagnostics only (OST-217): time every outbound request, tagged with the
+// timed call (or stale-making step, or probe) it belongs to. The log is only
+// printed; no assertion, limit, tolerance or sample count reads it. The time
+// is until the response HEADERS arrive (the body read is not included).
+const callTag = new AsyncLocalStorage<string>();
+type RequestRecord = {
+  tag: string;
+  kind: string;
+  start: number;
+  ms: number;
+};
+const requestLog: RequestRecord[] = [];
+
+function requestKind(url: URL, method: string): string {
+  if (url.hostname === "127.0.0.1" || url.hostname === "localhost") {
+    const path = url.pathname;
+    if (path.startsWith("/auth/v1/")) return `auth ${method} ${path.slice(9)}`;
+    if (path.startsWith("/rest/v1/rpc/")) {
+      return `rpc ${path.slice("/rest/v1/rpc/".length)}`;
+    }
+    if (path.startsWith("/rest/v1/")) {
+      return `rest ${method} ${path.slice("/rest/v1/".length)}`;
+    }
+    return `local ${method} ${path}`;
+  }
+  return `store ${url.hostname}`;
+}
+
+const guardedFetch = globalThis.fetch;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const start = performance.now();
+  const url = new URL(String(input instanceof Request ? input.url : input));
+  const method = (init?.method ??
+    (input instanceof Request ? input.method : "GET")).toUpperCase();
+  try {
+    return await guardedFetch(input, init);
+  } finally {
+    requestLog.push({
+      tag: callTag.getStore() ?? "untagged",
+      kind: requestKind(url, method),
+      start,
+      ms: performance.now() - start,
+    });
+  }
+}) as typeof fetch;
+
 const handler = await loadHandler(
   () => import("../../motion-check-membership/index.ts"),
 );
@@ -137,7 +185,10 @@ function startProbes(origin: number) {
     while (running) {
       const t0 = performance.now();
       try {
-        await rest(env, "GET", "motion_entitlements?select=user_id&limit=1");
+        await callTag.run(
+          "ping",
+          () => rest(env, "GET", "motion_entitlements?select=user_id&limit=1"),
+        );
         const ms = performance.now() - t0;
         pings.push(ms);
         if (ms > PING_MS) {
@@ -244,6 +295,64 @@ async function timedCall(user: TestUser): Promise<number> {
   return elapsed;
 }
 
+/**
+ * Diagnostics only: per request kind (timed calls only) count / p50 / p95 / max;
+ * every request over 100 ms (store stub over 200 ms, it takes 100 ms by
+ * design); and the request breakdown of the 6 slowest calls, so each stall is
+ * attributed to a step. Printed, never asserted.
+ */
+function requestReport(
+  roundStart: number,
+  samples: { ms: number; user: number; call: number; at: number }[],
+): string {
+  const lines: string[] = [];
+  const timed = requestLog.filter((r) =>
+    r.start >= roundStart && /^u\d+#\d+$/.test(r.tag)
+  );
+  const kinds = [...new Set(timed.map((r) => r.kind))].sort();
+  for (const kind of kinds) {
+    const sorted = timed.filter((r) => r.kind === kind).map((r) => r.ms)
+      .sort((a, b) => a - b);
+    lines.push(
+      `  ${kind}: n ${sorted.length}, p50 ${
+        percentile(sorted, 0.5).toFixed(0)
+      }, p95 ${percentile(sorted, 0.95).toFixed(0)}, max ${
+        sorted[sorted.length - 1].toFixed(0)
+      } ms`,
+    );
+  }
+  const slow = requestLog.filter((r) =>
+    r.start >= roundStart &&
+    r.ms > (r.kind.startsWith("store ") ? 200 : 100) && r.tag !== "ping"
+  );
+  lines.push(`  requests over 100 ms (store over 200 ms): ${slow.length}`);
+  for (const r of slow.slice(0, 40)) {
+    lines.push(
+      `    @${(r.start - roundStart).toFixed(0)}ms ${r.tag} ${r.kind} ${
+        r.ms.toFixed(0)
+      } ms`,
+    );
+  }
+  for (const s of samples.slice(0, 6)) {
+    const tag = `u${s.user}#${s.call}`;
+    const steps = requestLog.filter((r) =>
+      r.tag === tag && r.start >= roundStart
+    ).sort((a, b) => a.start - b.start).map((r) =>
+      `${r.kind} +${(r.start - roundStart - s.at).toFixed(0)}/${
+        r.ms.toFixed(0)
+      }`
+    );
+    lines.push(
+      `  slow call ${tag} ${s.ms.toFixed(0)} ms: ${steps.join(" ; ")}`,
+    );
+  }
+  const untagged =
+    requestLog.filter((r) => r.start >= roundStart && r.tag === "untagged")
+      .length;
+  if (untagged > 0) lines.push(`  untagged requests: ${untagged}`);
+  return lines.join("\n");
+}
+
 Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count (store ${STORE_LATENCY_MS} ms)`, async () => {
   const table: string[] = [
     "| rows/user | calls | store lookups/call | p50 ms | p95 ms | max ms |",
@@ -260,15 +369,17 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
       const latencies: number[] = [];
       const samples: { ms: number; user: number; call: number; at: number }[] =
         [];
+      requestLog.length = 0;
       const roundStart = performance.now();
       const stopProbes = startProbes(roundStart);
       // allSettled, not all: every worker finishes before the users are deleted
       // (no call against a deleted user), and the first real error is rethrown.
       const outcomes = await Promise.allSettled(users.map(async (user, u) => {
         for (let n = 0; n < CALLS_PER_USER; n++) {
-          await makeStale(user); // outside the timing
+          // outside the timing
+          await callTag.run(`stale u${u}#${n}`, () => makeStale(user));
           const at = performance.now() - roundStart;
-          const ms = await timedCall(user);
+          const ms = await callTag.run(`u${u}#${n}`, () => timedCall(user));
           latencies.push(ms);
           samples.push({ ms, user: u, call: n, at });
         }
@@ -286,6 +397,11 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
           samples.slice(0, 6).map((s) =>
             `${s.ms.toFixed(0)}ms(u${s.user}#${s.call}@${s.at.toFixed(0)})`
           ).join(" ")
+        }`,
+      );
+      console.log(
+        `rows ${rowCount} requests (headers time):\n${
+          requestReport(roundStart, samples)
         }`,
       );
       const calls = USERS * CALLS_PER_USER;
