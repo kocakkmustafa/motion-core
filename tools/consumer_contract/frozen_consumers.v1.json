@@ -1,4 +1,23 @@
 {
+  "baseline_migrations": {
+    "20260924230933_motion_foundation.sql": "75f473485207962bc22030efc9e55fa89f6e5dc5e22577dc1f44f59e304a5703",
+    "20260924230952_motion_deleted_account_receipts.sql": "f341e7b274f97d69c78f7f9e17e62dad028927bdae0769d56da87247f8ef831e",
+    "20260924230953_motion_membership_server_time.sql": "20b2a3cdbd757f662ddfb270f7fa49c6c2f487d0fda21c8b03c2cc6f860a78f9",
+    "20260924230957_motion_plus_scope.sql": "e04734c34307aa8ed3fa7fd77c0df976b2cf741e97be49ecf1a73e146da6b651",
+    "20260924230959_motion_entitlement_reference_privacy.sql": "665728d20795afe90597f3f985b1e1f034d3fa1631291dc14a66c739e3bcf6ee",
+    "20260925072659_motion_store_review_access.sql": "31cebf9c01d31e2dff166eb06e52ba99dc7829d5f275f5fbfc3525a4458ab8d9",
+    "20261002100000_motion_server_table_access.sql": "7e31eda15cd7232220042c8fe5d1890f34c70f2dc292856bc0de22a2423cf9bc",
+    "20261021190000_motion_age_consent_retention.sql": "19a9e844cbbef92f629697d549584596eeb781cc1cd9e845ca02a0f181a51ab9",
+    "20261023120000_motion_age_metadata_strip.sql": "8f9e0af1488b8ae513c7432ee0f6faf890b243ac3fbeafd2039f1980f4069917",
+    "20261025120000_motion_trial_ledger.sql": "92acac378c510347058067842b48181650af0a6dd0f7e8c4e9fc9d6438e5d374",
+    "20261029120000_motion_restriction_own_account.sql": "392b95da94cdb437dfca823a959c9ca14fdcc40ae200e1f0f4e375326da94dde",
+    "20261117100000_motion_under13_device_consent.sql": "8f2f0e74cdb8ced619e04e65040ee4b010c8fb7af2a3268feff5d27fef189c8e",
+    "20261202120000_motion_consent_request_claim.sql": "b1efcc0c2603dc1c892137151025e956758d2c6895b591c582a0b8faaa834246",
+    "20261202150000_motion_edge_rate_limit.sql": "949e82ab38678741761547b169c506c72607791602e11d975aa4b17e9baa1352",
+    "20261203010000_motion_deleted_receipts_retention.sql": "1610119d709bb414ff9830875b69d9eb549741b763af2a36928de704b1b49f9e",
+    "20261203100000_motion_consent_device_caps.sql": "d2f2f32ada73b297cff12cb7127f23997239d7297a772f6a0e4d2e1d20ccb48a",
+    "20261203130000_motion_marker_account_deleted.sql": "ced75d7c8c819aa8a952fbb7f5afa538c8f4b7090fdec61108dc24dcbead9068"
+  },
   "frozen": [
     {
       "app": "choreia",
@@ -16,7 +35,12 @@
           "MotionLocalCleanupPending",
           "MotionMembershipPage",
           "MotionMembershipStatus",
-          "MotionTeenPurchasePolicy"
+          "MotionTeenPurchasePolicy",
+          "motionCameraCoachingAvailable",
+          "motionPaidFeaturesAvailable",
+          "motionSubscriptionSalesAvailable",
+          "requireMotionCameraAccess",
+          "requireMotionPaidAccess"
         ],
         "motion_camera": [
           "CameraException",
@@ -36,7 +60,11 @@
           "ContentLoadResult",
           "ContentReady",
           "PathPolicy",
-          "SemanticVersion"
+          "SemanticVersion",
+          "canonicalJsonEncode",
+          "computeCatalogDigest",
+          "computeSha256Hex",
+          "currentMotionContentContract"
         ],
         "motion_core": [
           "BodyOrientation",
@@ -78,7 +106,11 @@
           "MotionIdentityGate",
           "MotionIdentityPhase",
           "MotionMembershipPage",
-          "MotionTeenPurchasePolicy"
+          "MotionTeenPurchasePolicy",
+          "motionCameraCoachingAvailable",
+          "motionSubscriptionSalesAvailable",
+          "requireMotionCameraAccess",
+          "requireMotionPaidAccess"
         ],
         "motion_camera": [
           "CameraException",
@@ -100,7 +132,10 @@
           "ContentException",
           "ContentLoadResult",
           "ContentReady",
-          "PathPolicy"
+          "PathPolicy",
+          "computeCatalogDigest",
+          "computeSha256Hex",
+          "currentMotionContentContract"
         ],
         "motion_core": [
           "AngleKind",
@@ -151,7 +186,12 @@
           "SyntheticPose",
           "SyntheticPoseBuilder",
           "TakeEligibility",
-          "Tolerance"
+          "Tolerance",
+          "radToDeg"
+        ],
+        "motion_entitlements": [
+          "isLessonUnlocked",
+          "motionFreeLessonLimit"
         ]
       }
     },
@@ -170,7 +210,12 @@
           "MotionIdentityPhase",
           "MotionLocalCleanupPending",
           "MotionMembershipPage",
-          "MotionTeenPurchasePolicy"
+          "MotionTeenPurchasePolicy",
+          "motionCameraCoachingAvailable",
+          "motionPaidFeaturesAvailable",
+          "motionSubscriptionSalesAvailable",
+          "requireMotionCameraAccess",
+          "requireMotionPaidAccess"
         ],
         "motion_camera": [
           "CameraException",
@@ -194,7 +239,11 @@
           "ContentLoadResult",
           "ContentReady",
           "PathPolicy",
-          "SemanticVersion"
+          "SemanticVersion",
+          "canonicalJsonEncode",
+          "computeCatalogDigest",
+          "computeSha256Hex",
+          "currentMotionContentContract"
         ],
         "motion_core": [
           "AttemptOutcome",
@@ -254,7 +303,12 @@
           "SyntheticSequence",
           "TechniqueSpec",
           "Tolerance",
-          "Vec3"
+          "Vec3",
+          "jointAngle",
+          "radToDeg"
+        ],
+        "motion_entitlements": [
+          "isLessonUnlocked"
         ]
       }
     },
@@ -273,7 +327,10 @@
           "MotionIdentityPhase",
           "MotionMembershipPage",
           "MotionMembershipStatus",
-          "MotionTeenPurchasePolicy"
+          "MotionTeenPurchasePolicy",
+          "motionCameraCoachingAvailable",
+          "requireMotionCameraAccess",
+          "requireMotionPaidAccess"
         ],
         "motion_camera": [
           "CameraException",
@@ -293,7 +350,11 @@
           "ContentLoadResult",
           "ContentReady",
           "PathPolicy",
-          "SemanticVersion"
+          "SemanticVersion",
+          "canonicalJsonEncode",
+          "computeCatalogDigest",
+          "computeSha256Hex",
+          "currentMotionContentContract"
         ],
         "motion_core": [
           "BodyOrientation",
@@ -326,7 +387,14 @@
           "SessionStoreRetiredException",
           "SessionStoreWriteLease",
           "StandardJoints",
-          "Vec3"
+          "Vec3",
+          "jointAngle2D",
+          "midpoint",
+          "radToDeg"
+        ],
+        "motion_entitlements": [
+          "isLessonUnlocked",
+          "motionFreeLessonLimit"
         ]
       }
     }

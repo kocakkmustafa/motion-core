@@ -402,7 +402,11 @@ class BaselineIntegrityTest(unittest.TestCase):
         self.assertTrue(any("changed" in p and BASE_NAME in p for p in found), found)
 
     def test_deleting_a_baseline_migration_is_red(self):
-        found = self._problems(lambda root: os.remove(root / f"supabase/migrations/{BASE_NAME}"))
+        def mutate(root):
+            _write(root, "supabase/migrations/20260101000001_later.sql", "create table public.motion_extra (id uuid);\n")
+            os.remove(root / f"supabase/migrations/{BASE_NAME}")
+
+        found = self._problems(mutate)
         self.assertTrue(any("missing" in p and BASE_NAME in p for p in found), found)
 
     def test_backdated_or_equal_stamp_new_migration_is_red_even_if_harmless(self):

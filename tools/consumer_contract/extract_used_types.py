@@ -10,6 +10,8 @@ Usage (read-only on the apps; writes only the manifest you name):
   python3 tools/consumer_contract/extract_used_types.py --out FILE \
       --app NAME=APP_DIR@PIN [--app ...]
 `--keep` loads the existing manifest and only replaces the listed apps.
+`--baseline-from-tree STAMP` also (re)writes migration_baseline and the sha256
+listing of every migration at or before STAMP from this checkout.
 The output holds no absolute paths.
 """
 import argparse
@@ -26,7 +28,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import contract_check as gate  # noqa: E402
 
 CORE_ROOT = Path(__file__).resolve().parents[2]
-_CAMEL = re.compile(r"\b[A-Z][A-Za-z0-9]+\b")
+# Types AND top-level functions/constants: every identifier the app writes that
+# is also a public name of the Core packages at the pin.
+_CAMEL = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*\b")
 SOURCE_DIRS = ("lib", "packages", "test", "integration_test")
 
 
@@ -69,6 +73,11 @@ def main(argv=None):
     parser.add_argument("--out", required=True)
     parser.add_argument("--app", action="append", required=True, help="NAME=APP_DIR@PIN")
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument(
+        "--baseline-from-tree",
+        metavar="STAMP",
+        help="set migration_baseline to STAMP and pin every migration at or before it by sha256",
+    )
     args = parser.parse_args(argv)
     entries = {}
     out = Path(args.out)
@@ -80,6 +89,9 @@ def main(argv=None):
         app_dir, pin = rest.rsplit("@", 1)
         entries[name] = extract(name, app_dir, pin)
     manifest["frozen"] = [entries[key] for key in sorted(entries)]
+    if args.baseline_from_tree:
+        manifest["migration_baseline"] = args.baseline_from_tree
+        manifest["baseline_migrations"] = gate.baseline_hashes(CORE_ROOT, args.baseline_from_tree)
     out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     for entry in manifest["frozen"]:
         total = sum(len(v) for v in entry["used_types"].values())
