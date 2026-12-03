@@ -4,6 +4,10 @@ import {
 } from "npm:@apple/app-store-server-library@3.1.0";
 import {
   appleStatusWithFallback,
+  isAppleTransactionNotFound,
+  lookupApplePurchase,
+  lookupGooglePurchase,
+  type StoreLookup,
   verifyGooglePurchase,
 } from "./motion_store_provider.ts";
 
@@ -239,6 +243,177 @@ Deno.test("a Play free-trial phase verifies as an active base-plan claim", async
       Deno.env.set("MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT", previousSecret);
     }
   }
+});
+
+// ---------------------------------------------------------------- OST-118
+// The store lookup tells "the store says it does not exist" (absent) from "the
+// answer is not one this server understands" (unknown). Only the first may
+// ever revoke a stored row.
+
+async function googleLookupWith(
+  answer: () => Response,
+): Promise<StoreLookup> {
+  const originalFetch = globalThis.fetch;
+  const previousSecret = Deno.env.get("MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT");
+  Deno.env.set(
+    "MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT",
+    JSON.stringify({
+      client_email: "ost118-lookup@fixture.iam.gserviceaccount.com",
+      private_key: await cacheTestPem(),
+    }),
+  );
+  try {
+    globalThis.fetch = ((input: RequestInfo | URL) =>
+      Promise.resolve(
+        String(input instanceof Request ? input.url : input) ===
+            "https://oauth2.googleapis.com/token"
+          ? Response.json({ access_token: "t", expires_in: 3600 })
+          : answer(),
+      )) as typeof fetch;
+    return await lookupGooglePurchase(evidence);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousSecret === undefined) {
+      Deno.env.delete("MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT");
+    } else {
+      Deno.env.set("MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT", previousSecret);
+    }
+  }
+}
+
+const goodPlayAnswer = () => ({
+  subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+  externalAccountIdentifiers: { obfuscatedExternalAccountId: "a".repeat(64) },
+  lineItems: [{
+    productId: "jablab_individual",
+    expiryTime: "2026-12-24T16:00:00Z",
+    offerDetails: { basePlanId: "monthly" },
+  }],
+});
+
+Deno.test("OST-118: a Play 404 is 'absent'; a good answer is 'claims'", async () => {
+  const missing = await googleLookupWith(() =>
+    new Response(null, { status: 404 })
+  );
+  if (missing.kind !== "absent") throw Error(`404 → ${missing.kind}`);
+  const good = await googleLookupWith(() => Response.json(goodPlayAnswer()));
+  if (good.kind !== "claims" || good.claims.length !== 1) {
+    throw Error("a valid subscription must stay claims");
+  }
+});
+
+Deno.test("OST-118: an unrecognised Play answer is 'unknown', never 'absent'", async () => {
+  const answers: [string, () => Response][] = [
+    ["null body", () => Response.json(null)],
+    ["empty object", () => Response.json({})],
+    ["array body", () => Response.json([])],
+    [
+      "unknown state",
+      () =>
+        Response.json({
+          ...goodPlayAnswer(),
+          subscriptionState: "SUBSCRIPTION_STATE_UNSPECIFIED",
+        }),
+    ],
+    [
+      "no lineItems",
+      () => Response.json({ ...goodPlayAnswer(), lineItems: undefined }),
+    ],
+    [
+      "no account identifiers",
+      () =>
+        Response.json({
+          ...goodPlayAnswer(),
+          externalAccountIdentifiers: null,
+        }),
+    ],
+    [
+      "no obfuscated id",
+      () =>
+        Response.json({
+          ...goodPlayAnswer(),
+          externalAccountIdentifiers: {},
+        }),
+    ],
+    [
+      "every line item out of scope",
+      () =>
+        Response.json({
+          ...goodPlayAnswer(),
+          lineItems: [{
+            productId: "someone_else",
+            expiryTime: "2026-12-24T16:00:00Z",
+            offerDetails: { basePlanId: "monthly" },
+          }],
+        }),
+    ],
+    [
+      "garbled expiry date",
+      () =>
+        Response.json({
+          ...goodPlayAnswer(),
+          lineItems: [{
+            productId: "jablab_individual",
+            expiryTime: "not-a-date",
+            offerDetails: { basePlanId: "monthly" },
+          }],
+        }),
+    ],
+    [
+      "empty line items",
+      () => Response.json({ ...goodPlayAnswer(), lineItems: [] }),
+    ],
+  ];
+  for (const [label, answer] of answers) {
+    const outcome = await googleLookupWith(answer);
+    if (outcome.kind !== "unknown") throw Error(`${label} → ${outcome.kind}`);
+  }
+});
+
+Deno.test("OST-118: a Play server error still throws (never 'absent')", async () => {
+  let threw = false;
+  try {
+    await googleLookupWith(() => new Response(null, { status: 503 }));
+  } catch {
+    threw = true;
+  }
+  if (!threw) throw Error("a 503 must surface as a failure");
+});
+
+Deno.test("OST-118: verifyGooglePurchase keeps its array contract", async () => {
+  // The purchase endpoint and the old callers still read claims; every
+  // non-claims outcome is the empty array there, as before.
+  if (
+    (await verifyGooglePurchase({ ...evidence, verificationData: "" })).length
+  ) {
+    throw Error("empty token");
+  }
+});
+
+Deno.test("OST-118: only Apple's transaction-not-found is a missing transaction", () => {
+  if (!isAppleTransactionNotFound(new APIException(404, 4040010, "nf"))) {
+    throw Error("4040010 is 'not found'");
+  }
+  for (
+    const error of [
+      new APIException(404, 4040001, "other 404"),
+      new APIException(401, 4010000, "auth"),
+      new APIException(500, 5000000, "server"),
+      new Error("network"),
+    ]
+  ) {
+    if (isAppleTransactionNotFound(error)) throw Error("not a denial");
+  }
+});
+
+Deno.test("OST-118: an Apple lookup with an impossible transaction id is 'absent' without a store call", async () => {
+  const outcome = await lookupApplePurchase({
+    originatingAppId: "jablab",
+    productId: "jablab_individual",
+    verificationData: "",
+    transactionId: "not-a-number",
+  });
+  if (outcome.kind !== "absent") throw Error(`got ${outcome.kind}`);
 });
 
 // ---------------------------------------------------------------- OST-054

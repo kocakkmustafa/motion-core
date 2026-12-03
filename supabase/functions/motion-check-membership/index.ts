@@ -11,7 +11,10 @@ import {
   CHECK_MEMBERSHIP_RATE,
   rateLimitRefusal,
 } from "../_shared/motion_edge_rate_limit.ts";
-import { decideMembershipRow } from "../_shared/motion_membership_ttl.ts";
+import {
+  evaluateMembership,
+  type MembershipRow,
+} from "../_shared/motion_membership_rows.ts";
 import { reviewGrantIsActive } from "../_shared/motion_review_access.ts";
 import { motionPlusTrialUsed } from "../_shared/motion_trial_ledger.ts";
 
@@ -82,47 +85,50 @@ Deno.serve(async (request: Request) => {
       "user_id,app_id,store,product_id,original_transaction_id,state,expires_at,verified_at",
     )
     .eq("user_id", data.user.id)
-    .in("state", ["active", "grace", "expired"])
+    // "revoked" rows are read too (OST-118): a row revoked by an unrecognised
+    // store answer can recover; they are asked again only rarely (see
+    // motion_membership_rows.ts). More rows than are processed are fetched so
+    // the evaluation (not the query) picks the most relevant ones; newest
+    // expiry first so that, past 60 rows, the oldest are the ones left out.
+    .in("state", ["active", "grace", "expired", "revoked"])
     .gte("expires_at", recentExpiry.toISOString())
-    .limit(21);
-  if (lookupError || !rows || rows.length > 20) {
+    .order("expires_at", { ascending: false })
+    .limit(60);
+  if (lookupError || !rows) {
     return response("membership_unavailable", 503);
   }
 
-  let active = false;
-  let anyActive = false;
-  for (const rawRow of rows) {
-    // Verified by the store moments ago (server TTL): the stored row answers
-    // and the store is not asked again. Otherwise ask it, as always.
-    const decision = decideMembershipRow(rawRow, now);
-    if (decision.action === "use_stored") {
-      if (decision.granting) {
-        anyActive = true;
-        if (decision.appId === appId || decision.appId === "motion_plus") {
-          active = true;
-        }
-      }
-      continue;
-    }
-    const result = await refreshStoredEntitlement(
-      admin,
-      { ...(rawRow as StoredEntitlement), user_id: data.user.id },
-      now,
-    );
-    if (!result.ok) return response(result.error, 503);
-    if (result.granting) {
-      anyActive = true;
-      if (result.appId === appId || result.appId === "motion_plus") {
-        active = true;
-      }
-    }
-  }
+  // Rows refresh in parallel, each failure isolated to its row (OST-118);
+  // the OST-083 TTL decision is applied per row inside the evaluation.
+  const answer = await evaluateMembership(
+    (rows as MembershipRow[]).map((row) => ({
+      ...row,
+      user_id: data.user.id,
+    })),
+    appId,
+    now,
+    (row) => refreshStoredEntitlement(admin, row as StoredEntitlement, now),
+    {
+      // A failed retry of a revoked row stamps verified_at (state untouched),
+      // so the store is not asked again on every call.
+      async touch(row) {
+        await admin.from("motion_entitlements")
+          .update({ verified_at: now.toISOString() })
+          .eq("store", row.store)
+          .eq("original_transaction_id", row.original_transaction_id)
+          .eq("user_id", row.user_id)
+          .eq("state", "revoked");
+      },
+    },
+  );
+  if (!answer.ok) return response(answer.error, 503);
   // One Motion+ free trial per account (read after the refresh above, which
-  // records a newly verified trial). Unknown → no trial is offered.
+  // records a newly verified trial). Unknown → no trial is offered; a row that
+  // could not be verified also means no trial is offered (OST-118).
   const trialUsed = await motionPlusTrialUsed(admin, data.user.id);
   return Response.json({
-    active,
-    anyActive,
-    motionPlusTrialAvailable: trialUsed === false,
+    active: answer.active,
+    anyActive: answer.anyActive,
+    motionPlusTrialAvailable: trialUsed === false && !answer.anyFailed,
   });
 });

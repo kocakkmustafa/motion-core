@@ -5,10 +5,11 @@ import {
   type ProviderVerifiedPurchase,
 } from "./motion_purchase_claim.ts";
 import {
+  lookupApplePurchase,
+  lookupGooglePurchase,
   StoreConfigurationError,
   type StoreEvidence,
-  verifyApplePurchase,
-  verifyGooglePurchase,
+  type StoreLookup,
 } from "./motion_store_provider.ts";
 import { recordMotionPlusTrial } from "./motion_trial_ledger.ts";
 
@@ -23,12 +24,17 @@ export interface StoredEntitlement {
   store: MotionStore;
   product_id: string;
   original_transaction_id: string;
+  /** Stored state, when the caller has it (membership check). */
+  state?: string;
 }
 
 export type RefreshError =
   | "membership_unavailable"
   | "store_not_configured"
-  | "store_unavailable";
+  | "store_unavailable"
+  // OST-118: the store answered, but not in a form this server understands.
+  // The row is left as it is (never revoked); callers answer 503.
+  | "store_response_unknown";
 
 export type RefreshResult =
   | {
@@ -44,15 +50,23 @@ export type RefreshResult =
   }
   | { ok: false; error: RefreshError };
 
+/** A verifier answers a lookup; a bare claim array is the legacy form
+ * (an empty array there means "the store has no such purchase"). */
+export type StoreVerifierAnswer = ProviderVerifiedPurchase[] | StoreLookup;
+
 export interface StoreVerifiers {
-  apple: (evidence: StoreEvidence) => Promise<ProviderVerifiedPurchase[]>;
-  google: (evidence: StoreEvidence) => Promise<ProviderVerifiedPurchase[]>;
+  apple: (evidence: StoreEvidence) => Promise<StoreVerifierAnswer>;
+  google: (evidence: StoreEvidence) => Promise<StoreVerifierAnswer>;
 }
 
 const defaultVerifiers: StoreVerifiers = {
-  apple: verifyApplePurchase,
-  google: verifyGooglePurchase,
+  apple: lookupApplePurchase,
+  google: lookupGooglePurchase,
 };
+
+function asLookup(answer: StoreVerifierAnswer): StoreLookup {
+  return Array.isArray(answer) ? { kind: "claims", claims: answer } : answer;
+}
 
 /** The minimal admin-client surface this module writes through. */
 export interface EntitlementTable {
@@ -87,7 +101,7 @@ export async function refreshStoredEntitlement(
   if (!origin || !row.original_transaction_id) {
     return fail("membership_unavailable");
   }
-  let claims: ProviderVerifiedPurchase[];
+  let lookup: StoreLookup;
   try {
     const evidence: StoreEvidence = {
       originatingAppId: origin,
@@ -99,9 +113,11 @@ export async function refreshStoredEntitlement(
         ? row.original_transaction_id
         : "",
     };
-    claims = row.store === "apple"
-      ? await verifiers.apple(evidence)
-      : await verifiers.google(evidence);
+    lookup = asLookup(
+      row.store === "apple"
+        ? await verifiers.apple(evidence)
+        : await verifiers.google(evidence),
+    );
   } catch (error) {
     return fail(
       error instanceof StoreConfigurationError
@@ -109,15 +125,32 @@ export async function refreshStoredEntitlement(
         : "store_unavailable",
     );
   }
-  const revoked = {
+  // A row that is already revoked keeps its expiry (OST-118): re-revoking it
+  // must not push it back into the membership query's 45-day window.
+  const revoked: Record<string, unknown> = {
     state: "revoked",
-    expires_at: now.toISOString(),
     verified_at: now.toISOString(),
+    ...(row.state === "revoked" ? {} : { expires_at: now.toISOString() }),
   };
+  // Not a denial: the row stays as it is. The alarm carries no identifiers.
+  const unknown = (): RefreshResult => {
+    console.error(
+      JSON.stringify({
+        event: "motion_membership_unknown_provider_response",
+        store: row.store,
+      }),
+    );
+    return fail("store_response_unknown");
+  };
+  if (lookup.kind === "unknown") return unknown();
+  const claims = lookup.kind === "claims" ? lookup.claims : [];
   const matching = claims.filter(
     (claim) => claim.reference === row.original_transaction_id,
   );
   if (matching.length > 1) return fail("membership_unavailable");
+  // The store returned purchases but not this one (its own item may have been
+  // dropped by the scope filter): that is not a confirmed absence.
+  if (matching.length === 0 && claims.length > 0) return unknown();
   if (matching.length === 0) {
     // A provider-confirmed missing transaction must not retain an older
     // active row until its original expiry or be retried every refresh.
