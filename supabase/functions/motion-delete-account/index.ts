@@ -21,7 +21,13 @@ Deno.serve(async (request: Request) => {
   if (!authorization?.startsWith("Bearer ")) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
-  const raw = await readBoundedText(request, MAX_BODY_BYTES);
+  let raw: string | null;
+  try {
+    raw = await readBoundedText(request, MAX_BODY_BYTES);
+  } catch {
+    // A broken stream (dropped connection) answers as an unreadable body.
+    return Response.json({ error: "invalid_request" }, { status: 400 });
+  }
   if (raw === null) return payloadTooLarge();
   let body: unknown;
   try {

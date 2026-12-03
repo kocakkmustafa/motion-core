@@ -932,7 +932,13 @@ async function handle(request: Request): Promise<Response> {
   }
   // Every action's real body (a token, an e-mail address, a locale) is far
   // below this; the ceiling is per request, whatever the action (OST-199).
-  const raw = await readBoundedText(request, MAX_BODY_BYTES);
+  let raw: string | null;
+  try {
+    raw = await readBoundedText(request, MAX_BODY_BYTES);
+  } catch {
+    // A broken stream (dropped connection) answers as an unreadable body.
+    return Response.json({ error: "invalid_request" }, { status: 400 });
+  }
   if (raw === null) return payloadTooLarge();
   let body: unknown;
   try {
