@@ -52,6 +52,62 @@ function matches(row: Record<string, unknown>, url: string): boolean {
   return true;
 }
 
+// Slot keys of one request_device call (the SQL derives the i: key from the
+// IP block with the day's random salt; the fixture keeps the block itself).
+function slotKeysOf(body: Record<string, unknown>): string[] {
+  return [
+    `p:${body.p_parent_digest}`,
+    `d:${body.p_device_digest}`,
+    ...(body.p_ip_prefix ? [`i:${body.p_ip_prefix}`] : []),
+    "g:all",
+  ];
+}
+
+// Mirrors the state-guarded upsert of the SQL claim.
+function claimDeviceRow(body: Record<string, unknown>): string {
+  const row = deviceRows.find((r) =>
+    r.device_token_digest === body.p_device_digest
+  );
+  const fresh = {
+    status: "pending",
+    method: "email_link",
+    parent_email_digest: body.p_parent_digest,
+    link_digest: body.p_link_digest,
+    locale: body.p_locale,
+    expires_at: body.p_expires_at,
+    requested_at: new Date().toISOString(),
+    decided_at: null,
+  };
+  if (!row) {
+    deviceRows.push({
+      device_token_digest: body.p_device_digest,
+      created_at: new Date().toISOString(),
+      requests_today: 1,
+      ...fresh,
+    });
+    return "ok";
+  }
+  const staleApproval = row.status === "approved" &&
+    Date.parse(String(row.created_at)) < Date.now() - 30 * 24 * 60 * 60_000;
+  const lapsed = row.status === "expired" || staleApproval ||
+    (row.status === "pending" &&
+      (String(row.expires_at) < new Date().toISOString() ||
+        Date.parse(String(row.requested_at)) <= Date.now() - 10 * 60_000));
+  if (!lapsed) {
+    return row.status === "pending" ? "too_soon" : String(row.status);
+  }
+  const restart = row.status === "expired" || staleApproval ||
+    String(row.expires_at) < new Date().toISOString();
+  Object.assign(row, fresh, {
+    requests_today: Number(row.requests_today) + 1,
+    ...(restart ? { created_at: new Date().toISOString() } : {}),
+  });
+  return "ok";
+}
+
+let capCalls: Record<string, unknown>[] = [];
+let requestHeaders: Record<string, string> = {};
+
 Deno.env.set("SUPABASE_URL", "http://127.0.0.1:54321");
 Deno.env.set("SUPABASE_ANON_KEY", "fixture-public");
 Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", "fixture-server");
@@ -125,7 +181,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     return new Response(null, { status: 204 });
   }
-  if (url.includes("/rest/v1/rpc/motion_device_consent_unclaim")) {
+  if (url.includes("/rest/v1/rpc/motion_device_consent_mail_failed")) {
+    // Mirrors the SQL: drop the claim of the undelivered link, give back the
+    // four slots on the day they were reserved, in one transaction.
+    releaseDays.push(body.p_day);
     for (const r of deviceRows) {
       if (
         r.device_token_digest === body.p_device_digest &&
@@ -138,47 +197,41 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         });
       }
     }
+    for (const k of slotKeysOf(body)) {
+      const at = `${k}|${body.p_day}`;
+      counters.set(at, Math.max((counters.get(at) ?? 0) - 1, 0));
+    }
     return new Response(null, { status: 204 });
   }
-  if (url.includes("/rest/v1/rpc/motion_device_consent_request")) {
-    // Mirrors the state-guarded upsert of the SQL function.
-    const row = deviceRows.find((r) =>
-      r.device_token_digest === body.p_device_digest
-    );
-    const fresh = {
-      status: "pending",
-      method: "email_link",
-      parent_email_digest: body.p_parent_digest,
-      link_digest: body.p_link_digest,
-      locale: body.p_locale,
-      expires_at: body.p_expires_at,
-      requested_at: new Date().toISOString(),
-      decided_at: null,
+  if (url.includes("/rest/v1/rpc/motion_device_consent_request_capped")) {
+    // Mirrors the SQL: claim (state guarded) and slots in ONE transaction.
+    // A refused claim reserves nothing; a refused slot rolls the claim back.
+    capCalls.push(body);
+    onSlot?.();
+    const before = JSON.parse(JSON.stringify(deviceRows));
+    const outcome = claimDeviceRow(body);
+    if (outcome !== "ok") return Response.json(outcome);
+    const limits: Record<string, number> = {
+      p: body.p_parent_limit,
+      d: body.p_device_limit,
+      i: body.p_ip_limit,
+      g: body.p_global_limit,
     };
-    if (!row) {
-      deviceRows.push({
-        device_token_digest: body.p_device_digest,
-        created_at: new Date().toISOString(),
-        requests_today: 1,
-        ...fresh,
-      });
-      return Response.json("ok");
+    const keys = slotKeysOf(body);
+    if (
+      keys.some((k) =>
+        (counters.get(`${k}|${body.p_day}`) ?? 0) >= limits[k[0]]
+      )
+    ) {
+      deviceRows = before;
+      return Response.json("limit");
     }
-    const staleApproval = row.status === "approved" &&
-      Date.parse(String(row.created_at)) < Date.now() - 30 * 24 * 60 * 60_000;
-    const lapsed = row.status === "expired" || staleApproval ||
-      (row.status === "pending" &&
-        (String(row.expires_at) < new Date().toISOString() ||
-          Date.parse(String(row.requested_at)) <= Date.now() - 10 * 60_000));
-    if (!lapsed) {
-      return Response.json(row.status === "pending" ? "too_soon" : row.status);
+    for (const k of keys) {
+      counters.set(
+        `${k}|${body.p_day}`,
+        (counters.get(`${k}|${body.p_day}`) ?? 0) + 1,
+      );
     }
-    const restart = row.status === "expired" || staleApproval ||
-      String(row.expires_at) < new Date().toISOString();
-    Object.assign(row, fresh, {
-      requests_today: Number(row.requests_today) + 1,
-      ...(restart ? { created_at: new Date().toISOString() } : {}),
-    });
     return Response.json("ok");
   }
   if (url.includes("/rest/v1/rpc/motion_consent_request_claim")) {
@@ -370,6 +423,10 @@ function reset() {
   readFault = false;
   slotFault = null;
   unclaimFault = 0;
+  capCalls = [];
+  requestHeaders = {};
+  Deno.env.delete("MOTION_CONSENT_IP_LIMIT");
+  Deno.env.delete("MOTION_CONSENT_GLOBAL_LIMIT");
   authCalls = 0;
 }
 
@@ -377,7 +434,10 @@ function post(body: unknown, token?: string) {
   return handler(
     new Request("http://local/motion-parental-consent", {
       method: "POST",
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: {
+        ...requestHeaders,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify(body),
     }),
   );
@@ -2204,6 +2264,231 @@ Deno.test("OST-053: a failing slot call answers 503 and returns what was taken",
   assert(response.status === 503, `global slot: status ${response.status}`);
   assert(usedKeys("i:").length === 0, "no address slot was taken");
   assert(mails.length === 0 && claimCalls.length === 0, "no claim, no mail");
+});
+
+// OST-075 (DEN-GV-01): global and IP-block ceilings, one atomic claim + slots.
+function tokenN(n: number): string {
+  return n.toString(36).padStart(43, "t");
+}
+
+function deviceN(n: number, parent = `p${n}@example.invalid`) {
+  return device({ deviceToken: tokenN(n) }, parent);
+}
+
+Deno.test("request_device reserves slot and claim in one call with the ceilings", async () => {
+  reset();
+  requestHeaders = { "cf-connecting-ip": "203.0.113.77" };
+  assert((await device()).status === 200, "mail goes out");
+  assert(capCalls.length === 1, "one atomic call");
+  const call = capCalls[0];
+  assert(call.p_parent_limit === 5 && call.p_device_limit === 5, "5 and 5");
+  assert(call.p_ip_limit === 20, "IP block ceiling 20");
+  assert(call.p_global_limit === 500, "global ceiling 500");
+  assert(call.p_day === today(), "reserved day named");
+  assert(call.p_ip_prefix === "203.0.113", "IPv4 /24 block only");
+  assert(!JSON.stringify(capCalls).includes("203.0.113.77"), "no full IP");
+  assert(counters.get(`g:all|${today()}`) === 1, "global slot counted");
+});
+
+Deno.test("the IP block is /24 for IPv4 and /48 for IPv6, never the address", async () => {
+  const cases: [string, string | null][] = [
+    ["198.51.100.9", "198.51.100"],
+    ["2001:DB8:1234:5678::1", "2001:db8:1234"],
+    ["2001:db8::1", "2001:db8:0"],
+    ["::ffff:192.0.2.55", "192.0.2"],
+    ["not-an-ip", null],
+    ["999.1.1.1", null],
+  ];
+  for (const [ip, block] of cases) {
+    reset();
+    requestHeaders = { "cf-connecting-ip": ip };
+    assert((await device()).status === 200, ip);
+    assert(capCalls[0].p_ip_prefix === block, `${ip} -> ${block}`);
+    assert(!JSON.stringify(capCalls).includes(ip) || block === ip, `${ip}`);
+  }
+});
+
+Deno.test("only cf-connecting-ip is read; a forged forwarding header is ignored", async () => {
+  reset();
+  requestHeaders = {
+    "x-forwarded-for": "203.0.113.5",
+    "x-real-ip": "203.0.113.6",
+  };
+  assert((await device()).status === 200, "still served");
+  assert(capCalls[0].p_ip_prefix === null, "no IP block from other headers");
+  assert(counters.get(`g:all|${today()}`) === 1, "global ceiling still holds");
+});
+
+Deno.test("the IP block ceiling refuses the 21st mail from one block", async () => {
+  reset();
+  requestHeaders = { "cf-connecting-ip": "203.0.113.10" };
+  for (let n = 1; n <= 20; n++) {
+    assert((await deviceN(n)).status === 200, `request ${n}`);
+  }
+  const over = await deviceN(21);
+  assert(over.status === 429, "21st refused");
+  assert((await over.json()).error === "daily_limit", "generic limit code");
+  assert(mails.length === 20, "no 21st mail");
+  assert(deviceRows.length === 20, "the refused claim was rolled back");
+  assert(
+    counters.get(`g:all|${today()}`) === 20,
+    "a refused request counts on no key",
+  );
+  // The same /24 from a host in the block is refused too; another block is fine.
+  requestHeaders = { "cf-connecting-ip": "203.0.113.200" };
+  assert((await deviceN(22)).status === 429, "same block, other host");
+  requestHeaders = { "cf-connecting-ip": "198.51.100.1" };
+  assert((await deviceN(23)).status === 200, "another block");
+});
+
+Deno.test("the global ceiling refuses request_device for everyone, and nothing else", async () => {
+  reset();
+  Deno.env.set("MOTION_CONSENT_GLOBAL_LIMIT", "3");
+  for (let n = 1; n <= 3; n++) {
+    requestHeaders = { "cf-connecting-ip": `198.51.${n}.1` };
+    assert((await deviceN(n)).status === 200, `request ${n}`);
+  }
+  requestHeaders = { "cf-connecting-ip": "192.0.2.1" };
+  const over = await deviceN(4);
+  assert(over.status === 429, "fourth refused");
+  const answer = await over.json();
+  assert(answer.error === "daily_limit", "same generic code");
+  assert(Object.keys(answer).length === 1, "answer names no key or identity");
+  assert(mails.length === 3, "no fourth mail");
+  // The account path (13+ teen with a session) does not use the device ceiling.
+  requestHeaders = {};
+  const teenRequest = await post(REQUEST, "teen-token");
+  assert(teenRequest.status === 200, "account path unaffected");
+});
+
+Deno.test("ceilings are code defaults; only a valid positive number overrides", async () => {
+  for (
+    const [value, expected] of [
+      ["7", 7],
+      ["abc", 500],
+      ["0", 500],
+      ["-5", 500],
+      ["1e9", 500],
+      ["", 500],
+    ] as [string, number][]
+  ) {
+    reset();
+    Deno.env.set("MOTION_CONSENT_GLOBAL_LIMIT", value);
+    await device();
+    assert(capCalls[0].p_global_limit === expected, `${value} -> ${expected}`);
+  }
+  reset();
+  Deno.env.set("MOTION_CONSENT_IP_LIMIT", "4");
+  await device();
+  assert(capCalls[0].p_ip_limit === 4, "IP ceiling override");
+});
+
+Deno.test("a mail failure gives back all four slots in one call", async () => {
+  reset();
+  requestHeaders = { "cf-connecting-ip": "203.0.113.30" };
+  smtp.options = { authReply: "535 5.7.8 bad credentials" };
+  const { result } = await capturingErrors(() => device());
+  assert(result.status === 503, "mail unavailable");
+  for (
+    const key of [
+      `p:${await sha256("p@example.invalid")}`,
+      `d:${await sha256(DEVICE)}`,
+      "i:203.0.113",
+      "g:all",
+    ]
+  ) {
+    assert((counters.get(`${key}|${today()}`) ?? 0) === 0, `${key} back`);
+  }
+  assert(
+    deviceRows.every((r) => r.status !== "pending" && r.link_digest === null),
+    "claim dropped in the same call",
+  );
+});
+
+// A forged or missing address header (not verified against the hosted gateway):
+// the IP block ceiling is then bypassed by design; the other three must hold.
+Deno.test("forged header, a new address per request: the IP ceiling is bypassed, parent, device and global ceilings hold", async () => {
+  // Same parent address, a new device token and a new forged address each time:
+  // the parent ceiling (5) stops it.
+  reset();
+  let sent = 0;
+  for (let n = 1; n <= 8; n++) {
+    requestHeaders = { "cf-connecting-ip": `198.51.${n}.9` };
+    const response = await deviceN(n, "victim@example.invalid");
+    if (response.status === 200) sent++;
+    else assert(response.status === 429, `request ${n}`);
+  }
+  assert(sent === 5 && mails.length === 5, "parent ceiling: five mails only");
+  assert(
+    capCalls.every((c) => c.p_ip_prefix !== null),
+    "every call named a (forged) block, so the IP ceiling never fired",
+  );
+
+  // Same device token and parent, a new forged address each time: the device
+  // ceiling (5) stops it.
+  reset();
+  sent = 0;
+  for (let n = 1; n <= 8; n++) {
+    requestHeaders = { "cf-connecting-ip": `203.0.${n}.9` };
+    if (deviceRows[0]) deviceRows[0].requested_at = ago(11);
+    const response = await device();
+    if (response.status === 200) sent++;
+    else assert(response.status === 429, `request ${n}`);
+  }
+  assert(sent === 5 && mails.length === 5, "device ceiling: five mails only");
+
+  // A new parent, a new device and a new forged address for every request: only
+  // the global ceiling stops it (set to 30 here).
+  reset();
+  Deno.env.set("MOTION_CONSENT_GLOBAL_LIMIT", "30");
+  sent = 0;
+  for (let n = 1; n <= 60; n++) {
+    requestHeaders = { "cf-connecting-ip": `192.0.${n}.9` };
+    const response = await deviceN(n);
+    if (response.status === 200) sent++;
+    else assert(response.status === 429, `request ${n}`);
+  }
+  assert(sent === 30 && mails.length === 30, "global ceiling: thirty mails");
+  assert(
+    counters.get(`g:all|${today()}`) === 30,
+    "the global counter stops exactly at the ceiling",
+  );
+});
+
+Deno.test("no address header at all: no IP ceiling, the global, parent and device ceilings still hold", async () => {
+  reset();
+  // 25 different parents and devices without any header: the IP ceiling (20)
+  // would have stopped the 21st if there were an address.
+  for (let n = 1; n <= 25; n++) {
+    assert((await deviceN(n)).status === 200, `request ${n}`);
+  }
+  assert(
+    capCalls.every((c) => c.p_ip_prefix === null),
+    "no IP block was named",
+  );
+  assert(
+    !Array.from(counters.keys()).some((k) => k.startsWith("i:")),
+    "no IP counter exists",
+  );
+  assert(counters.get(`g:all|${today()}`) === 25, "the global counter counts");
+  // The other ceilings are unchanged without a header.
+  for (let n = 1; n <= 5; n++) {
+    assert(
+      (await deviceN(100 + n, "same@example.invalid")).status === 200,
+      `same parent ${n}`,
+    );
+  }
+  assert(
+    (await deviceN(106, "same@example.invalid")).status === 429,
+    "parent ceiling without a header",
+  );
+  // 25 + 5 mails counted so far: a ceiling of 31 leaves exactly one.
+  Deno.env.set("MOTION_CONSENT_GLOBAL_LIMIT", "31");
+  assert(
+    (await deviceN(200)).status === 200 &&
+      (await deviceN(201)).status === 429,
+    "global ceiling without a header",
+  );
 });
 
 Deno.test({

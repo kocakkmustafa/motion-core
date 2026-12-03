@@ -57,6 +57,49 @@ denetimiyle satın alan genç); etkileşim hukuk/ürün kararına açıktır.
 E-posta 14 dilde (`_shared/motion_consent_copy.ts`). Gönderim sağlayıcısı
 yapılandırılmadıysa istek `503 mail_unavailable` döner ve kayıt oluşturulmaz.
 
+## Hesapsız cihaz yolu: posta tavanları (OST-075)
+
+`motion-parental-consent` `request_device` hesapsızdır; posta kötüye kullanımına
+karşı UTC günü başına dört sayaç, tek işlemde (claim + slot) uygulanır. Varsayılan
+değerler kodda durur (`motion-parental-consent/index.ts`); ortam değişkeni yalnız
+geçersiz kılar (canlı değer operatör işidir).
+
+| Anahtar | Tavan (posta/gün) | Geçersiz kılma |
+|---|---|---|
+| Ebeveyn adresi özeti | 5 | yok |
+| Cihaz jetonu özeti | 5 | yok |
+| IP bloğu (IPv4 /24, IPv6 /48) | 20 | `MOTION_CONSENT_IP_LIMIT` |
+| Genel (herkes) | 500 | `MOTION_CONSENT_GLOBAL_LIMIT` |
+
+- Tavan dolunca yanıt hep aynıdır: `429 daily_limit` (anahtar ya da kimlik adı yok);
+  claim geri alınır, hiçbir sayaç artmaz. 10 dk kuralı aynı işlemde yarışsızdır.
+- Genel tavan yalnız hesapsız cihaz yolunu etkiler (sayaç `g:all`); hesaplı 13+
+  yolunun kendi tavanları (OST-053: `g:<gün>` 300, adres başına 20) ayrı sayaçlardır
+  ve etkilenmez. İki yolun genel sayacı birleştirilmemiştir (toplam en çok 800
+  posta/gün); birleştirme kararı Yönetim'dedir.
+- IP bloğu yalnız `cf-connecting-ip` başlığından okunur (`x-forwarded-for` ve
+  `x-real-ip` istemci tarafından yazılabildiği için yok sayılır). Başlık yoksa o
+  istek için IP tavanı uygulanmaz; ebeveyn, cihaz ve genel tavan sürer. Başlığın
+  Supabase edge'de güvenilirliği canlıda doğrulanmalıdır.
+- IP bloğu ne açık ne tuzsuz özetle saklanır: veritabanı günlük rastgele tuzla
+  (`motion_consent_daily_salt`) özetler; tuz ve sayaçlar iki günden sonra silinir
+  (günün ilk isteği ve `motion_purge_unconsented_accounts()`).
+- **Canlıya uygulama ÖN KOŞULLARI (ikisi de DOĞRULANMADI; OST-CORE-002 adımı
+  bunlar kanıtlanmadan uygulanmaz):**
+  1. İstemci adresi başlığı `cf-connecting-ip`, Supabase edge'de gerçekten ve
+     istemcinin yazdığı değerin üstüne yazılarak mı geliyor? (Resmi belge
+     bulunamadı.) Sahte ya da eksik başlıkta IP tavanı kapanır; ebeveyn, cihaz ve
+     genel tavan başlıktan bağımsız tutar (sözleşme testleri: dönen sahte
+     adresle IP tavanı aşılır, diğer üçü sürer; başlıksız istekte IP tavanı yoktur).
+  2. `pgcrypto`, canlı projede `extensions` şemasında mı? Günlük tuz
+     `extensions.gen_random_bytes` ile üretilir; yoksa IP bloğu sayacı çalışmaz.
+  Ayrıca canlıda log/parametre saklama ayarının IP bloğunu tutmadığı H1'de
+  okunur (ham IP uygulama tablolarına yazılmaz; platform günlükleri ayrıdır).
+- Sınırlar: ebeveyn adresi yalnız küçük harfe çevrilir; `+etiket` ve Gmail nokta
+  varyantları ayrı sayılır (üst sınır IP bloğu ve genel tavandır). Ortak ağlarda
+  (operatör CGNAT, okul) bir /24 birçok kişiyi kapsar; 429 oranı izlenmelidir.
+  Genel tavan doldurularak meşru istekler engellenebilir (kabul edilen ödünleşim).
+
 ## Kısa saklama profili
 
 | Veri | Süre | Core mekanizması |
