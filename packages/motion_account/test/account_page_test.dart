@@ -482,7 +482,7 @@ void main() {
       await openDialog(tester, account: _SignedInAccount(), inDialog: () {});
       expect(
         tester.getSemantics(shortcut),
-        containsSemantics(
+        isSemantics(
           label: 'Manage store subscription',
           isButton: true,
           hasTapAction: true,
