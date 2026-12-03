@@ -3,6 +3,10 @@ import {
   createOfferEligibilityHandler,
   signIntroductoryOfferDenial,
 } from "../_shared/motion_offer_eligibility.ts";
+import {
+  OFFER_ELIGIBILITY_RATE,
+  rateLimitRefusal,
+} from "../_shared/motion_edge_rate_limit.ts";
 import { motionPlusTrialUsed } from "../_shared/motion_trial_ledger.ts";
 
 // POST {appId, productId, appTransactionId} with the Motion bearer token.
@@ -27,6 +31,12 @@ Deno.serve(createOfferEligibilityHandler({
     if (!c) return null;
     const { data, error } = await c.auth.auth.getUser(token);
     return error || !data.user ? null : data.user.id;
+  },
+  rateLimit(userId) {
+    const c = clients();
+    return c
+      ? rateLimitRefusal(c.admin, userId, OFFER_ELIGIBILITY_RATE)
+      : Promise.resolve(null);
   },
   trialUsed(userId) {
     const c = clients();
