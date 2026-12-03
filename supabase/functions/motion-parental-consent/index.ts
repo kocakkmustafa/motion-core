@@ -1,6 +1,10 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
 import { consentEmail } from "../_shared/motion_consent_copy.ts";
 import { deviceConsentEmail } from "../_shared/motion_device_consent_copy.ts";
+import {
+  payloadTooLarge,
+  readBoundedText,
+} from "../_shared/motion_body_limit.ts";
 import { allowedOrigins, preflight, withCors } from "../_shared/motion_cors.ts";
 import {
   readSmtpConfig,
@@ -31,6 +35,7 @@ import {
 // MOTION_CONSENT_ALLOWED_ORIGINS (default https://yulalab.com and
 // https://www.yulalab.com) get CORS.
 
+const MAX_BODY_BYTES = 8 * 1024;
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const RESEND_AFTER_MS = 10 * 60 * 1000;
 const MAX_REQUESTS_PER_DAY = 5;
@@ -895,9 +900,19 @@ async function handle(request: Request): Promise<Response> {
   if (!env) {
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
+  // Every action's real body (a token, an e-mail address, a locale) is far
+  // below this; the ceiling is per request, whatever the action (OST-199).
+  let raw: string | null;
+  try {
+    raw = await readBoundedText(request, MAX_BODY_BYTES);
+  } catch {
+    // A broken stream (dropped connection) answers as an unreadable body.
+    return Response.json({ error: "invalid_request" }, { status: 400 });
+  }
+  if (raw === null) return payloadTooLarge();
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(raw);
   } catch {
     return Response.json({ error: "invalid_request" }, { status: 400 });
   }

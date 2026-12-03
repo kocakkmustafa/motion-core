@@ -386,6 +386,12 @@ verify_jwt = false
 [functions.motion-store-notifications]
 verify_jwt = false
 
+# Observation channel (OST-133): a device without an account sends counters and
+# crash reports; the function validates a closed vocabulary and applies its
+# own per-device and global ceilings.
+[functions.motion-observe]
+verify_jwt = false
+
 [edge_runtime]
 enabled = true
 # Supported request policies: `oneshot`, `per_worker`.
