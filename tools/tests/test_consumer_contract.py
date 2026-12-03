@@ -254,7 +254,7 @@ RETIRED_MARKERS = [
     "-- compat-break-ok: OST-0",
     "-- compat-break-ok: GENERIC-1",
     "/* compat-break-ok: OST-12 */",
-    "select 1; -- compat-break-ok: OST-12",
+    "comment on table public.motion_profiles is 'x'; -- compat-break-ok: OST-12",
 ]
 
 
@@ -501,11 +501,11 @@ BYPASS_ATTEMPTS = [
     "drop type t;",
 ]
 ADDITIVE_STATEMENTS = [
-    "create table public.motion_extra (id uuid);",
     "alter table public.motion_profiles add column nickname text;",
     "create index i on public.motion_profiles (id);",
     "create policy p on public.motion_profiles for select using (true);",
     "grant select on public.motion_extra to authenticated;",
+    "create table public.motion_extra (id uuid);\n"
     "insert into public.motion_extra (id) values (gen_random_uuid()) on conflict do nothing;",
     "comment on column public.motion_profiles.id is 'does not truncate; drop table x';",
     "create or replace function public.motion_helper() returns void language plpgsql as $$ begin delete from public.motion_extra; end $$;",
@@ -668,9 +668,9 @@ REVIEW2_GREEN = [
     "alter table public.motion_profiles add column nickname text;",
     "alter table public.motion_profiles add column z int not null default 0;",
     "create index i on public.motion_profiles (id);",
-    "with a as (select 1) insert into public.motion_extra select 1 returning 1;",
-    "select 1 as foo$bar$;",
-    "select $bar$ drop table public.motion_profiles; $bar$;",
+    # masking: a name with `$` and a dollar-quoted string hide nothing and show nothing
+    "create table public.motion_t (foo$bar$ int);",
+    "comment on table public.motion_profiles is $bar$ drop table public.motion_profiles; $bar$;",
     # MAJOR 5: a migration may lock down what it creates itself (H-22 pattern).
     "create table public.motion_extra (id uuid);\nrevoke all on public.motion_extra from public, anon;",
     "create or replace function public.motion_pure(int) returns int language sql as $$ select 1 $$;\n"
@@ -740,6 +740,22 @@ REVIEW3_RED = [
     "create trigger tg before insert on public.motion_profiles for each row execute function public.f();",
     "create constraint trigger tg after insert on public.motion_profiles for each row execute function public.f();",
     # MAJOR 3: other statements that break a client without dropping anything.
+    # Orchestration (H-27 add-on 3): even a same-header body fix of a contract function is red.
+    "create or replace function public.motion_was_account_deleted(uuid)\nreturns boolean language sql as $$ select true $$;",
+    # Allow-list: anything not listed is red, whatever it does.
+    "select 1;",
+    "select public.motion_was_account_deleted(null);",
+    "do $$ begin null; end $$;",
+    "call public.f();",
+    "explain select 1;",
+    "set search_path = public;",
+    "begin;",
+    "create extension pgcrypto;",
+    "create view public.v as select 1;",
+    "create table public.motion_x as select 1;",
+    "update public.motion_extra set id = null;",
+    "insert into public.motion_profiles (id) values (gen_random_uuid());",
+    "with a as (select 1) insert into public.motion_extra select 1 returning 1;",
     "alter role anon nologin;",
     "alter user authenticator set statement_timeout = '1ms';",
     "alter role authenticator set statement_timeout = '1ms';",
@@ -754,9 +770,6 @@ REVIEW3_RED = [
     "explain (analyze, verbose) update public.motion_profiles set birth_year = 1;",
 ]
 REVIEW3_GREEN = [
-    # Same header, new body: an ordinary fix of an old function.
-    "create or replace function public.motion_was_account_deleted(uuid)\n"
-    "returns boolean language sql as $$ select true $$;",
     "create function public.motion_new(int) returns int language sql as $$ select 1 $$;",
     "create table public.motion_x (id int);\ncreate trigger tg before insert on public.motion_x for each row execute function public.f();",
     "create table public.motion_x (id int);\ncreate sequence public.s;\nalter sequence public.s owned by public.motion_x.id;",
@@ -805,6 +818,108 @@ class ReviewThreeRegressionTest(unittest.TestCase):
         manifest = gate.load_manifest(REPO)
         names = {n for e in manifest["frozen"] for v in e["used_types"].values() for n in v}
         self.assertIn(f"bugün {len(names)} tekil ad", text)
+
+
+ALLOW_LIST_GREEN = [
+    # create table: a NEW name
+    "create table public.motion_new (id uuid, n int);",
+    "create table if not exists public.motion_new (id uuid);",
+    # alter table on an existing table: only additions (nullable or with a value)
+    "alter table public.motion_profiles add column a text;",
+    "alter table public.motion_profiles add column if not exists a int default 0, add column b text;",
+    "alter table public.motion_profiles add column c int not null default 1;",
+    "alter table public.motion_profiles add column d uuid references public.motion_profiles (id);",
+    # indexes (unique only on a table created here)
+    "create index i on public.motion_profiles (id);",
+    "create index concurrently if not exists i2 on public.motion_profiles using btree (birth_year);",
+    "create table public.motion_new (id uuid);\ncreate unique index u on public.motion_new (id);",
+    # functions and procedures: a NEW name, plain body
+    "create function public.motion_fresh(int) returns int language sql as $$ select 1 $$;",
+    "create or replace function public.motion_fresh2() returns void language plpgsql as $$ begin null; end $$;",
+    "create procedure public.motion_proc() language plpgsql as $$ begin null; end $$;",
+    # triggers only on a table created here
+    "create table public.motion_new (id uuid);\ncreate trigger tg before insert on public.motion_new "
+    "for each row execute function public.f();",
+    # policies (permissive), grants, comments
+    "create policy p on public.motion_profiles for select using (true);",
+    'create policy "own rows" on public.motion_profiles for all to authenticated using (id = auth.uid());',
+    "grant select, insert on public.motion_profiles to authenticated;",
+    "grant execute on function public.motion_was_account_deleted(uuid) to service_role;",
+    "comment on table public.motion_profiles is 'a note; with a semicolon';",
+    # insert only into a table created here; sequences and types: NEW names
+    "create table public.motion_new (id int);\ninsert into public.motion_new (id) values (1), (2);",
+    "create sequence public.motion_seq;\nalter sequence public.motion_seq owned by none;",
+    "create type public.motion_kind as enum ('a', 'b');",
+    # revoke on what this migration created (H-22 pattern)
+    "create table public.motion_new (id int);\nrevoke all on public.motion_new from public, anon;\n"
+    "alter table public.motion_new enable row level security;",
+]
+ALLOW_LIST_RED = [
+    "create table public.motion_profiles (id uuid);",
+    "create table if not exists public.motion_profiles (id uuid);",
+    "alter table public.motion_profiles add column z int not null;",
+    "alter table public.motion_profiles add constraint c check (true);",
+    "alter table public.motion_profiles enable row level security;",
+    "alter table public.motion_profiles alter column birth_year set default 0;",
+    "alter table public.motion_profiles add column a int, drop column b;",
+    "alter table public.motion_profiles rename column a to b;",
+    "create unique index u on public.motion_profiles (id);",
+    "create function public.motion_was_account_deleted(uuid) returns boolean language sql as $$ select 1 $$;",
+    "create trigger tg before insert on public.motion_profiles for each row execute function public.f();",
+    "create policy p on public.motion_profiles as restrictive for all using (false);",
+    "insert into public.motion_profiles (id) values (gen_random_uuid());",
+    "create sequence public.s;\nalter sequence public.other restart;",
+    "revoke all on public.motion_profiles from anon;",
+    "update public.motion_profiles set birth_year = 0;",
+    "delete from public.motion_profiles;",
+    "truncate public.motion_profiles;",
+    "vacuum;",
+]
+
+
+class AllowListTest(unittest.TestCase):
+    """H-27 add-on 3: a new migration passes only through the short allow-list (fail-closed)."""
+
+    def _new(self, sql):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, f"supabase/migrations/{NEW_NAME}", sql + "\n")
+            return gate.check_new_migrations(Path(tmp), _manifest())
+
+    def test_every_listed_form_is_green(self):
+        for sql in ALLOW_LIST_GREEN:
+            with self.subTest(sql=sql):
+                self.assertEqual(self._new(sql), [], sql)
+
+    def test_everything_else_is_red_and_says_who_decides(self):
+        for sql in ALLOW_LIST_RED:
+            with self.subTest(sql=sql):
+                found = self._new(sql)
+                self.assertEqual(len(found), 1, sql)
+                self.assertIn("Orchestration decision", found[0])
+
+    def test_an_empty_or_comment_only_migration_is_green(self):
+        self.assertEqual(self._new(""), [])
+        self.assertEqual(self._new("-- nothing to do"), [])
+
+    def test_one_unlisted_statement_makes_the_whole_file_red(self):
+        sql = "create table public.motion_new (id int);\nselect 1;\ncreate index i on public.motion_new (id);"
+        self.assertEqual(len(self._new(sql)), 1)
+
+    def test_only_new_files_are_judged_the_baseline_is_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "supabase/migrations/20260101000000_base.sql", BASE_SQL)
+            self.assertEqual(gate.check_new_migrations(Path(tmp), _manifest()), [])
+
+    def test_an_earlier_new_migration_makes_its_names_old(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "supabase/migrations/20260201000000_a.sql", "create table public.motion_a (id int);\n")
+            _write(tmp, "supabase/migrations/20260301000000_b.sql", "alter table public.motion_a add constraint c check (true);\n")
+            found = gate.check_new_migrations(Path(tmp), _manifest())
+            self.assertEqual(len(found), 1)
+            self.assertIn("20260301000000_b.sql", found[0])
 
 
 class RevokeNarrowingTest(unittest.TestCase):
@@ -880,7 +995,7 @@ class RevokeNarrowingTest(unittest.TestCase):
             "alter table public.motion_x add column z int not null;\n"
             "alter table public.motion_x enable row level security;\n"
             "create unique index i on public.motion_x (n);\n"
-            "create policy p on public.motion_x as restrictive for all using (false);"
+            "create policy p on public.motion_x for all using (false);"
         )
         self.assertEqual(self._new(sql), [])
 
@@ -906,7 +1021,7 @@ class RevokeNarrowingTest(unittest.TestCase):
         self.assertEqual(
             len(self._new("insert into public.motion_profiles select 1 on conflict (id) do update set birth_year = 1;")), 1
         )
-        self.assertEqual(self._new("select 1;\nwith a as (select 1) select * from a;"), [])
+        self.assertEqual(len(self._new("with a as (select 1) select * from a;")), 1)
 
 
 class SurvivingMutantsTest(unittest.TestCase):

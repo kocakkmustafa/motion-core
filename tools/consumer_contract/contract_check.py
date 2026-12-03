@@ -224,6 +224,8 @@ def check_server_contract(root, manifest):
                     created = True
                 if re.match(r"drop\s+table\b", stmt) and re.search(ident, stmt):
                     problems.append(f"table {table} is dropped in {name}")
+                if re.match(r"alter\s+publication\b.*\bdrop\s+table\b", stmt, re.S) and re.search(ident, stmt):
+                    problems.append(f"table {table} is removed from a publication in {name}")
                 alter = re.match(r"alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?" + ident + r"(.*)", stmt, re.S)
                 if alter:
                     body = alter.group(1)
@@ -344,38 +346,79 @@ def _revoke_hits_existing(stmt, created):
     return not names or any(_norm_name(n) not in created for n in names)
 
 
-def _tightens_existing_table(stmt, created):
-    """Constraints, uniqueness, RLS or a NOT NULL without default on a table this migration did not create."""
-    alter = re.match(r"alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(" + _NAME + r")(.*)", stmt, re.S)
-    if alter:
-        if _norm_name(alter.group(1)) in created:
-            return None
-        body = alter.group(2)
-        if re.search(r"\b(?:enable|force)\s+row\s+level\s+security\b", body):
-            return "enable row level security"
-        for action in _split_top_level(body):
-            if re.match(r"add\s+(?:constraint\b|check\b|unique\b|primary\s+key\b|foreign\s+key\b|exclude\b)", action):
-                return "add constraint"
-            column = re.match(r"add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?(.*)", action, re.S)
-            if (
-                column
-                and re.search(r"\bnot\s+null\b", column.group(1))
-                and not re.search(r"\b(?:default|generated|identity|serial|bigserial|smallserial)\b", column.group(1))
-            ):
-                return "add not null column without default"
-        return None
-    index = re.match(r"create\s+unique\s+index\b.*?\bon\s+(?:only\s+)?(" + _NAME + r")", stmt, re.S)
-    if index and _norm_name(index.group(1)) not in created:
-        return "unique index"
-    policy = re.match(r"create\s+policy\b.*?\bon\s+(" + _NAME + r")(.*)", stmt, re.S)
-    if policy and re.search(r"\bas\s+restrictive\b", policy.group(2)) and _norm_name(policy.group(1)) not in created:
-        return "restrictive policy"
+_CONSTRAINT_ACTION = re.compile(r"add\s+(?:constraint\b|check\b|unique\b|primary\s+key\b|foreign\s+key\b|exclude\b)")
+_HAS_VALUE = re.compile(r"\b(?:default|generated|identity|serial|bigserial|smallserial)\b")
+
+
+def _alter_table_problem(table, body, created):
+    """Why an ALTER TABLE is not additive, or None. A table this migration created may grow freely."""
+    mine = table in created
+    for action in _split_top_level(body):
+        if mine and re.match(r"(?:enable|force)\s+row\s+level\s+security$", action):
+            continue
+        if not re.match(r"add\s", action):
+            return f"alter table action `{action[:30]}` is not an addition"
+        if mine:
+            continue
+        if _CONSTRAINT_ACTION.match(action):
+            return "constraint on an existing table"
+        if re.search(r"\bnot\s+null\b", action) and not _HAS_VALUE.search(action):
+            return "NOT NULL column without default on an existing table"
     return None
+
+
+def _not_allowed(stmt, created, earlier):
+    """None when the statement is on the allow-list, else why not (H-27 add-on 3).
+
+    The list is SHORT on purpose and fail-closed: anything not recognised here
+    is red, whatever it does. Widening it is a gate change (ticket, Orchestration
+    decision, separate PR). `created`: objects this migration created so far;
+    `earlier`: objects older migrations created.
+    """
+    new = lambda name: name not in earlier and name not in created  # noqa: E731
+    match = re.match(r"create\s+table\s+(?:if\s+not\s+exists\s+)?(" + _NAME + r")\s*\(", stmt)
+    if match:
+        return None if new(_norm_name(match.group(1))) else "create table on an existing name"
+    match = re.match(r"alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(" + _NAME + r")\s+(.*)", stmt, re.S)
+    if match:
+        return _alter_table_problem(_norm_name(match.group(1)), match.group(2), created)
+    match = re.match(
+        r"create\s+(unique\s+)?index\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?(?:" + _NAME + r"\s+)?on\s+(?:only\s+)?("
+        + _NAME + r")",
+        stmt,
+    )
+    if match:
+        if match.group(1) and _norm_name(match.group(2)) not in created:
+            return "unique index on an existing table"
+        return None
+    match = re.match(r"create\s+(or\s+replace\s+)?(?:function|procedure)\s+(" + _NAME + r")\s*\(", stmt)
+    if match:
+        if re.search(r"\bbegin\s+atomic\b", stmt):
+            return "SQL-standard function body (begin atomic) is runtime logic the gate cannot read"
+        return None if new(_norm_name(match.group(2))) else "create function on an existing name"
+    match = re.match(r"create\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+" + _NAME + r"\s+.*?\bon\s+(" + _NAME + r")", stmt, re.S)
+    if match:
+        return None if _norm_name(match.group(1)) in created else "trigger on an existing table"
+    if re.match(r"create\s+policy\s+" + _NAME + r"\s+on\s+" + _NAME, stmt):
+        return "restrictive policy" if re.search(r"\bas\s+restrictive\b", stmt) else None
+    if re.match(r"grant\b", stmt) or re.match(r"comment\s+on\b", stmt):
+        return None
+    if stmt.startswith("revoke"):
+        return "revoke on an object this migration did not create" if _revoke_hits_existing(stmt, created) else None
+    match = re.match(r"insert\s+into\s+(?:only\s+)?(" + _NAME + r")", stmt)
+    if match:
+        return None if _norm_name(match.group(1)) in created else "insert into an existing table"
+    match = re.match(r"create\s+(?:sequence|type)\s+(?:if\s+not\s+exists\s+)?(" + _NAME + r")", stmt)
+    if match:
+        return None if new(_norm_name(match.group(1))) else "create on an existing name"
+    match = re.match(r"alter\s+sequence\s+(?:if\s+exists\s+)?(" + _NAME + r")", stmt)
+    if match:
+        return None if _norm_name(match.group(1)) in created else "alter sequence on an existing sequence"
+    return "statement is not on the allow-list"
 
 
 def _destructive_labels(root, manifest, statements, earlier_created=frozenset()):
     """Labels of what a NEW migration breaks. `earlier_created`: objects earlier migrations created."""
-    tables = manifest["server_contract"]["tables"]
     labels = []
 
     def add(label):
@@ -385,28 +428,14 @@ def _destructive_labels(root, manifest, statements, earlier_created=frozenset())
     created = set()  # objects this migration creates for the first time, as of the current statement
     creations = dict(((index, name) for index, name in _created_names(statements)))
     for index, stmt in enumerate(statements):
-        for label, pattern in _DESTRUCTIVE:
-            if re.match(pattern, stmt, re.S):
+        reason = _not_allowed(stmt, created, earlier_created)
+        if reason:
+            # The old deny-list names what a statement does; the allow-list decides.
+            named = [label for label, pattern in _DESTRUCTIVE if re.match(pattern, stmt, re.S)]
+            for label in named or [reason]:
                 add(label)
-        if stmt.startswith("with"):
-            # A data-modifying CTE hides the change behind `with … (select 1)`.
-            if re.search(r"\bdelete\s+from\b", stmt):
-                add("delete")
-            if re.search(r"\bmerge\s+into\b", stmt):
-                add("merge")
-        for table in tables:
-            rewrite = re.match(r"update\s+(?:only\s+)?" + _ident(table), stmt)
-            if stmt.startswith("with"):
-                rewrite = rewrite or re.search(r"\bupdate\s+(?:only\s+)?" + _ident(table), stmt)
-            if stmt.startswith("insert") and re.search(r"\bon\s+conflict\b.*\bdo\s+update\b", stmt, re.S):
-                rewrite = rewrite or re.match(r"insert\s+into\s+(?:only\s+)?" + _ident(table), stmt)
-            if rewrite:
-                add("rewrite of a contract table")
-        if stmt.startswith("revoke") and _revoke_hits_existing(stmt, created):
-            add("revoke on an object this migration did not create")
-        tightening = _tightens_existing_table(stmt, created)
-        if tightening:
-            add(f"tightens an existing table ({tightening})")
+            if named and reason != "statement is not on the allow-list":
+                add(reason)
         # Created for the first time HERE only if no earlier migration created it too
         # (`create or replace` of an old contract function does not make it new).
         if index in creations and creations[index] not in earlier_created:
@@ -468,9 +497,10 @@ def check_new_migrations(root, manifest):
         earlier |= {name for _, name in _created_names(statements)}
         if labels:
             problems.append(
-                f"new migration {migration.name} is destructive ({', '.join(labels)}); "
-                "make it additive; a deliberate break needs a ticket, an Orchestration decision and a "
-                "separate PR that moves migration_baseline (docs/85-GERIYE-UYUM-KAPISI.md)"
+                f"new migration {migration.name} is destructive or not on the allow-list ({', '.join(labels)}); "
+                "only the listed additive forms pass (fail-closed). An unrecognised or ambiguous statement, a "
+                "deliberate break or a wider list needs a ticket, an Orchestration decision and a separate PR "
+                "(docs/85-GERIYE-UYUM-KAPISI.md)"
             )
     return problems
 
