@@ -356,3 +356,252 @@ Deno.test("a verified trial that cannot be recorded is retried", async () => {
   );
   assert(response.status === 503, "ledger failure asks for a retry");
 });
+
+// ------------------------------------------------------------------ OST-200
+// Cost limits of the unauthenticated store endpoint (verify_jwt=false):
+//   * a cheap shape check runs BEFORE the expensive signature work: a request
+//     that is not a compact JWS (Apple) or whose token header is not an RS256
+//     header with a key id (Google) never reaches the verifier or the key fetch;
+//   * the body is read as a bounded stream (the read stops at the ceiling);
+//   * a ceiling on the requests that reach verification (600 per minute and
+//     store, per instance; an ESTIMATE, not measured): over it the answer is
+//     429 with Retry-After, which the stores treat as "retry later";
+//   * Google's key cache joins concurrent fetches, backs off after a failed
+//     fetch and serves the last keys when a refresh fails.
+// Valid notifications are never refused below the ceiling: every test above
+// stays as it was.
+import * as notifications from "../_shared/motion_store_notifications.ts";
+
+const CEILING = 600;
+const MAX_BODY_BYTES = 256 * 1024;
+
+function counting(notice: AppleNotice | null = { kind: "test" }) {
+  const seen = { verify: 0, keys: 0 };
+  const { d, calls } = deps({
+    verifyApple: () => {
+      seen.verify++;
+      return Promise.resolve(notice);
+    },
+    googleKeys: () => {
+      seen.keys++;
+      return Promise.resolve([publicJwk]);
+    },
+  });
+  return { d, calls, seen };
+}
+
+Deno.test("OST-200: Apple: a signedPayload that is not a compact JWS never reaches the verifier", async () => {
+  const notJws = [
+    "",
+    "a",
+    "a.b",
+    "a.b.c.d",
+    "a b.c.d",
+    "a..c",
+    "é.b.c",
+    ".b.c",
+  ];
+  for (const signedPayload of notJws) {
+    const { d, seen } = counting();
+    const response = await createNotificationHandler(d)(
+      apple({ signedPayload }),
+    );
+    assert(response.status === 401, `401 for "${signedPayload}"`);
+    assert(seen.verify === 0, `no verifier call for "${signedPayload}"`);
+  }
+  const { d, seen } = counting();
+  const response = await createNotificationHandler(d)(
+    apple({ signedPayload: "x.y.z" }),
+  );
+  assert(response.status === 200 && seen.verify === 1, "a JWS shape goes on");
+});
+
+Deno.test("OST-200: Google: a token that is not an RS256 JWT with a key id never fetches keys", async () => {
+  const header = (value: unknown) => b64url(JSON.stringify(value));
+  const bad = [
+    "a.b",
+    "a.b.c.d",
+    "x.y.z", // header is not JSON
+    `${header({ alg: "HS256", kid: "k" })}.e30.c2ln`,
+    `${header({ alg: "RS256" })}.e30.c2ln`,
+    `${header({ alg: "RS256", kid: 7 })}.e30.c2ln`,
+    `${header({ alg: "RS256", kid: "k" })}.e30.${"A".repeat(8192)}`,
+  ];
+  for (const token of bad) {
+    const { d, seen } = counting();
+    const response = await createNotificationHandler(d)(
+      google(token, playNotice),
+    );
+    assert(response.status === 401, `401 for token #${bad.indexOf(token)}`);
+    assert(seen.keys === 0, `no key fetch for token #${bad.indexOf(token)}`);
+  }
+  const { d, seen, calls } = counting();
+  const response = await createNotificationHandler(d)(
+    google(await oidc({}), playNotice),
+  );
+  assert(response.status === 200, `a valid token passes: ${response.status}`);
+  assert(seen.keys === 1 && calls.refresh === 1, "keys fetched once");
+});
+
+Deno.test("OST-200: Apple: the body is read as a bounded stream", async () => {
+  let pulled = 0;
+  const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+  const big = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulled >= 20 * 1024 * 1024) return controller.close();
+      pulled += chunk.length;
+      controller.enqueue(chunk);
+    },
+  });
+  const { d, seen } = counting();
+  const response = await createNotificationHandler(d)(
+    new Request(
+      "https://x.invalid/functions/v1/motion-store-notifications/apple",
+      {
+        method: "POST",
+        body: big,
+        // deno-lint-ignore no-explicit-any
+        duplex: "half",
+      } as any,
+    ),
+  );
+  assert(response.status === 401, `oversized body: ${response.status}`);
+  assert(seen.verify === 0, "the verifier was not reached");
+  assert(
+    pulled <= MAX_BODY_BYTES + 2 * chunk.length,
+    `the read stopped at the ceiling: ${pulled} bytes pulled`,
+  );
+});
+
+Deno.test("OST-200: Apple: over 600 verified-shape requests a minute answer 429 and the window restarts", async () => {
+  let clock = now.getTime();
+  const { d, seen } = counting();
+  d.now = () => new Date(clock);
+  const handler = createNotificationHandler(d);
+  for (let i = 1; i <= CEILING; i++) {
+    const response = await handler(apple({ signedPayload: "x.y.z" }));
+    assert(response.status === 200, `request ${i} is let through`);
+  }
+  const over = await handler(apple({ signedPayload: "x.y.z" }));
+  assert(over.status === 429, `the 601st request: ${over.status}`);
+  const seconds = Number(over.headers.get("Retry-After"));
+  assert(
+    Number.isInteger(seconds) && seconds >= 1 && seconds <= 60,
+    "Retry-After",
+  );
+  assert(
+    JSON.stringify(await over.json()) === '{"error":"rate_limited"}',
+    "429 body",
+  );
+  assert(seen.verify === CEILING, "the refused request cost no verification");
+  // A malformed request is still the cheap 401 and uses no slot.
+  const malformed = await handler(apple({ signedPayload: "nope" }));
+  assert(malformed.status === 401, "malformed: 401, not 429");
+  // Google has its own ceiling.
+  const play = await handler(google(await oidc({}), playNotice));
+  assert(play.status === 200, `google is not affected: ${play.status}`);
+  clock += 60_000;
+  const next = await handler(apple({ signedPayload: "x.y.z" }));
+  assert(next.status === 200, `the window restarted: ${next.status}`);
+});
+
+Deno.test("OST-200: Google: over 600 well-formed tokens a minute answer 429 before any key fetch", async () => {
+  let clock = now.getTime();
+  const { d, seen } = counting();
+  d.now = () => new Date(clock);
+  const handler = createNotificationHandler(d);
+  // Well-formed but signed with a foreign key: verification runs and refuses.
+  const forged = await oidc({}, otherKey.privateKey);
+  for (let i = 1; i <= CEILING; i++) {
+    const response = await handler(google(forged, playNotice));
+    assert(response.status === 401, `request ${i} is verified and refused`);
+  }
+  assert(seen.keys === CEILING, `keys used by the verified ones: ${seen.keys}`);
+  const over = await handler(google(forged, playNotice));
+  assert(over.status === 429, `the 601st request: ${over.status}`);
+  assert(seen.keys === CEILING, "the refused request fetched no keys");
+  const seconds = Number(over.headers.get("Retry-After"));
+  assert(
+    Number.isInteger(seconds) && seconds >= 1 && seconds <= 60,
+    "Retry-After",
+  );
+  clock += 60_000;
+  const valid = await handler(google(await oidc({}), playNotice));
+  assert(
+    valid.status === 200,
+    `a valid notice after the window: ${valid.status}`,
+  );
+});
+
+type KeyCacheFactory = (options: {
+  fetchKeys: () => Promise<JsonWebKey[]>;
+  now: () => number;
+}) => () => Promise<JsonWebKey[]>;
+const createKeyCache = (notifications as unknown as {
+  createGoogleKeyCache: KeyCacheFactory;
+}).createGoogleKeyCache;
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+Deno.test("OST-200: Google key cache: concurrent callers share one fetch; keys stay fresh for an hour", async () => {
+  let clock = 0;
+  let fetches = 0;
+  const keys = createKeyCache({
+    fetchKeys: async () => {
+      fetches++;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return [publicJwk];
+    },
+    now: () => clock,
+  });
+  const all = await Promise.all([keys(), keys(), keys(), keys(), keys()]);
+  assert(fetches === 1, `one shared fetch: ${fetches}`);
+  assert(all.every((k) => k[0] === publicJwk), "everyone got the keys");
+  clock = 59 * MINUTE;
+  await keys();
+  assert(fetches === 1, "still fresh at 59 minutes");
+  clock = 61 * MINUTE;
+  await keys();
+  assert(fetches === 2, `refreshed after the hour: ${fetches}`);
+});
+
+Deno.test("OST-200: Google key cache: a failed fetch backs off instead of fetching per request", async () => {
+  let clock = 0;
+  let fetches = 0;
+  const keys = createKeyCache({
+    fetchKeys: () => {
+      fetches++;
+      return Promise.reject(new Error("down"));
+    },
+    now: () => clock,
+  });
+  for (let i = 0; i < 5; i++) {
+    let failed = false;
+    await keys().catch(() => failed = true);
+    assert(failed, "no keys at all: the call fails");
+  }
+  assert(fetches === 1, `one attempt within the back-off: ${fetches}`);
+  clock = 31_000;
+  await keys().catch(() => {});
+  assert(fetches === 2, `a new attempt after 30 seconds: ${fetches}`);
+});
+
+Deno.test("OST-200: Google key cache: the last keys serve while a refresh fails, for up to a day", async () => {
+  let clock = 0;
+  let down = false;
+  const keys = createKeyCache({
+    fetchKeys: () =>
+      down ? Promise.reject(new Error("down")) : Promise.resolve([publicJwk]),
+    now: () => clock,
+  });
+  await keys();
+  down = true;
+  clock = 2 * HOUR;
+  const stale = await keys();
+  assert(stale[0] === publicJwk, "stale keys serve while Google is down");
+  clock = 25 * HOUR;
+  let failed = false;
+  await keys().catch(() => failed = true);
+  assert(failed, "after a day the stale keys are dropped");
+});
