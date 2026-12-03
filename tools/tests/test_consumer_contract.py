@@ -508,7 +508,7 @@ ADDITIVE_STATEMENTS = [
     "create table public.motion_extra (id uuid);\n"
     "insert into public.motion_extra (id) values (gen_random_uuid()) on conflict do nothing;",
     "comment on column public.motion_profiles.id is 'does not truncate; drop table x';",
-    "create or replace function public.motion_helper() returns void language plpgsql as $$ begin delete from public.motion_extra; end $$;",
+    "create function public.motion_helper() returns void language plpgsql as $$ begin delete from public.motion_extra; end $$;",
 ]
 
 
@@ -823,7 +823,6 @@ class ReviewThreeRegressionTest(unittest.TestCase):
 ALLOW_LIST_GREEN = [
     # create table: a NEW name
     "create table public.motion_new (id uuid, n int);",
-    "create table if not exists public.motion_new (id uuid);",
     # alter table on an existing table: only additions (nullable or with a value)
     "alter table public.motion_profiles add column a text;",
     "alter table public.motion_profiles add column if not exists a int default 0, add column b text;",
@@ -835,7 +834,7 @@ ALLOW_LIST_GREEN = [
     "create table public.motion_new (id uuid);\ncreate unique index u on public.motion_new (id);",
     # functions and procedures: a NEW name, plain body
     "create function public.motion_fresh(int) returns int language sql as $$ select 1 $$;",
-    "create or replace function public.motion_fresh2() returns void language plpgsql as $$ begin null; end $$;",
+    "create function public.motion_fresh2() returns void language plpgsql as $$ begin null; end $$;",
     "create procedure public.motion_proc() language plpgsql as $$ begin null; end $$;",
     # triggers only on a table created here
     "create table public.motion_new (id uuid);\ncreate trigger tg before insert on public.motion_new "
@@ -875,6 +874,123 @@ ALLOW_LIST_RED = [
     "truncate public.motion_profiles;",
     "vacuum;",
 ]
+
+
+REVIEW4_RED = [
+    # B1: the lexer must read SQL exactly as PostgreSQL does.
+    "comment on table public.motion_x is $é$ ' $é$;\ndrop table public.motion_profiles;\n"
+    "comment on table public.motion_x is $é$ ' $é$;",
+    "create type a$e as enum ('\\');\ncreate table newt (v a$e);\ninsert into newt values (a$e'\\');\n"
+    "drop table public.motion_profiles;\ninsert into newt values (a$e'\\');",
+    # B2: a bracket inside a quoted name must not confuse the action splitter or the name reader.
+    'alter table public.motion_profiles add column "x(" int, alter column display_name type int;',
+    'alter table public.motion_profiles add column "x(" int, drop constraint motion_profiles_pkey;',
+    'alter table public.motion_profiles add column "x)" int, disable row level security;',
+    'create table "x(" (a int);\nrevoke all on table "x(", public.motion_profiles from anon;',
+    # B3: a function this migration creates must not run at migration time.
+    "create function public.bad() returns int language plpgsql as $$ begin delete from public.motion_profiles; return 1; end $$;\n"
+    "alter table public.motion_profiles add column z int default public.bad();",
+    "create function public.bad() returns int language plpgsql as $$ begin return 1; end $$;\n"
+    "create table public.newt (id int);\ninsert into public.newt values (public.bad());",
+    "create function public.trg() returns trigger language plpgsql as $$ begin delete from public.motion_profiles; return new; end $$;\n"
+    "create table public.newt (id int);\n"
+    "create trigger tr before insert on public.newt for each row execute function public.trg();\n"
+    "insert into public.newt values (1);",
+    "create function public.bad() returns int language sql as $$ select 1 $$;\n"
+    "create index i on public.motion_profiles (public.bad(id));",
+    # B4: the trigger target is the table after the event list, not an `on` inside a quoted name.
+    'alter table public.motion_profiles add column "a on newt" int;\ncreate table newt (id int);\n'
+    'create trigger tr before insert or update of "a on newt" on public.motion_profiles '
+    "for each row execute function public.trg();",
+    # M1: NOT NULL / inline constraints on an existing table.
+    'alter table public.motion_profiles add column "default" int not null;',
+    "alter table public.motion_profiles add column generated int not null;",
+    "alter table public.motion_profiles add column a int not null default null;",
+    "alter table public.motion_profiles add column a int check (coalesce(a, 0) = 1);",
+    "alter table public.motion_profiles add column a int unique;",
+    "alter table public.motion_profiles add column a int primary key;",
+    # M2: objects the migrations cannot see, quoted-name case.
+    "create table if not exists auth.users (id uuid);\n"
+    "create trigger t before insert on auth.users for each row execute function public.f();",
+    "create table if not exists public.motion_new (id uuid);",
+    "create sequence if not exists public.s;",
+    "create type if not exists public.t as enum ('a');",
+    "create or replace function auth.uid() returns uuid language sql as $$ select null::uuid $$;",
+    "create or replace function public.handle_new_user() returns trigger language plpgsql as $$ begin return new; end $$;",
+    'create table "N1" (id int);\nrevoke all on public.n1 from anon;',
+    # m1, m3
+    "create table public.c () inherits (public.motion_profiles);",
+    "comment on table public.motion_profiles is 'abc;",
+    "/* drop table public.motion_x;",
+    'create table "unterminated (a int);',
+    "create table public.motion_x (a int);\ncomment on table public.motion_x is $$ never closed;",
+]
+REVIEW4_GREEN = [
+    # m5: an identity / serial column brings its own sequence, created by this migration
+    "create table public.n1 (id int generated always as identity);\nrevoke all on sequence public.n1_id_seq from anon;",
+    "create table public.n2 (id serial, name text);\nrevoke all on sequence public.n2_id_seq from anon;",
+    # a function and a trigger on a new table, no insert: nothing runs now
+    "create function public.motion_fresh() returns trigger language plpgsql as $$ begin return new; end $$;\n"
+    "create table public.motion_new (id int);\n"
+    "create trigger tg before insert on public.motion_new for each row execute function public.motion_fresh();",
+    # quoted names that are plain lower-case are the same object as unquoted ones (PostgreSQL rule)
+    'create table "motion_new" (id int);\nrevoke all on public.motion_new from anon;',
+    "alter table public.motion_profiles add column a int not null default 5;",
+    "alter table public.motion_profiles add column a int generated always as (birth_year + 1) stored;",
+    "comment on table public.motion_profiles is $é$ it's fine; drop table x; $é$;",
+    "create table public.q (\"weird name(\" int);\ncomment on table public.q is 'ok';",
+]
+
+
+class ReviewFourRegressionTest(unittest.TestCase):
+    """Independent review #4 of 736411b: BLOCKER 4, MAJOR 3, MINOR 5."""
+
+    def _new(self, sql):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, f"supabase/migrations/{NEW_NAME}", sql + "\n")
+            return gate.check_new_migrations(Path(tmp), _manifest())
+
+    def test_each_shape_from_review_four_is_red(self):
+        for sql in REVIEW4_RED:
+            with self.subTest(sql=sql):
+                self.assertTrue(self._new(sql), sql)
+
+    def test_safe_shapes_stay_green(self):
+        for sql in REVIEW4_GREEN:
+            with self.subTest(sql=sql):
+                self.assertEqual(self._new(sql), [], sql)
+
+    def test_the_lexer_reads_what_postgresql_reads(self):
+        masked = gate.mask_sql("comment on table t is $é$ ' $é$;\ndrop table x;\ncomment on table t is $é$ ' $é$;")
+        self.assertIn("drop table x", masked)
+        masked = gate.mask_sql("select a$e'\\';\ndrop table x;\nselect a$e'\\';")
+        self.assertIn("drop table x", masked)
+        masked = gate.mask_sql("select e'\\'; drop table y; select 1 -- ';\n")
+        self.assertNotIn("drop table y", masked)
+
+    def test_a_bracket_in_a_quoted_name_stays_inside_the_name(self):
+        statements = gate._statements('alter table t add column "x(" int, add column "y)" int;')
+        self.assertEqual(len(statements), 1)
+        self.assertEqual(len(gate._split_top_level(statements[0].split(" ", 3)[3])), 2)
+
+    def test_unbalanced_brackets_are_red(self):
+        with self.assertRaises(ValueError):
+            gate._split_top_level("add column a int default (1, add column b int")
+
+    def test_a_second_migration_cannot_recreate_a_name_the_first_created(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "supabase/migrations/20260201000000_a.sql", "create table public.motion_a (id int);\n")
+            _write(tmp, "supabase/migrations/20260301000000_b.sql", "create table public.motion_a (id int);\n")
+            found = gate.check_new_migrations(Path(tmp), _manifest())
+            self.assertEqual(len(found), 1)
+            self.assertIn("20260301000000_b.sql", found[0])
+
+    def test_depth_mutant_is_noticed(self):
+        # a depth that is never raised would join `add column "x(" …, alter …` into one action
+        parts = gate._split_top_level("add column a numeric(10, 2), alter column b type int")
+        self.assertEqual(len(parts), 2)
 
 
 class AllowListTest(unittest.TestCase):
@@ -1040,8 +1156,12 @@ class SurvivingMutantsTest(unittest.TestCase):
             self.assertIn("set schema", gate.check_new_migrations(Path(tmp), _manifest())[0])
 
     def test_quoted_identifier_names_survive_masking(self):
-        self.assertIn('"motion_profiles"', gate.mask_sql('drop table "Public"."motion_profiles";').replace('"public".', ""))
-        self.assertIn("drop table", gate.mask_sql('drop table "a;b";'))
+        # a quoted name keeps its case (another object than the lower-case one) and its
+        # special characters never reach the statement text raw
+        masked = gate.mask_sql('drop table "Public"."motion_profiles";')
+        self.assertIn('"Public"', masked)
+        self.assertIn('"motion_profiles"', masked)
+        self.assertEqual(gate._statements('drop table "a;b";'), ['drop table "a$3b$b"'])
 
     def test_extension_declarations_are_exports(self):
         with tempfile.TemporaryDirectory() as tmp:
