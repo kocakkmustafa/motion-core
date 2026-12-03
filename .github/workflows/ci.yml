@@ -26,6 +26,10 @@ jobs:
         # aynı görünür — süzgeç önce kendi negatif testini geçmeli.
         run: python3 -m unittest tools/tests/test_scan_app_specific_words.py -v
 
+      - name: Yasak-lisans kapısının kendi testi (OST-135)
+        # Kapı yalnız eklenir; önce kendi negatif/pozitif testini geçmeli.
+        run: python3 -m unittest tools/tests/test_check_forbidden_licenses.py -v
+
       - name: packages/*/lib altında app-özgü kelime taraması
         # 02-MOTION-AILESI-ORKESTRASYON.md §7: app-özgü kelime veya content ID
         # core API'sine girmez. Yalnız gönderilen kod taranır (yorumlar hariç,
@@ -80,6 +84,8 @@ jobs:
           channel: stable
 
       - run: dart pub get
+      - name: Forbidden-license gate (GPL/AGPL/LGPL/SSPL/CC-NC)
+        run: python3 ../../tools/check_forbidden_licenses.py .dart_tool/package_config.json --root ../..
       - run: dart analyze
       - run: dart test
 
@@ -113,6 +119,8 @@ jobs:
           channel: stable
 
       - run: flutter pub get
+      - name: Forbidden-license gate (GPL/AGPL/LGPL/SSPL/CC-NC)
+        run: python3 ../../tools/check_forbidden_licenses.py .dart_tool/package_config.json --root ../..
       - run: flutter analyze
       - run: flutter test
 
@@ -134,4 +142,4 @@ jobs:
           deno check supabase/functions/motion-verify-purchase/index.ts supabase/functions/motion-check-membership/index.ts supabase/functions/motion-delete-account/index.ts supabase/functions/motion-parental-consent/index.ts supabase/functions/motion-store-notifications/index.ts supabase/functions/motion-offer-eligibility/index.ts
 
       - name: Check account, product and provider boundaries
-        run: deno test --allow-env --allow-net=127.0.0.1 supabase/functions/_shared/motion_purchase_claim_test.ts supabase/functions/_shared/motion_entitlement_refresh_test.ts supabase/functions/_shared/motion_smtp_test.ts supabase/functions/_shared/motion_store_provider_test.ts supabase/functions/_shared/motion_review_access_test.ts supabase/functions/tests/deletion_contract_test.ts supabase/functions/tests/parental_consent_contract_test.ts supabase/functions/tests/store_notifications_test.ts supabase/functions/tests/trial_ledger_test.ts
+        run: deno test --allow-env --allow-net=127.0.0.1 supabase/functions/_shared/motion_purchase_claim_test.ts supabase/functions/_shared/motion_entitlement_refresh_test.ts supabase/functions/_shared/motion_smtp_test.ts supabase/functions/_shared/motion_store_provider_test.ts supabase/functions/_shared/motion_review_access_test.ts supabase/functions/tests/deletion_contract_test.ts supabase/functions/tests/parental_consent_contract_test.ts supabase/functions/tests/store_notifications_test.ts supabase/functions/tests/trial_ledger_test.ts supabase/functions/tests/store_rate_limit_test.ts supabase/functions/_shared/motion_membership_ttl_test.ts

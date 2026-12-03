@@ -7,6 +7,11 @@ import {
   refreshStoredEntitlement,
   type StoredEntitlement,
 } from "../_shared/motion_entitlement_refresh.ts";
+import {
+  CHECK_MEMBERSHIP_RATE,
+  rateLimitRefusal,
+} from "../_shared/motion_edge_rate_limit.ts";
+import { decideMembershipRow } from "../_shared/motion_membership_ttl.ts";
 import { reviewGrantIsActive } from "../_shared/motion_review_access.ts";
 import { motionPlusTrialUsed } from "../_shared/motion_trial_ledger.ts";
 
@@ -49,6 +54,13 @@ Deno.serve(async (request: Request) => {
   const admin = createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  // Per-user limit (OST-054): before any table read or store call.
+  const refused = await rateLimitRefusal(
+    admin,
+    data.user.id,
+    CHECK_MEMBERSHIP_RATE,
+  );
+  if (refused) return refused;
   const now = new Date();
   const { data: reviewGrant, error: reviewLookupError } = await admin
     .from("motion_store_review_access")
@@ -66,7 +78,9 @@ Deno.serve(async (request: Request) => {
   const recentExpiry = new Date(now.getTime() - 45 * 24 * 60 * 60 * 1000);
   const { data: rows, error: lookupError } = await admin
     .from("motion_entitlements")
-    .select("user_id,app_id,store,product_id,original_transaction_id")
+    .select(
+      "user_id,app_id,store,product_id,original_transaction_id,state,expires_at,verified_at",
+    )
     .eq("user_id", data.user.id)
     .in("state", ["active", "grace", "expired"])
     .gte("expires_at", recentExpiry.toISOString())
@@ -78,6 +92,18 @@ Deno.serve(async (request: Request) => {
   let active = false;
   let anyActive = false;
   for (const rawRow of rows) {
+    // Verified by the store moments ago (server TTL): the stored row answers
+    // and the store is not asked again. Otherwise ask it, as always.
+    const decision = decideMembershipRow(rawRow, now);
+    if (decision.action === "use_stored") {
+      if (decision.granting) {
+        anyActive = true;
+        if (decision.appId === appId || decision.appId === "motion_plus") {
+          active = true;
+        }
+      }
+      continue;
+    }
     const result = await refreshStoredEntitlement(
       admin,
       { ...(rawRow as StoredEntitlement), user_id: data.user.id },

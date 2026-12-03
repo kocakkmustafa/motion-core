@@ -19,6 +19,12 @@ export type FakeSmtpOptions = {
   rcptReply?: string;
   /** When true the server accepts the socket but never greets. */
   silent?: boolean;
+  /**
+   * Milliseconds to wait before the final "queued" reply of a message. The
+   * message is recorded first, so a test can keep several sends in flight at
+   * once (race tests) without any timing guess on the asserting side.
+   */
+  delayMs?: number;
 };
 
 function decodeBase64(value: string): string {
@@ -126,6 +132,11 @@ export class FakeSmtp {
             text: decodeBase64(raw.slice(split + 4).replace(/\r\n/g, "")),
             raw,
           });
+          if (this.options.delayMs) {
+            await new Promise((resolve) =>
+              setTimeout(resolve, this.options.delayMs)
+            );
+          }
           await send("250 2.0.0 queued");
           continue;
         }

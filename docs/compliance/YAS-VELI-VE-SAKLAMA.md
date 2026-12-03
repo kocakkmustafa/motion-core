@@ -73,7 +73,10 @@ geçersiz kılar (canlı değer operatör işidir).
 
 - Tavan dolunca yanıt hep aynıdır: `429 daily_limit` (anahtar ya da kimlik adı yok);
   claim geri alınır, hiçbir sayaç artmaz. 10 dk kuralı aynı işlemde yarışsızdır.
-- Genel tavan yalnız hesapsız cihaz yolunu etkiler; hesaplı 13+ yolu etkilenmez.
+- Genel tavan yalnız hesapsız cihaz yolunu etkiler (sayaç `g:all`); hesaplı 13+
+  yolunun kendi tavanları (OST-053: `g:<gün>` 300, adres başına 20) ayrı sayaçlardır
+  ve etkilenmez. İki yolun genel sayacı birleştirilmemiştir (toplam en çok 800
+  posta/gün); birleştirme kararı Yönetim'dedir.
 - IP bloğu yalnız `cf-connecting-ip` başlığından okunur (`x-forwarded-for` ve
   `x-real-ip` istemci tarafından yazılabildiği için yok sayılır). Başlık yoksa o
   istek için IP tavanı uygulanmaz; ebeveyn, cihaz ve genel tavan sürer. Başlığın
@@ -81,6 +84,17 @@ geçersiz kılar (canlı değer operatör işidir).
 - IP bloğu ne açık ne tuzsuz özetle saklanır: veritabanı günlük rastgele tuzla
   (`motion_consent_daily_salt`) özetler; tuz ve sayaçlar iki günden sonra silinir
   (günün ilk isteği ve `motion_purge_unconsented_accounts()`).
+- **Canlıya uygulama ÖN KOŞULLARI (ikisi de DOĞRULANMADI; OST-CORE-002 adımı
+  bunlar kanıtlanmadan uygulanmaz):**
+  1. İstemci adresi başlığı `cf-connecting-ip`, Supabase edge'de gerçekten ve
+     istemcinin yazdığı değerin üstüne yazılarak mı geliyor? (Resmi belge
+     bulunamadı.) Sahte ya da eksik başlıkta IP tavanı kapanır; ebeveyn, cihaz ve
+     genel tavan başlıktan bağımsız tutar (sözleşme testleri: dönen sahte
+     adresle IP tavanı aşılır, diğer üçü sürer; başlıksız istekte IP tavanı yoktur).
+  2. `pgcrypto`, canlı projede `extensions` şemasında mı? Günlük tuz
+     `extensions.gen_random_bytes` ile üretilir; yoksa IP bloğu sayacı çalışmaz.
+  Ayrıca canlıda log/parametre saklama ayarının IP bloğunu tutmadığı H1'de
+  okunur (ham IP uygulama tablolarına yazılmaz; platform günlükleri ayrıdır).
 - Sınırlar: ebeveyn adresi yalnız küçük harfe çevrilir; `+etiket` ve Gmail nokta
   varyantları ayrı sayılır (üst sınır IP bloğu ve genel tavandır). Ortak ağlarda
   (operatör CGNAT, okul) bir /24 birçok kişiyi kapsar; 429 oranı izlenmelidir.
@@ -95,6 +109,7 @@ geçersiz kılar (canlı değer operatör işidir).
 | Uygulama/altyapı logları | ≤ 30 gün | Supabase plan log saklaması (Pro 7 gün); Core istemcisi kimlik/şifre/token loglamaz |
 | Yedekler | 30 gün döngü | PITR/yedek penceresi ≤ 30 gün (proje ayarı, ayrı onay) |
 | Restore sonrası | Restore'dan hemen sonra | `motion_reapply_deleted_accounts(digests)` — veritabanı dışı silme günlüğündeki özetler yeniden uygulanır: makbuz yeniden yazılır, dirilen Auth kullanıcıları silinir |
+| Silme makbuzu (yalnız özet) | Hedef: en çok 3 yıl (aşağıdaki iki istisna dışında) | `motion_purge_old_deletion_receipts()` — sabit 3 yıl, argüman almaz; makbuz zamanı `created_at`. Günlük çalıştırma (03:17 UTC) `motion_schedule_receipt_purge()` ile pg_cron'a kaydedilir; migration bunu çağırmaz. **Durum: yerelde kanıtlandı, canlıya uygulanmadı; canlıda zamanlama kayıtlı değil** (ayrı onaylı operasyon). Migration'dan önce yazılmış makbuzların gerçek silme zamanı bilinmez; hepsi migration anını alır, yani 3 yıldan biraz uzun tutulur (birinci istisna). Restore sonrası `motion_reapply_deleted_accounts` daha önce temizlenmiş bir özeti yeniden yazarsa makbuz `created_at = şimdi` alır ve yeni 3 yıl başlar (ikinci istisna). Oturumu kalmamış ve çevrimdışı kalmış bir cihaz, makbuzu 3 yıl sonra temizlenmiş bir hesabın dosyalarını artık makbuzdan silemez |
 | Onaylanmamış genç hesabı | 30 gün | `motion_purge_unconsented_accounts()` |
 | Kapanan destek kaydı | 90 gün | Destek kutusu (`support@yulalab.com`) operasyonu; Core dışında |
 | Fatura/abonelik | Yalnız yasal süre | Apple/Google mağaza kayıtları (abonelik satışı açık: kurucu kararı 23 Eki 2026, `motionSubscriptionSalesAvailable = true`); Core yalnız `motion_entitlements` hak kaydını tutar, hesap silmede cascade ile gider. Mağaza aboneliği silmeyle iptal olmaz |

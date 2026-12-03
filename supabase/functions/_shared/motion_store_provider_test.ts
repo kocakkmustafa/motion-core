@@ -240,3 +240,274 @@ Deno.test("a Play free-trial phase verifies as an active base-plan claim", async
     }
   }
 });
+
+// ---------------------------------------------------------------- OST-054
+// Google access token cache: one OAuth request is reused until five minutes
+// before the token expires. Every test below uses its OWN service account
+// e-mail, so a token cached by one test is never visible to another (the
+// cache is keyed by the account).
+
+let cacheTestKey: string | undefined;
+async function cacheTestPem(): Promise<string> {
+  if (cacheTestKey) return cacheTestKey;
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+  );
+  cacheTestKey = `-----BEGIN PRIVATE KEY-----\n${
+    toBase64(pkcs8)
+  }\n-----END PRIVATE KEY-----`;
+  return cacheTestKey;
+}
+
+type CacheHarness = {
+  oauth: number;
+  calls(): number;
+  lookups: string[];
+  useAccount(email: string): Promise<void>;
+  setNow(ms: number): void;
+};
+
+async function withTokenCacheHarness(
+  oauth: (call: number, init?: RequestInit) => Response | Promise<Response>,
+  run: (harness: CacheHarness) => Promise<void>,
+) {
+  const originalFetch = globalThis.fetch;
+  const originalNow = Date.now;
+  const previousSecret = Deno.env.get("MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT");
+  const harness: CacheHarness = {
+    oauth: 0,
+    calls: () => harness.oauth,
+    lookups: [],
+    useAccount: async (email) => {
+      Deno.env.set(
+        "MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT",
+        JSON.stringify({
+          client_email: email,
+          private_key: await cacheTestPem(),
+        }),
+      );
+    },
+    setNow: (ms) => {
+      Date.now = () => ms;
+    },
+  };
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url === "https://oauth2.googleapis.com/token") {
+      harness.oauth++;
+      return await oauth(harness.oauth, init);
+    }
+    harness.lookups.push(new Headers(init?.headers).get("Authorization") ?? "");
+    return new Response(null, { status: 404 });
+  }) as typeof fetch;
+  try {
+    await run(harness);
+  } finally {
+    globalThis.fetch = originalFetch;
+    Date.now = originalNow;
+    if (previousSecret === undefined) {
+      Deno.env.delete("MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT");
+    } else {
+      Deno.env.set("MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT", previousSecret);
+    }
+  }
+}
+
+function tokenAnswer(token: string, expiresIn?: number): Response {
+  return Response.json({
+    access_token: token,
+    ...(expiresIn === undefined ? {} : { expires_in: expiresIn }),
+  });
+}
+
+function mustFail(work: Promise<unknown>, label: string): Promise<void> {
+  return work.then(
+    () => {
+      throw Error(`${label}: expected a failure`);
+    },
+    () => undefined,
+  );
+}
+
+Deno.test("OST-054: the Google access token is reused until five minutes before it expires", async () => {
+  await withTokenCacheHarness(
+    () => tokenAnswer("cached-token", 3600),
+    async (h) => {
+      await h.useAccount("cache-reuse@fixture.iam.gserviceaccount.com");
+      const start = 1_800_000_000_000;
+      h.setNow(start);
+      await verifyGooglePurchase(evidence);
+      await verifyGooglePurchase(evidence);
+      if (h.calls() !== 1) {
+        throw Error(`two lookups, one token request: ${h.calls()}`);
+      }
+      h.setNow(start + 3_299_000);
+      await verifyGooglePurchase(evidence);
+      if (h.calls() !== 1) {
+        throw Error(`still valid at 54 min 59 s: ${h.calls()}`);
+      }
+      h.setNow(start + 3_301_000);
+      await verifyGooglePurchase(evidence);
+      if (h.calls() !== 2) {
+        throw Error(`a new token after the margin: ${h.calls()}`);
+      }
+      if (h.lookups.some((l) => l !== "Bearer cached-token")) {
+        throw Error("every lookup carries the cached token");
+      }
+    },
+  );
+});
+
+Deno.test("OST-054: a token answer without a usable expires_in is never reused", async () => {
+  for (const expiresIn of [undefined, 0, 299, -5, Number.NaN]) {
+    await withTokenCacheHarness(
+      () => tokenAnswer("short-token", expiresIn),
+      async (h) => {
+        await h.useAccount("cache-noexp@fixture.iam.gserviceaccount.com");
+        h.setNow(1_800_000_000_000);
+        await verifyGooglePurchase(evidence);
+        await verifyGooglePurchase(evidence);
+        if (h.calls() !== 2) {
+          throw Error(
+            `expires_in ${expiresIn}: each lookup asks: ${h.calls()}`,
+          );
+        }
+      },
+    );
+  }
+  await withTokenCacheHarness(
+    () => Response.json({ access_token: "text-expiry", expires_in: "3600" }),
+    async (h) => {
+      await h.useAccount("cache-strexp@fixture.iam.gserviceaccount.com");
+      h.setNow(1_800_000_000_000);
+      await verifyGooglePurchase(evidence);
+      await verifyGooglePurchase(evidence);
+      if (h.calls() !== 2) throw Error(`a text expires_in: ${h.calls()}`);
+    },
+  );
+});
+
+Deno.test("OST-054: a failed token request is never cached", async () => {
+  const answers: Array<() => Response> = [
+    () => new Response("no", { status: 500 }),
+    () => new Response("not json", { status: 200 }),
+    () => Response.json({ expires_in: 3600 }),
+    () => tokenAnswer("good-token", 3600),
+  ];
+  // Calls past the list get the good token (a cache that reuses nothing asks
+  // more often; the count assertions below then name the difference).
+  await withTokenCacheHarness(
+    (call) => (answers[call - 1] ?? answers[3])(),
+    async (h) => {
+      await h.useAccount("cache-fail@fixture.iam.gserviceaccount.com");
+      h.setNow(1_800_000_000_000);
+      await mustFail(verifyGooglePurchase(evidence), "HTTP 500");
+      await mustFail(verifyGooglePurchase(evidence), "invalid JSON");
+      await mustFail(verifyGooglePurchase(evidence), "no access_token");
+      if (h.calls() !== 3) {
+        throw Error(`each failure asked again: ${h.calls()}`);
+      }
+      await verifyGooglePurchase(evidence);
+      await verifyGooglePurchase(evidence);
+      if (h.calls() !== 4) {
+        throw Error(`the good token was cached once: ${h.calls()}`);
+      }
+    },
+  );
+});
+
+Deno.test("OST-054: concurrent lookups share one token request", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => release = resolve);
+  await withTokenCacheHarness(async () => {
+    await gate;
+    return tokenAnswer("shared-token", 3600);
+  }, async (h) => {
+    await h.useAccount("cache-share@fixture.iam.gserviceaccount.com");
+    h.setNow(1_800_000_000_000);
+    const all = Promise.all([
+      verifyGooglePurchase(evidence),
+      verifyGooglePurchase(evidence),
+      verifyGooglePurchase(evidence),
+    ]);
+    // Let every call reach the token step before the answer arrives.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    await all;
+    if (h.calls() !== 1) {
+      throw Error(`one request for three lookups: ${h.calls()}`);
+    }
+    if (h.lookups.length !== 3) throw Error("all three lookups ran");
+  });
+});
+
+Deno.test("OST-054: a failing shared token request fails every waiter and is not kept", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => release = resolve);
+  await withTokenCacheHarness(async (call) => {
+    if (call === 1) {
+      await gate;
+      return new Response("no", { status: 503 });
+    }
+    return tokenAnswer("recovered-token", 3600);
+  }, async (h) => {
+    await h.useAccount("cache-sharefail@fixture.iam.gserviceaccount.com");
+    h.setNow(1_800_000_000_000);
+    const waiting = Promise.allSettled([
+      verifyGooglePurchase(evidence),
+      verifyGooglePurchase(evidence),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release();
+    const settled = await waiting;
+    if (settled.some((result) => result.status !== "rejected")) {
+      throw Error(
+        `every waiter fails: ${JSON.stringify(settled.map((r) => r.status))}`,
+      );
+    }
+    if (h.calls() !== 1) throw Error(`the failure was shared: ${h.calls()}`);
+    await verifyGooglePurchase(evidence);
+    if (h.calls() !== 2) {
+      throw Error(`the next lookup asks again: ${h.calls()}`);
+    }
+    if (h.lookups.at(-1) !== "Bearer recovered-token") {
+      throw Error("the new token is used");
+    }
+  });
+});
+
+Deno.test("OST-054: a token is never used for another service account", async () => {
+  await withTokenCacheHarness((_call, init) => {
+    // The OAuth assertion names the account; answer with a token per account.
+    const assertion =
+      new URLSearchParams(String(init?.body)).get("assertion") ?? "";
+    const payload = JSON.parse(
+      atob(assertion.split(".")[1].replaceAll("-", "+").replaceAll("_", "/")),
+    ) as { iss: string };
+    return tokenAnswer(`token-of-${payload.iss}`, 3600);
+  }, async (h) => {
+    h.setNow(1_800_000_000_000);
+    await h.useAccount("cache-one@fixture.iam.gserviceaccount.com");
+    await verifyGooglePurchase(evidence);
+    await h.useAccount("cache-two@fixture.iam.gserviceaccount.com");
+    await verifyGooglePurchase(evidence);
+    if (h.calls() !== 2) {
+      throw Error(`the second account asks for its own token: ${h.calls()}`);
+    }
+    const one = "Bearer token-of-cache-one@fixture.iam.gserviceaccount.com";
+    const two = "Bearer token-of-cache-two@fixture.iam.gserviceaccount.com";
+    if (h.lookups[0] !== one || h.lookups[1] !== two) {
+      throw Error(`a lookup used another account's token: ${h.lookups}`);
+    }
+  });
+});

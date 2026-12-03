@@ -1,0 +1,30 @@
+# Motion Core — Third-party notices
+
+© 2026 Yula Lab. Tüm hakları saklıdır. / All rights reserved.
+
+## First-party packages
+
+motion_account, motion_audio, motion_camera, motion_content, motion_core,
+motion_entitlements, motion_feedback, motion_media, motion_platform_signals,
+motion_store, motion_telemetry — all rights reserved (see LICENSE). Some packages
+also carry their own notice file (for example packages/motion_camera/LICENSE and
+packages/motion_platform_signals/LICENSE); those apply to that package.
+
+## Third-party components
+
+Motion Core resolves third-party Dart and Flutter packages and Deno modules.
+Each is licensed by its own authors under its own terms and remains subject to
+them; nothing here changes those rights, licenses or notices.
+
+- The inventory of what an application actually ships is generated from that
+  application's lockfiles (see the application repositories' `sbom/*.cdx.json`,
+  for example Ostinato's `sbom/ostinato.cdx.json`). Do not hand-edit generated
+  inventories.
+- Forbidden families: dependencies under GPL, AGPL, LGPL, SSPL or Creative
+  Commons NonCommercial terms are not allowed. CI checks the license text of
+  every third-party Dart and Flutter package each Core package resolves
+  (`tools/check_forbidden_licenses.py`, policy in `tools/license_policy.v1.json`).
+  The Deno modules of `supabase/functions` are not covered by that check. It
+  measures license texts; it is not legal advice.
+- MediaPipe, model files and other third-party components keep their own
+  licenses and notices.

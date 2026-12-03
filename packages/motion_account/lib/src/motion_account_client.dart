@@ -17,10 +17,240 @@ enum MotionApp { ostinato, gravita, choreia, jablab, lissom }
 /// Store-refreshed rights for the selected app and the whole Motion account.
 /// [anyActive] lets the purchase screen prevent an overlapping subscription.
 class MotionMembershipStatus {
-  const MotionMembershipStatus({required this.active, required this.anyActive});
+  const MotionMembershipStatus({
+    required this.active,
+    required this.anyActive,
+    this.verifiedAt,
+    this.fromCache = false,
+  });
 
   final bool active;
   final bool anyActive;
+
+  /// Device-clock time of the server answer this status stands for. Null for
+  /// a status that did not come from this client's membership read.
+  final DateTime? verifiedAt;
+
+  /// True when the answer was served from the opt-in membership cache instead
+  /// of a fresh server round trip.
+  final bool fromCache;
+}
+
+/// How long an opt-in [MotionMembershipCache] reuses one server answer.
+const Duration motionMembershipCacheTtl = Duration(minutes: 10);
+
+/// How long the last server-verified ACTIVE answer keeps paid content open
+/// when the server cannot be reached (opt-in [MotionMembershipCache]).
+const Duration motionMembershipOfflineGrace = Duration(days: 7);
+
+/// One server-verified membership answer as the device keeps it. It is bound
+/// to the account and the app: a record never answers for anyone else.
+class MotionMembershipRecord {
+  const MotionMembershipRecord({
+    required this.userId,
+    required this.app,
+    required this.active,
+    required this.anyActive,
+    required this.verifiedAt,
+  });
+
+  final String userId;
+
+  /// [MotionApp.name] of the app that asked.
+  final String app;
+  final bool active;
+  final bool anyActive;
+  final DateTime verifiedAt;
+
+  Map<String, Object?> toJson() => {
+    'userId': userId,
+    'app': app,
+    'active': active,
+    'anyActive': anyActive,
+    'verifiedAt': verifiedAt.toUtc().toIso8601String(),
+  };
+
+  /// Null for anything that is not a complete, well-typed record.
+  static MotionMembershipRecord? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final userId = json['userId'];
+    final app = json['app'];
+    final active = json['active'];
+    final anyActive = json['anyActive'];
+    final at = json['verifiedAt'];
+    if (userId is! String ||
+        userId.isEmpty ||
+        app is! String ||
+        active is! bool ||
+        anyActive is! bool ||
+        at is! String) {
+      return null;
+    }
+    final verifiedAt = DateTime.tryParse(at);
+    if (verifiedAt == null) return null;
+    return MotionMembershipRecord(
+      userId: userId,
+      app: app,
+      active: active,
+      anyActive: anyActive,
+      verifiedAt: verifiedAt,
+    );
+  }
+}
+
+/// Where the last server-verified answer lives between app launches. Hosts
+/// back it with their own storage (the package adds no storage dependency).
+/// One record at a time: a different account's answer replaces the previous.
+/// The cache does not wait for a write or clear before it issues the next one:
+/// a host store should run its operations in the order they are called (for
+/// example through one queue), or a late write can outlive a clear.
+abstract interface class MotionMembershipStore {
+  Future<MotionMembershipRecord?> read();
+  Future<void> write(MotionMembershipRecord record);
+  Future<void> clear();
+}
+
+/// Process-lifetime store: the default when a host gives none.
+class MotionMemoryMembershipStore implements MotionMembershipStore {
+  MotionMembershipRecord? _record;
+
+  @override
+  Future<MotionMembershipRecord?> read() async => _record;
+
+  @override
+  Future<void> write(MotionMembershipRecord record) async => _record = record;
+
+  @override
+  Future<void> clear() async => _record = null;
+}
+
+/// Opt-in membership answer cache for [MotionAccountClient].
+///
+/// Pass one to the client's `membershipCache` to reuse a server answer for
+/// [ttl], to serve the last verified ACTIVE answer for [offlineGrace] while
+/// the server cannot be reached, and to keep one request in flight per
+/// account. Without it the client behaves exactly as before.
+///
+/// The [store] is only ever an optimisation: a read or write that fails, or
+/// takes longer than [storeTimeout], counts as lost and never holds an answer
+/// back.
+class MotionMembershipCache {
+  MotionMembershipCache({
+    this.ttl = motionMembershipCacheTtl,
+    this.offlineGrace = motionMembershipOfflineGrace,
+    this.storeTimeout = const Duration(seconds: 2),
+    MotionMembershipStore? store,
+    DateTime Function()? clock,
+  }) : store = store ?? MotionMemoryMembershipStore(),
+       clock = clock ?? DateTime.now;
+
+  final Duration ttl;
+  final Duration offlineGrace;
+
+  /// How long one store read or write may take before it counts as lost.
+  final Duration storeTimeout;
+  final MotionMembershipStore store;
+  final DateTime Function() clock;
+
+  // Freshness belongs to an invalidation epoch: a remembered answer is fresh
+  // only in the epoch it was stored (or loaded) in and while younger than
+  // [ttl]. [invalidate] opens a new epoch; the answer itself stays as the
+  // evidence the offline grace is measured from.
+  int _epoch = 0;
+
+  // Counts [clear] calls: a store read that began before one must not put the
+  // record it returns back into memory (the account it belonged to is gone).
+  int _clears = 0;
+
+  // Requests are numbered in the order they were asked: a slower, older
+  // request never overwrites what a newer one already remembered.
+  int _requests = 0;
+  int _remembered = 0;
+  _MembershipEntry? _entry;
+  final _inFlight = <String, Future<MotionMembershipStatus>>{};
+
+  /// Makes every remembered answer stale. A request still in flight was asked
+  /// before whatever changed: its caller keeps that answer, but nobody joins
+  /// it afterwards and it is not remembered.
+  void invalidate() {
+    _epoch++;
+    _inFlight.clear();
+  }
+
+  /// [invalidate] and forget the answer too, in memory and (best effort) in
+  /// the store. For sign-out and account deletion.
+  Future<void> clear() async {
+    invalidate();
+    _clears++;
+    _entry = null;
+    try {
+      await store.clear().timeout(storeTimeout);
+    } catch (_) {
+      // Best effort: the record belongs to this account and app only.
+    }
+  }
+
+  /// The remembered record of [userId] for [app]: memory first, then the
+  /// store. A record of another account or app is a miss, and a store that
+  /// fails or hangs is a miss too (the cache is an optimisation, never a
+  /// dependency).
+  Future<_MembershipEntry?> _lookup(String userId, String app) async {
+    var entry = _entry;
+    if (entry == null) {
+      final clears = _clears;
+      try {
+        final stored = await store.read().timeout(storeTimeout);
+        // Cleared while the read was running: what it returned is forgotten.
+        if (clears != _clears) return null;
+        entry = _entry;
+        if (entry == null && stored != null) {
+          // A record from an earlier run predates every invalidation of this
+          // one: it is stale as soon as this run has invalidated anything.
+          entry = _entry = _MembershipEntry(stored, _epoch == 0 ? 0 : -1);
+        }
+      } catch (_) {
+        return null;
+      }
+    }
+    if (entry == null) return null;
+    final record = entry.record;
+    return record.userId == userId && record.app == app ? entry : null;
+  }
+
+  bool _fresh(_MembershipEntry entry) {
+    if (entry.epoch != _epoch) return false;
+    final age = clock().difference(entry.record.verifiedAt);
+    return !age.isNegative && age < ttl;
+  }
+
+  /// A device clock set back makes the age negative: not plausible evidence.
+  bool _withinGrace(MotionMembershipRecord record) {
+    final age = clock().difference(record.verifiedAt);
+    return !age.isNegative && age < offlineGrace;
+  }
+
+  void _remember(MotionMembershipRecord record, int epoch, int request) {
+    if (epoch != _epoch) return; // asked before an invalidation
+    if (request < _remembered) return; // a newer question already answered
+    _remembered = request;
+    _entry = _MembershipEntry(record, _epoch);
+    unawaited(_persist(record));
+  }
+
+  Future<void> _persist(MotionMembershipRecord record) async {
+    try {
+      await store.write(record).timeout(storeTimeout);
+    } catch (_) {
+      // Best effort: memory still serves the TTL.
+    }
+  }
+}
+
+class _MembershipEntry {
+  const _MembershipEntry(this.record, this.epoch);
+
+  final MotionMembershipRecord record;
+  final int epoch;
 }
 
 /// Parent/guardian approval state of a teen account below its consent age.
@@ -119,6 +349,7 @@ class MotionAccountClient {
     Future<bool> Function(String userId)? deletionReceipt,
     this.operationTimeout = const Duration(seconds: 20),
     this.readTimeout = const Duration(seconds: 10),
+    this.membershipCache,
   }) : _supabase = supabase,
        _deletionReceipt = deletionReceipt;
 
@@ -140,6 +371,10 @@ class MotionAccountClient {
 
   /// Total budget for one read (profile, membership, deletion receipt).
   final Duration readTimeout;
+
+  /// Opt-in membership cache (null: every read asks the server, as before). A
+  /// host wrapper that `extends` this client passes it on to `super`.
+  final MotionMembershipCache? membershipCache;
 
   User? get currentUser => _supabase.auth.currentUser;
   Stream<AuthState> get authChanges => _supabase.auth.onAuthStateChange;
@@ -629,7 +864,100 @@ class MotionAccountClient {
   /// Refreshes each currently granting purchase with its store before
   /// answering. Network/provider errors propagate so the UI can retry; an old
   /// database row never becomes an implicit success during an outage.
-  Future<MotionMembershipStatus> membershipStatus() async {
+  ///
+  /// With a [membershipCache] one server answer is reused for its TTL, and the
+  /// last verified ACTIVE answer opens paid content for its offline grace when
+  /// the server cannot be reached (never after a definite 401/403). Without
+  /// one every call asks the server, as it always did.
+  Future<MotionMembershipStatus> membershipStatus() =>
+      _membership(force: false);
+
+  Future<MotionMembershipStatus> _membership({required bool force}) async {
+    final cache = membershipCache;
+    if (cache == null) return _fetchMembership();
+    final userId = _requireUser().id;
+    final key = '$userId|${app.name}';
+    if (!force) {
+      final entry = await cache._lookup(userId, app.name);
+      // The account may have changed while the store was read: whatever was
+      // found (or asked next) must not be handed to, or filed under, anyone
+      // else.
+      if (currentUser?.id != userId) {
+        throw StateError('The account changed while the membership was read');
+      }
+      if (entry != null && cache._fresh(entry)) {
+        return _fromRecord(entry.record);
+      }
+      final running = cache._inFlight[key];
+      if (running != null) return running;
+    }
+    final epoch = cache._epoch;
+    final id = ++cache._requests;
+    late final Future<MotionMembershipStatus> request;
+    request = _askServer(cache, userId, epoch, id).whenComplete(() {
+      if (identical(cache._inFlight[key], request)) {
+        cache._inFlight.remove(key);
+      }
+    });
+    cache._inFlight[key] = request;
+    return request;
+  }
+
+  Future<MotionMembershipStatus> _askServer(
+    MotionMembershipCache cache,
+    String userId,
+    int epoch,
+    int request,
+  ) async {
+    try {
+      final fetched = await _fetchMembership();
+      final record = MotionMembershipRecord(
+        userId: userId,
+        app: app.name,
+        active: fetched.active,
+        anyActive: fetched.anyActive,
+        verifiedAt: cache.clock(),
+      );
+      cache._remember(record, epoch, request);
+      return MotionMembershipStatus(
+        active: record.active,
+        anyActive: record.anyActive,
+        verifiedAt: record.verifiedAt,
+      );
+    } catch (error) {
+      // "Could not verify" is not "no membership": the last verified ACTIVE
+      // answer of this very account stays valid for the offline grace. A
+      // definite denial, an answer that did not verify, a changed account and
+      // an expired grace are errors.
+      if (_membershipOutage(error) && currentUser?.id == userId) {
+        final entry = await cache._lookup(userId, app.name);
+        final record = entry?.record;
+        if (record != null && record.active && cache._withinGrace(record)) {
+          return _fromRecord(record);
+        }
+      }
+      rethrow;
+    }
+  }
+
+  static bool _membershipOutage(Object error) {
+    if (error is AuthException || error is StateError) return false;
+    if (error is FunctionException &&
+        (error.status == 401 || error.status == 403)) {
+      return false;
+    }
+    return true;
+  }
+
+  static MotionMembershipStatus _fromRecord(MotionMembershipRecord record) =>
+      MotionMembershipStatus(
+        active: record.active,
+        anyActive: record.anyActive,
+        verifiedAt: record.verifiedAt,
+        fromCache: true,
+      );
+
+  Future<MotionMembershipStatus> _fetchMembership() async {
     final userId = _requireUser().id;
     final initiatingSession = _supabase.auth.currentSession;
     final token = initiatingSession?.accessToken;
@@ -664,6 +992,42 @@ class MotionAccountClient {
   }
 
   Future<bool> hasActiveMembership() async => (await membershipStatus()).active;
+
+  /// Like [membershipStatus] but always asks the server (and refreshes the
+  /// cache). For the moment right after a purchase or a restore, before a
+  /// payment sheet opens, and for the background verification of an app start.
+  /// While the server cannot be reached it may still answer from the offline
+  /// grace: check [MotionMembershipStatus.fromCache] when only a fresh answer
+  /// will do. Without a cache this is [membershipStatus] itself.
+  Future<MotionMembershipStatus> refreshMembershipStatus() =>
+      membershipCache == null ? membershipStatus() : _membership(force: true);
+
+  /// Makes the next [membershipStatus] ask the server. Call it when a purchase
+  /// or restore was verified. It makes the remembered answer stale; it does
+  /// not delete it (the answer stays as the evidence for the offline grace):
+  /// use [clearMembershipCache] when the account signs out or is deleted.
+  void invalidateMembershipCache() => membershipCache?.invalidate();
+
+  /// Forgets the remembered answer, in memory and in the cache's store. Call it
+  /// when the account signs out or is deleted. Harmless without a cache.
+  Future<void> clearMembershipCache() async {
+    await membershipCache?.clear();
+  }
+
+  /// The last server-verified answer for the signed-in account, never older
+  /// than [MotionMembershipCache.offlineGrace], without any network call; null
+  /// when there is none (or no cache). Lets a host open content at once and
+  /// verify in the background. A remembered "no" is returned too: look at
+  /// [MotionMembershipStatus.active], not at whether anything came back.
+  Future<MotionMembershipStatus?> cachedMembershipStatus() async {
+    final cache = membershipCache;
+    final userId = currentUser?.id;
+    if (cache == null || userId == null) return null;
+    final entry = await cache._lookup(userId, app.name);
+    if (currentUser?.id != userId) return null;
+    if (entry == null || !cache._withinGrace(entry.record)) return null;
+    return _fromRecord(entry.record);
+  }
 
   User _requireUser() {
     final user = currentUser;
