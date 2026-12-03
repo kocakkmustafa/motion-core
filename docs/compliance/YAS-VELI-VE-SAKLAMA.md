@@ -59,48 +59,84 @@ denetimiyle satın alan genç); etkileşim hukuk/ürün kararına açıktır.
 E-posta 14 dilde (`_shared/motion_consent_copy.ts`). Gönderim sağlayıcısı
 yapılandırılmadıysa istek `503 mail_unavailable` döner ve kayıt oluşturulmaz.
 
-## Hesapsız cihaz yolu: posta tavanları (OST-075)
+## Posta tavanları: iki yol, tek tablo (OST-075, OST-188)
 
-`motion-parental-consent` `request_device` hesapsızdır; posta kötüye kullanımına
-karşı UTC günü başına dört sayaç, tek işlemde (claim + slot) uygulanır. Varsayılan
-değerler kodda durur (`motion-parental-consent/index.ts`); ortam değişkeni yalnız
-geçersiz kılar (canlı değer operatör işidir).
+`motion-parental-consent` içinde iki posta yolu vardır: hesaplı 13+ `request`
+(OST-053) ve hesapsız cihaz `request_device`. Posta kötüye kullanımına karşı UTC
+günü başına sayaçlar uygulanır; hesapsız cihaz yolunda claim + slot tek işlemde
+yapılır. **OST-188 ile iki yol AYNI genel sayacı ve AYNI adres anahtarını
+kullanır.** Değerler kodda durur (`motion-parental-consent/index.ts`); ortam
+değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör işidir).
 
-| Anahtar | Tavan (posta/gün) | Geçersiz kılma |
-|---|---|---|
-| Ebeveyn adresi özeti | 5 | yok |
-| Cihaz jetonu özeti | 5 | yok |
-| IP bloğu (IPv4 /24, IPv6 /48) | 20 | `MOTION_CONSENT_IP_LIMIT` |
-| Genel (herkes) | 500 | `MOTION_CONSENT_GLOBAL_LIMIT` |
+| Anahtar | Tavan (posta/gün) | Hangi yol | Geçersiz kılma |
+|---|---|---|---|
+| Genel `g:<UTC gün>` (herkes) | 300 | 13+ VE cihaz (ortak) | yok |
+| İstemci adresi `i:<HMAC>` (IPv4 adres başına, IPv6 /64) | 20 | 13+ VE cihaz (ortak) | `MOTION_CONSENT_ADDRESS_CAP` (0 = kapalı) |
+| Ebeveyn adresi özeti `p:` | 5 | yalnız cihaz | yok |
+| Cihaz jetonu özeti `d:` | 5 | yalnız cihaz | yok |
 
+- **Daralma (bilinçli):** cihaz yolu eskiden kendi genel sayacını (`g:all`, 500) ve
+  /24 (IPv4) ya da /48 (IPv6) IP bloğu tavanını (`MOTION_CONSENT_IP_LIMIT`,
+  `MOTION_CONSENT_GLOBAL_LIMIT`) kullanırdı; iki yolun toplamı en çok 800 posta/gündü.
+  Artık iki yol birlikte en çok **300 posta/gün** gönderir (cihaz yolu için 500 → 300).
+  IPv4 adres tavanı /24 yerine tek adrestir (ortak ağlarda yanlış ret azalır, tek
+  adresten kötüye kullanım yine 20'de kesilir); IPv6 /48 yerine /64'tür. **Bunun
+  bedeli:** adres tavanı bu yönde GEVŞER; bir /24'ün sahibi genel tavan (300)
+  devreye girene kadar adres başına 20 ile onlarca adresten istek gönderebilir.
+  Bu yüzden asıl koruma ortak genel tavandır. Eski iki ortam değişkeni cihaz
+  yolunda okunmaz.
 - Tavan dolunca yanıt hep aynıdır: `429 daily_limit` (anahtar ya da kimlik adı yok);
   claim geri alınır, hiçbir sayaç artmaz. 10 dk kuralı aynı işlemde yarışsızdır.
-- Genel tavan yalnız hesapsız cihaz yolunu etkiler (sayaç `g:all`); hesaplı 13+
-  yolunun kendi tavanları (OST-053: `g:<gün>` 300, adres başına 20) ayrı sayaçlardır
-  ve etkilenmez. İki yolun genel sayacı birleştirilmemiştir (toplam en çok 800
-  posta/gün); birleştirme kararı Yönetim'dedir.
-- IP bloğu yalnız `cf-connecting-ip` başlığından okunur (`x-forwarded-for` ve
-  `x-real-ip` istemci tarafından yazılabildiği için yok sayılır). Başlık yoksa o
-  istek için IP tavanı uygulanmaz; ebeveyn, cihaz ve genel tavan sürer. Başlığın
-  Supabase edge'de güvenilirliği canlıda doğrulanmalıdır.
-- IP bloğu ne açık ne tuzsuz özetle saklanır: veritabanı günlük rastgele tuzla
-  (`motion_consent_daily_salt`) özetler; tuz ve sayaçlar iki günden sonra silinir
-  (günün ilk isteği ve `motion_purge_unconsented_accounts()`).
-- **Canlıya uygulama ÖN KOŞULLARI (ikisi de DOĞRULANMADI; OST-CORE-002 adımı
-  bunlar kanıtlanmadan uygulanmaz):**
-  1. İstemci adresi başlığı `cf-connecting-ip`, Supabase edge'de gerçekten ve
-     istemcinin yazdığı değerin üstüne yazılarak mı geliyor? (Resmi belge
-     bulunamadı.) Sahte ya da eksik başlıkta IP tavanı kapanır; ebeveyn, cihaz ve
-     genel tavan başlıktan bağımsız tutar (sözleşme testleri: dönen sahte
-     adresle IP tavanı aşılır, diğer üçü sürer; başlıksız istekte IP tavanı yoktur).
-  2. `pgcrypto`, canlı projede `extensions` şemasında mı? Günlük tuz
-     `extensions.gen_random_bytes` ile üretilir; yoksa IP bloğu sayacı çalışmaz.
-  Ayrıca canlıda log/parametre saklama ayarının IP bloğunu tutmadığı H1'de
-  okunur (ham IP uygulama tablolarına yazılmaz; platform günlükleri ayrıdır).
+- Adres, sunucunun gördüğü adres olarak VARSAYILIR (doğrulanmadı), istemcinin yazdığı
+  değil: tek değerli `cf-connecting-ip`; yoksa `x-forwarded-for`'un EN SAĞ girdisi
+  (en yakın vekilin eklediği varsayılır; soldaki girdiler istemcinin sözüdür, yok
+  sayılır; ağ geçidi araya eklemiyorsa o girdiyi de istemci yazar); `x-real-ip`
+  okunmaz. OST-075'te cihaz yolu `x-forwarded-for`'u hiç okumuyordu; bu kural 13+
+  yoluyla ortaktır.
+  Genel olmayan adres (özel, döngü, bağlantı-yerel, paylaşımlı CGNAT, çok noktalı)
+  "adres yok" sayılır: o istek için adres tavanı uygulanmaz; genel tavan (ve cihaz
+  yolunda ebeveyn ile cihaz tavanı) sürer. Başlığın Supabase edge'de güvenilirliği
+  canlıda doğrulanmalıdır.
+- Adres veritabanına HİÇ gelmez: edge, hizmet anahtarıyla (zaten var; yeni sır ya da
+  ortam değişkeni yok) günlük HMAC-SHA256 anahtarı üretir (`i:<64 hex>`); veritabanı
+  yalnız anahtarın biçimini denetler (`g:` anahtarı günün kendi anahtarı olmalıdır,
+  başka sayaç adlandırılamaz). Sayaçlar OST-053'ün gün anahtarlı ekleme-yalnız
+  tablosundadır. Dünden eski günler (her anahtar ailesi: `p:`, `d:`, `i:`, `g:`)
+  `request_capped_v2` çağrısında silinir; ayrıca temizlik işi
+  (`motion_purge_unconsented_accounts`, zamanlama ayrı onaylı operasyon) ve 13+
+  yolunun en iyi çaba temizliği (yalnız `i:`) vardır.
+- Veritabanında iki sürüm yan yanadır (eklemeli): OST-075 işlevleri
+  (`motion_device_consent_request_capped`, `…_mail_failed`, `motion_consent_slot_keys`)
+  ve günlük tuz tablosu (`motion_consent_daily_salt`, `motion_consent_ip_key`)
+  SİLİNMEZ; cihaz yolu artık kullanmaz ("emekli"), ama OST-133 gözlem kanalı aynı
+  günlük tuzu kullanır, bu yüzden tuz yolu kalır. Yeni işlevler
+  `…_request_capped_v2`, `…_mail_failed_v2`, `motion_consent_slot_keys_v2`; yalnız
+  `service_role`. Eski edge, yeni migration'dan önce de sonra da çalışmaya devam eder
+  (OST-075 migration'ı uygulanmış olmak kaydıyla). **Geçiş penceresi:** yayın sırasında
+  eski edge örnekleri `g:all` ve /24 ile saymaya devam eder; bu sürede ortak tavan
+  tam işlemez (en çok 300 + 500).
+- **Canlıya uygulama sırası (H1 / OST-CORE-002):** önce migration
+  `20261204120000_motion_consent_device_caps_v2.sql`, SONRA edge. Edge önce giderse
+  cihaz isteği 503 döner (v2 işlevi yok).
+- **Canlıya uygulama ÖN KOŞULU (DOĞRULANMADI):** istemci adresi başlığı
+  `cf-connecting-ip`, Supabase edge'de gerçekten ve istemcinin yazdığı değerin üstüne
+  yazılarak mı geliyor? (Resmi belge bulunamadı.) Sahte ya da eksik başlıkta adres
+  tavanı kapanır; genel tavan (ve cihaz yolunda ebeveyn ile cihaz tavanı) başlıktan
+  bağımsız tutar (sözleşme testleri: dönen sahte adresle adres tavanı aşılır, diğerleri
+  sürer; adressiz istekte adres tavanı yoktur). Ayrıca canlıda log/parametre saklama
+  ayarının adresi tutmadığı H1'de okunur (adres uygulama tablolarına yazılmaz;
+  platform günlükleri ayrıdır). `pgcrypto` ön koşulu bu yol için artık gerekmez
+  (tuz yalnız OST-133 için).
 - Sınırlar: ebeveyn adresi yalnız küçük harfe çevrilir; `+etiket` ve Gmail nokta
-  varyantları ayrı sayılır (üst sınır IP bloğu ve genel tavandır). Ortak ağlarda
-  (operatör CGNAT, okul) bir /24 birçok kişiyi kapsar; 429 oranı izlenmelidir.
-  Genel tavan doldurularak meşru istekler engellenebilir (kabul edilen ödünleşim).
+  varyantları ayrı sayılır (üst sınır adres ve genel tavandır). Ortak ağlarda
+  (operatör CGNAT, okul) paylaşılan genel bir adres birçok kişiyi kapsar; 429 oranı
+  izlenmelidir. Genel tavan doldurularak (iki yoldan biriyle) meşru istekler
+  engellenebilir; artık bir yolun doldurulması öbür yolu da durdurur (kabul edilen
+  ödünleşim; yeni tavan 300 Orchestration kararıdır).
+- Kanıt durumu: sözleşme testi (`parental_consent_contract_test.ts`, sahte RPC'li) 76/76
+  geçti. Migration, veritabanı testi (`supabase/tests/motion_consent_device_caps_v2.sql`)
+  ve paralel betik (`supabase/tests/consent_device_caps_v2_local.sh`) yerel yığında
+  HENÜZ KOŞULMADI; koşulunca sonuç PR'a yazılır. Bulutta denenmedi.
 
 ## Kısa saklama profili
 
@@ -174,10 +210,12 @@ yığının durumunu kanıtlar; barındırılan projede Supabase varsayılan ayr
 daha fazlasını açabilir (o canlı okumadır, bu dosyayla gösterilemez). Yaş/onay
 migration'larındaki dört saf yardımcı (`motion_consent_age`, `motion_age_years`,
 `motion_age_band`, `motion_consent_no_revive`) `REVOKE`'suz oluşturulduğundan
-PostgreSQL'in varsayılan PUBLIC hakkıyla anon ve authenticated'a açıktır; tablo
+PostgreSQL'in varsayılan PUBLIC hakkıyla anon ve authenticated'a açıktı; tablo
 okumazlar, istemci çağırmaz (yalnız `security definer` fonksiyonlar ve tetikleyici
-çağırır) ve testte ayrı, gerekçeli listede durur; kapatmak migration ister
-(H-22 istemedi, ayrı iş olarak önerilir). Oturumlu ya da
+çağırır). OST-191 bu dördünü kapattı (migration
+`20261204110000_motion_revoke_pure_helpers.sql`: `REVOKE ... FROM PUBLIC, anon,
+authenticated`; çağıranlar sahip yetkisiyle çalıştığı için etkilenmez) ve testteki
+geçici liste boşaldı. Canlıya uygulama H1 / OST-CORE-002 sırası. Oturumlu ya da
 anon'suz bir okuma yolu ancak yeni istemci sürümünde mümkündür (ayrı bilet;
 donuk uygulamalar bu yüzden bu fonksiyonu kullanmaya devam eder). **Hata
 metni:** geçersiz UUID ya da null girdide hata gövdesi iç ayrıntı (tablo,

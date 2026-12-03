@@ -61,6 +61,30 @@ jobs:
       - name: Capture schema contract (local references only)
         run: node tools/fixture_pipeline/tests/schema/check.cjs
 
+  consumer-contract:
+    name: Geriye uyum kapısı (donuk dört uygulama, OST-CORE-004)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # Pin atası denetimi (git merge-base --is-ancestor) tam geçmiş ister.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Kapının kendisi çalışıyor mu (kasıtlı kırıcı değişiklikte kırmızı)
+        # Hiçbir şey bulmayan bir kapı ile bozuk bir kapı dışarıdan aynı görünür.
+        # -I: izole mod; tools/consumer_contract/ altına atılan hashlib.py gibi bir dosya standart kitaplığın yerini alamaz.
+        run: python3 -I -m unittest discover -s tools/tests -p test_consumer_contract.py -v
+
+      - name: Donuk uygulamaların tip yüzeyi, sunucu sözleşmesi ve yeni migration'lar
+        # docs/85-GERIYE-UYUM-KAPISI.md: yalnız ekleyici değişiklik geçer; kırıcı
+        # migration dosya içinden geçirilemez (kaçış işareti yok).
+        run: python3 -I tools/consumer_contract/contract_check.py --check-pins
+
   dart-package:
     name: ${{ matrix.package }} (dart test)
     runs-on: ubuntu-latest
@@ -139,7 +163,7 @@ jobs:
       - name: Format and type-check Motion functions
         run: |
           deno fmt --check supabase/functions
-          deno check supabase/functions/motion-verify-purchase/index.ts supabase/functions/motion-check-membership/index.ts supabase/functions/motion-delete-account/index.ts supabase/functions/motion-parental-consent/index.ts supabase/functions/motion-store-notifications/index.ts supabase/functions/motion-offer-eligibility/index.ts
+          deno check supabase/functions/motion-verify-purchase/index.ts supabase/functions/motion-check-membership/index.ts supabase/functions/motion-delete-account/index.ts supabase/functions/motion-parental-consent/index.ts supabase/functions/motion-store-notifications/index.ts supabase/functions/motion-offer-eligibility/index.ts supabase/functions/motion-observe/index.ts
 
       - name: Check account, product and provider boundaries
-        run: deno test --allow-env --allow-net=127.0.0.1 supabase/functions/_shared/motion_purchase_claim_test.ts supabase/functions/_shared/motion_entitlement_refresh_test.ts supabase/functions/_shared/motion_smtp_test.ts supabase/functions/_shared/motion_store_provider_test.ts supabase/functions/_shared/motion_review_access_test.ts supabase/functions/tests/deletion_contract_test.ts supabase/functions/tests/parental_consent_contract_test.ts supabase/functions/tests/store_notifications_test.ts supabase/functions/tests/trial_ledger_test.ts supabase/functions/tests/store_rate_limit_test.ts supabase/functions/_shared/motion_membership_ttl_test.ts supabase/functions/_shared/motion_membership_rows_test.ts supabase/functions/_shared/motion_ostinato_restore_test.ts
+        run: deno test --allow-env --allow-net=127.0.0.1 supabase/functions/_shared/motion_purchase_claim_test.ts supabase/functions/_shared/motion_entitlement_refresh_test.ts supabase/functions/_shared/motion_smtp_test.ts supabase/functions/_shared/motion_store_provider_test.ts supabase/functions/_shared/motion_review_access_test.ts supabase/functions/tests/deletion_contract_test.ts supabase/functions/tests/parental_consent_contract_test.ts supabase/functions/tests/store_notifications_test.ts supabase/functions/tests/trial_ledger_test.ts supabase/functions/tests/store_rate_limit_test.ts supabase/functions/_shared/motion_membership_ttl_test.ts supabase/functions/_shared/motion_membership_rows_test.ts supabase/functions/_shared/motion_ostinato_restore_test.ts supabase/functions/_shared/motion_observation_test.ts
