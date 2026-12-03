@@ -1,4 +1,5 @@
 import { IntroductoryOfferEligibilitySignatureCreator } from "npm:@apple/app-store-server-library@3.1.0";
+import { readBoundedText } from "./motion_body_limit.ts";
 import { isMotionAppId, type MotionAppId } from "./motion_purchase_claim.ts";
 import { appleApps, StoreConfigurationError } from "./motion_store_provider.ts";
 
@@ -13,6 +14,12 @@ import { appleApps, StoreConfigurationError } from "./motion_store_provider.ts";
 export interface OfferEligibilityDeps {
   /** Authenticated Motion user ID for the bearer token, or null. */
   authenticate(token: string): Promise<string | null>;
+  /**
+   * Per-user limit (OST-199), taken after authentication and before any table
+   * read: null lets the request go on, otherwise the finished 429 response.
+   * Optional so a caller without a limiter behaves as before.
+   */
+  rateLimit?(userId: string): Promise<Response | null>;
   /** True when the account used its Motion+ trial; null on error. */
   trialUsed(userId: string): Promise<boolean | null>;
   /** Signs the denial for this app's product and the customer's transaction. */
@@ -42,8 +49,9 @@ export function createOfferEligibilityHandler(
     }
     let body: Record<string, unknown>;
     try {
-      const raw = await request.text();
-      if (raw.length > 1024) throw new Error("too large");
+      // Bounded read (OST-199); the answer for an oversized body stays 400.
+      const raw = await readBoundedText(request, 1024);
+      if (raw === null) throw new Error("too large");
       body = JSON.parse(raw);
     } catch {
       return json({ error: "invalid_request" }, 400);
@@ -60,6 +68,8 @@ export function createOfferEligibilityHandler(
       authorization.slice("Bearer ".length),
     );
     if (!userId) return json({ error: "unauthorized" }, 401);
+    const refused = await deps.rateLimit?.(userId);
+    if (refused) return refused;
     const used = await deps.trialUsed(userId);
     if (used === null) return json({ error: "server_unavailable" }, 503);
     if (!used) return json({ trialAvailable: true }, 200);
