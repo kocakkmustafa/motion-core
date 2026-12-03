@@ -232,106 +232,84 @@ class NewMigrationTest(unittest.TestCase):
             )
             self.assertEqual(gate.check_new_migrations(Path(tmp), _manifest()), [])
 
-    def test_acknowledged_break_is_green_only_with_ticket_marker(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            _core_tree(tmp)
-            _write(
-                tmp,
-                "supabase/migrations/20260301000000_ok.sql",
-                "-- compat-break-ok: OST-999 reviewed with the frozen-app owners\n"
-                "alter table public.motion_profiles drop column birth_year;\n",
-            )
-            self.assertEqual(gate.check_new_migrations(Path(tmp), _manifest()), [])
-            _write(
-                tmp,
-                "supabase/migrations/20260301000000_ok.sql",
-                "-- compat-break-ok:\n"
-                "alter table public.motion_profiles drop column birth_year;\n",
-            )
-            self.assertEqual(len(gate.check_new_migrations(Path(tmp), _manifest())), 1)
-
 
 BREAKER = "alter table public.motion_profiles drop column birth_year;\n"
 
 
-class EscapeMarkerTest(unittest.TestCase):
-    """The marker is an explicit, visible, ticketed decision, never a loophole."""
+INTERNAL_BREAKER = "drop function public.internal_helper(uuid);\n"
+
+# Every shape of the retired escape marker, well-formed or not.
+RETIRED_MARKERS = [
+    "-- compat-break-ok: OST-1",
+    "-- compat-break-ok: OST-CORE-004 reviewed with the frozen-app owners",
+    "-- compat-break-ok: OST-215 reason text after the ticket",
+    "-- compat-break-ok:",
+    "-- compat-break-ok: reviewed",
+    "-- compat-break-ok: OST-0",
+    "-- compat-break-ok: GENERIC-1",
+    "/* compat-break-ok: OST-12 */",
+    "select 1; -- compat-break-ok: OST-12",
+]
+
+
+class NoEscapeHatchTest(unittest.TestCase):
+    """Decision: no in-file way exists to excuse a destructive migration.
+
+    A deliberate break needs a ticket, an Orchestration decision and a SEPARATE
+    PR that moves the gate baseline (migration_baseline / frozen_consumers).
+    Writing `compat-break-ok` in a migration must change nothing.
+    """
 
     def _run(self, migration_text):
         with tempfile.TemporaryDirectory() as tmp:
             _core_tree(tmp)
             _write(tmp, "supabase/migrations/20260301000000_m.sql", migration_text)
-            return gate.check_new_migrations(Path(tmp), _manifest())
+            return gate.run_all(Path(tmp), _manifest())
 
     def test_unmarked_breaker_is_red(self):
-        self.assertEqual(len(self._run(BREAKER)), 1)
+        for breaker in (BREAKER, INTERNAL_BREAKER):
+            with self.subTest(breaker=breaker):
+                self.assertTrue(self._run(breaker))
 
-    def test_valid_ticket_forms_pass(self):
-        for ticket in ("OST-1", "OST-999", "OST-CORE-004", "OST-215 reason text after the ticket"):
-            with self.subTest(ticket=ticket):
-                self.assertEqual(self._run(f"-- compat-break-ok: {ticket}\n" + BREAKER), [])
+    def test_a_marker_comment_never_excuses_a_breaker(self):
+        for marker in RETIRED_MARKERS:
+            for breaker in (BREAKER, INTERNAL_BREAKER):
+                with self.subTest(marker=marker, breaker=breaker):
+                    found = self._run(marker + "\n" + breaker)
+                    self.assertTrue(found)
+                    self.assertTrue(any("destructive" in p or "motion_profiles" in p for p in found), found)
 
-    def test_marker_never_excuses_shrinking_the_server_contract(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            _core_tree(tmp)
-            _write(tmp, "supabase/migrations/20260301000000_m.sql", "-- compat-break-ok: OST-1\n" + BREAKER)
-            self.assertEqual(gate.check_new_migrations(Path(tmp), _manifest()), [])
-            found = gate.run_all(Path(tmp), _manifest())
-            self.assertEqual(len(found), 1)
-            self.assertIn("motion_profiles", found[0])
+    def test_a_marker_gives_the_same_verdict_as_no_marker(self):
+        for breaker in (BREAKER, INTERNAL_BREAKER):
+            plain = self._run(breaker)
+            for marker in RETIRED_MARKERS:
+                with self.subTest(marker=marker):
+                    self.assertEqual(self._run(marker + "\n" + breaker), plain)
 
-    def test_malformed_markers_are_red_even_next_to_a_breaker(self):
-        bad = [
-            "-- compat-break-ok:",
-            "-- compat-break-ok: reviewed",
-            "-- compat-break-ok: OST-0",
-            "-- compat-break-ok: OST-CORE-000",
-            "-- compat-break-ok: OST-CORE-",
-            "-- compat-break-ok: OST-12345",
-            "-- compat-break-ok: GENERIC-1",
-            "-- compat-break-ok: ost-12",
-            "-- compat-break-ok OST-12",
-            "/* compat-break-ok: OST-12 */",
-            "select 1; -- compat-break-ok: OST-12",
-        ]
-        for marker in bad:
-            with self.subTest(marker=marker):
-                found = self._run(marker + "\n" + BREAKER)
-                self.assertEqual(len(found), 1)
-                self.assertIn("malformed", found[0])
+    def test_the_marker_word_alone_is_just_a_comment(self):
+        self.assertEqual(self._run("-- compat-break-ok: OST-1\ncreate table public.motion_extra (id uuid);\n"), [])
 
-    def test_malformed_marker_is_red_even_on_an_additive_migration(self):
-        found = self._run("-- compat-break-ok: whatever\ncreate table public.motion_extra (id uuid);\n")
-        self.assertEqual(len(found), 1)
+    def test_no_escape_code_is_left(self):
+        for name in ("MARKER_LINE", "MARKER_WORD", "acknowledged_breaks"):
+            self.assertFalse(hasattr(gate, name), name)
+        source = (REPO / "tools" / "consumer_contract" / "contract_check.py").read_text(encoding="utf-8")
+        self.assertNotIn("ACK:", source)
 
-    def test_marker_in_an_old_migration_changes_nothing_and_is_not_listed(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            _core_tree(tmp)
-            _write(tmp, "supabase/migrations/20250101000000_old.sql", "-- compat-break-ok: OST-1\n")
-            self.assertEqual(gate.acknowledged_breaks(Path(tmp), _manifest()), [])
-
-    def test_every_used_marker_is_listed_and_printed_by_the_cli(self):
+    def test_cli_is_red_and_prints_no_ack_for_a_marked_breaker(self):
         script = REPO / "tools" / "consumer_contract" / "contract_check.py"
         with tempfile.TemporaryDirectory() as tmp:
             _core_tree(tmp)
-            _write(
-                tmp,
-                "supabase/migrations/20260301000000_m.sql",
-                "-- compat-break-ok: OST-CORE-004 reviewed\ndrop function public.internal_helper(uuid);\n",
-            )
+            _write(tmp, "supabase/migrations/20260301000000_m.sql", RETIRED_MARKERS[1] + "\n" + INTERNAL_BREAKER)
             manifest_path = Path(tmp) / "manifest.json"
             manifest_path.write_text(json.dumps(_manifest()), encoding="utf-8")
-            self.assertEqual(
-                gate.acknowledged_breaks(Path(tmp), _manifest()),
-                [("20260301000000_m.sql", "OST-CORE-004")],
-            )
             run = subprocess.run(
                 [sys.executable, "-I", str(script), "--root", tmp, "--manifest", str(manifest_path)],
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            self.assertIn("ACK: 20260301000000_m.sql carries compat-break-ok: OST-CORE-004", run.stdout)
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            self.assertNotIn("ACK", run.stdout)
+            self.assertIn("destructive", run.stdout)
 
 
 class VacuousGateTest(unittest.TestCase):
