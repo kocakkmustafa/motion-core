@@ -66,10 +66,84 @@ function base64UrlJson(value: string): Record<string, unknown> | null {
   }
 }
 
+// Bounded stream read (OST-200): the read stops at the first byte over the
+// ceiling, so an oversized or endless body costs neither memory nor parsing.
 async function readBody(request: Request): Promise<unknown> {
-  const text = await request.text();
-  if (text.length > MAX_BODY) throw new Error("too large");
-  return JSON.parse(text);
+  if (!request.body) return JSON.parse("");
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY) {
+      await reader.cancel();
+      throw new Error("too large");
+    }
+    chunks.push(value);
+  }
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder().decode(joined));
+}
+
+// Cheap shape checks (OST-200) that run before any signature work or key
+// fetch. They only refuse what can never verify: a compact JWS is three
+// base64url segments; Google's push token is an RS256 JWT whose header names a
+// key id. Real Apple payloads (a few KB) and Google tokens (about 1 KB) pass.
+const COMPACT_JWS = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const MAX_GOOGLE_TOKEN = 8192;
+
+function looksLikeAppleJws(value: string): boolean {
+  return value.length <= MAX_BODY && COMPACT_JWS.test(value);
+}
+
+function looksLikeGoogleToken(token: string): boolean {
+  if (token.length > MAX_GOOGLE_TOKEN || !COMPACT_JWS.test(token)) return false;
+  const header = base64UrlJson(token.split(".")[0]);
+  return header !== null && header.alg === "RS256" &&
+    typeof header.kid === "string" && header.kid.length > 0;
+}
+
+// A ceiling on the requests that passed the shape check and are about to cost
+// signature work (per store, fixed window, per instance). The numbers are
+// ESTIMATES, not measured: the legitimate load of all five apps is a few
+// notifications per second at most and the platform spreads it over instances,
+// so 600 a minute leaves a wide margin. The answer is a plain 429 with
+// Retry-After, which Apple and Pub/Sub treat as "deliver again later"; nothing
+// valid is lost, only delayed, and only while the ceiling is exceeded. The
+// state is per instance: it brakes a flood, it is not a hard global cap.
+export const NOTIFICATION_CEILING = { limit: 600, windowMs: 60_000 } as const;
+
+type CeilingWindow = { start: number; count: number };
+
+function ceilingRefusal(
+  windows: Record<"apple" | "google", CeilingWindow | null>,
+  store: "apple" | "google",
+  nowMs: number,
+): Response | null {
+  const { limit, windowMs } = NOTIFICATION_CEILING;
+  const current = windows[store];
+  if (!current || current.start + windowMs <= nowMs) {
+    windows[store] = { start: nowMs, count: 1 };
+    return null;
+  }
+  if (current.count < limit) {
+    current.count++;
+    return null;
+  }
+  const seconds = Math.ceil((current.start + windowMs - nowMs) / 1000);
+  return Response.json({ error: "rate_limited" }, {
+    status: 429,
+    headers: {
+      "Retry-After": String(Math.min(Math.max(seconds, 1), windowMs / 1000)),
+    },
+  });
 }
 
 /**
@@ -141,9 +215,12 @@ async function refreshTransaction(
   return json({ ok: true, refreshed: rows.length }, 200);
 }
 
+type Ceilings = Record<"apple" | "google", CeilingWindow | null>;
+
 async function handleApple(
   request: Request,
   deps: NotificationDeps,
+  ceilings: Ceilings,
 ): Promise<Response> {
   let signedPayload: unknown;
   try {
@@ -152,9 +229,11 @@ async function handleApple(
   } catch {
     return json({ error: "unauthorized" }, 401);
   }
-  if (typeof signedPayload !== "string" || signedPayload.length > MAX_BODY) {
+  if (typeof signedPayload !== "string" || !looksLikeAppleJws(signedPayload)) {
     return json({ error: "unauthorized" }, 401);
   }
+  const refused = ceilingRefusal(ceilings, "apple", deps.now().getTime());
+  if (refused) return refused;
   let notice: AppleNotice | null;
   try {
     notice = await deps.verifyApple(signedPayload);
@@ -176,6 +255,7 @@ async function handleApple(
 async function handleGoogle(
   request: Request,
   deps: NotificationDeps,
+  ceilings: Ceilings,
 ): Promise<Response> {
   const audience = deps.env("MOTION_RTDN_AUDIENCE");
   const serviceAccount = deps.env("MOTION_RTDN_PUSH_SERVICE_ACCOUNT");
@@ -186,6 +266,10 @@ async function handleGoogle(
   if (!authorization?.startsWith("Bearer ")) {
     return json({ error: "unauthorized" }, 401);
   }
+  const token = authorization.slice("Bearer ".length);
+  if (!looksLikeGoogleToken(token)) return json({ error: "unauthorized" }, 401);
+  const refused = ceilingRefusal(ceilings, "google", deps.now().getTime());
+  if (refused) return refused;
   let keys: JsonWebKey[];
   try {
     keys = await deps.googleKeys();
@@ -193,7 +277,7 @@ async function handleGoogle(
     return json({ error: "store_unavailable" }, 503);
   }
   const trusted = await verifyGoogleOidc(
-    authorization.slice("Bearer ".length),
+    token,
     keys,
     audience,
     serviceAccount,
@@ -219,23 +303,27 @@ async function handleGoogle(
     | { purchaseToken?: unknown }
     | undefined;
   if (!subscription) return json({ ok: true }, 200); // test / one-time / voided
-  const token = subscription.purchaseToken;
-  if (typeof token !== "string" || token.length === 0 || token.length > 4096) {
+  const purchaseToken = subscription.purchaseToken;
+  if (
+    typeof purchaseToken !== "string" || purchaseToken.length === 0 ||
+    purchaseToken.length > 4096
+  ) {
     return json({ error: "invalid_request" }, 400);
   }
-  return refreshTransaction(deps, "google", token);
+  return refreshTransaction(deps, "google", purchaseToken);
 }
 
 export function createNotificationHandler(
   deps: NotificationDeps,
 ): (request: Request) => Promise<Response> {
+  const ceilings: Ceilings = { apple: null, google: null };
   return async (request) => {
     if (request.method !== "POST") {
       return json({ error: "method_not_allowed" }, 405);
     }
     const path = new URL(request.url).pathname;
-    if (path.endsWith("/apple")) return handleApple(request, deps);
-    if (path.endsWith("/google")) return handleGoogle(request, deps);
+    if (path.endsWith("/apple")) return handleApple(request, deps, ceilings);
+    if (path.endsWith("/google")) return handleGoogle(request, deps, ceilings);
     return json({ error: "not_found" }, 404);
   };
 }
@@ -292,16 +380,64 @@ export async function verifyAppleNotification(
   }
 }
 
-let cachedGoogleKeys: { keys: JsonWebKey[]; until: number } | null = null;
+/**
+ * Cache of Google's OIDC signing keys (OST-200). Fresh for an hour; callers
+ * that arrive while a fetch is running share it; after a failed fetch the next
+ * attempt waits 30 seconds (a Google outage must not turn every request into a
+ * fetch); while a refresh fails the last keys keep serving for up to a day
+ * (Google rotates keys rarely, and a stale key still verifies what it signed).
+ */
+export function createGoogleKeyCache(options: {
+  fetchKeys: () => Promise<JsonWebKey[]>;
+  now: () => number;
+  ttlMs?: number;
+  staleMs?: number;
+  retryAfterFailureMs?: number;
+}): () => Promise<JsonWebKey[]> {
+  const ttl = options.ttlMs ?? 60 * 60 * 1000;
+  const stale = options.staleMs ?? 24 * 60 * 60 * 1000;
+  const backoff = options.retryAfterFailureMs ?? 30 * 1000;
+  let cached: { keys: JsonWebKey[]; fetchedAt: number } | null = null;
+  let retryAt = 0;
+  let inFlight: Promise<JsonWebKey[]> | null = null;
+  const lastKeys = () =>
+    cached && options.now() - cached.fetchedAt <= stale ? cached.keys : null;
+  return () => {
+    if (cached && options.now() - cached.fetchedAt < ttl) {
+      return Promise.resolve(cached.keys);
+    }
+    if (inFlight) return inFlight;
+    if (options.now() < retryAt) {
+      const keys = lastKeys();
+      return keys
+        ? Promise.resolve(keys)
+        : Promise.reject(new Error("Google certificates unavailable"));
+    }
+    inFlight = options.fetchKeys().then(
+      (keys) => {
+        cached = { keys, fetchedAt: options.now() };
+        return keys;
+      },
+      (error) => {
+        retryAt = options.now() + backoff;
+        const keys = lastKeys();
+        if (keys) return keys;
+        throw error;
+      },
+    ).finally(() => {
+      inFlight = null;
+    });
+    return inFlight;
+  };
+}
 
-export async function fetchGoogleKeys(): Promise<JsonWebKey[]> {
-  if (cachedGoogleKeys && cachedGoogleKeys.until > Date.now()) {
-    return cachedGoogleKeys.keys;
-  }
+async function fetchGoogleKeysOnce(): Promise<JsonWebKey[]> {
   const response = await fetch("https://www.googleapis.com/oauth2/v3/certs");
   if (!response.ok) throw new Error("Google certificates unavailable");
   const body = await response.json() as { keys?: JsonWebKey[] };
   if (!Array.isArray(body.keys)) throw new Error("Google certificates invalid");
-  cachedGoogleKeys = { keys: body.keys, until: Date.now() + 60 * 60 * 1000 };
   return body.keys;
 }
+
+export const fetchGoogleKeys: () => Promise<JsonWebKey[]> =
+  createGoogleKeyCache({ fetchKeys: fetchGoogleKeysOnce, now: Date.now });
