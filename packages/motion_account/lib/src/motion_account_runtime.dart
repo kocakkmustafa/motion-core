@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'auth_callback_error.dart';
 import 'motion_account_client.dart';
 import 'motion_account_deadline.dart';
 import 'motion_auth_callback.dart';
@@ -152,7 +153,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
           _passwordRecovery.value = false;
         }
       },
-      onError: (Object _, StackTrace __) {
+      onError: (Object error, StackTrace __) {
         if (_disposed) return;
         _observeCurrentSession();
         if (_disposed) return;
@@ -160,6 +161,21 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         _verificationGeneration++;
         _clearIdentityProof();
         _userId.value = null;
+        // OST-059: the SDK publishes a failed deep-link code exchange (a foreign
+        // or malformed callback link, a missing PKCE verifier) as an AuthException
+        // on this stream. That says nothing about the session that is already
+        // open, so it must not close the account gate: let the server decide
+        // (getUser). A sound session ends verified; an unreachable or
+        // contradicting server ends honestly unavailable. Network errors
+        // (AuthRetryableFetchException), non-auth errors and a signed-out device
+        // keep the old behaviour exactly.
+        if (_client.auth.currentUser != null && isCallbackAuthError(error)) {
+          _phase.value = MotionIdentityPhase.verifying;
+          _notifyIdentityVerification();
+          if (_disposed) return;
+          unawaited(_verifyWithoutUnhandledError());
+          return;
+        }
         _phase.value = _client.auth.currentUser == null
             ? MotionIdentityPhase.signedOut
             : MotionIdentityPhase.unavailable;
