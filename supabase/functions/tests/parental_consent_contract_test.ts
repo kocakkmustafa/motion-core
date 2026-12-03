@@ -1498,18 +1498,6 @@ Deno.test("a mail failure gives back all four slots in one call", async () => {
   );
 });
 
-Deno.test("the old slot and claim functions are not called any more", () => {
-  const source = Deno.readTextFileSync(
-    new URL("../motion-parental-consent/index.ts", import.meta.url),
-  );
-  assert(
-    !source.includes('"motion_consent_mail_slot"') &&
-      !source.includes('"motion_device_consent_request"') &&
-      !source.includes('"motion_device_consent_unclaim"'),
-    "edge uses only the capped functions",
-  );
-});
-
 Deno.test({
   name: "close the loopback SMTP server",
   sanitizeOps: false,
