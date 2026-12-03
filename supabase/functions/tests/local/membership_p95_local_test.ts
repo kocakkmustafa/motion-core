@@ -155,13 +155,26 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
       for (let i = 0; i < USERS; i++) users.push(await seedUser(rowCount));
       guard.calls.clear();
       const latencies: number[] = [];
-      await Promise.all(users.map(async (user) => {
+      const samples: { ms: number; user: number; call: number }[] = [];
+      await Promise.all(users.map(async (user, u) => {
         for (let n = 0; n < CALLS_PER_USER; n++) {
           await makeStale(user); // outside the timing
-          latencies.push(await timedCall(user));
+          const ms = await timedCall(user);
+          latencies.push(ms);
+          samples.push({ ms, user: u, call: n });
         }
       }));
       latencies.sort((a, b) => a - b);
+      // Diagnostics: which calls are the slow ones (cold first calls would show
+      // as call 0 of each user; a noisy machine as scattered calls).
+      samples.sort((a, b) => b.ms - a.ms);
+      console.log(
+        `rows ${rowCount} slowest: ${
+          samples.slice(0, 6).map((s) =>
+            `${s.ms.toFixed(0)}ms(u${s.user}#${s.call})`
+          ).join(" ")
+        }`,
+      );
       const calls = USERS * CALLS_PER_USER;
       const lookups = (guard.calls.get(PLAY) ?? 0) / calls;
       const p95 = percentile(latencies, 0.95);
