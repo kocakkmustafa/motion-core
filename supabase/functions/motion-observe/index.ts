@@ -1,0 +1,72 @@
+import { createClient } from "npm:@supabase/supabase-js@2.117.1";
+import {
+  DEVICE_LIMIT_PER_DAY,
+  GLOBAL_LIMIT_PER_DAY,
+  observationResponse,
+  parseObservation,
+  readBoundedBody,
+} from "../_shared/motion_observation.ts";
+
+// Observation channel (OST-133; client half OST-007). A device without an
+// account sends one event: a product counter, or a crash (error class + the
+// application's own stack frames). No bearer token (verify_jwt = false): the
+// app has no session when it fails. Everything is validated against a closed
+// vocabulary first (_shared/motion_observation.ts); the database CHECK
+// constraints are the second gate. Nothing of the request is echoed back, no
+// request value is logged, and no address of the sender is read or stored.
+//
+// Ceilings per UTC day, taken in the same transaction as the write: per
+// device (a digest of the install marker with the day's salt, never stored)
+// and global. At a ceiling the answer is 429 and nothing is written. When the
+// limiter or the database fails the answer is 503 and the event is LOST
+// (fail-closed): this channel is not on the payment or learning path.
+// Known limit: an attacker can make up install markers, so the global ceiling
+// is what bounds the table; when it is full, genuine events are refused until
+// the next UTC day.
+
+Deno.serve(async (request: Request) => {
+  const now = new Date();
+  if (request.method !== "POST") {
+    return Response.json({ error: "method_not_allowed" }, {
+      status: 405,
+      headers: { Allow: "POST" },
+    });
+  }
+  const raw = await readBoundedBody(request);
+  if (raw === "too_large") return observationResponse("too_large", now);
+  const parsed = parseObservation(raw);
+  if (!parsed.ok) {
+    return Response.json({ error: parsed.error }, { status: parsed.status });
+  }
+  const url = Deno.env.get("SUPABASE_URL");
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !serviceKey) return observationResponse("unavailable", now);
+  const admin = createClient(url, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const observation = parsed.observation;
+  const crash = observation.kind === "crash";
+  const { data, error } = await admin.rpc("motion_observation_record", {
+    p_device_token: parsed.deviceToken,
+    p_day: now.toISOString().slice(0, 10),
+    p_device_limit: DEVICE_LIMIT_PER_DAY,
+    p_global_limit: GLOBAL_LIMIT_PER_DAY,
+    p_app_version: observation.appVersion,
+    p_platform: observation.platform,
+    p_kind: observation.kind,
+    p_counter_name: crash ? null : observation.counterName,
+    p_error_class: crash ? observation.errorClass : null,
+    p_frames: crash ? observation.frames : null,
+  });
+  if (error) {
+    // One line, no data: the class of the failure only.
+    console.error(JSON.stringify({
+      event: "motion_observation_failed",
+      code: typeof error.code === "string" ? error.code : "unknown",
+    }));
+    return observationResponse("unavailable", now);
+  }
+  if (data === "ok") return observationResponse("ok", now);
+  if (data === "limit") return observationResponse("limit", now);
+  return observationResponse("unavailable", now);
+});
