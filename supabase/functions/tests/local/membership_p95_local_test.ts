@@ -371,6 +371,7 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
         [];
       requestLog.length = 0;
       const roundStart = performance.now();
+      const wallStart = new Date().toISOString().slice(11, 23); // UTC, for the database sampler
       const stopProbes = startProbes(roundStart);
       // allSettled, not all: every worker finishes before the users are deleted
       // (no call against a deleted user), and the first real error is rethrown.
@@ -384,7 +385,11 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
           samples.push({ ms, user: u, call: n, at });
         }
       }));
-      console.log(`rows ${rowCount} ${await stopProbes()}`);
+      console.log(
+        `rows ${rowCount} window ${wallStart}Z - ${
+          new Date().toISOString().slice(11, 23)
+        }Z (UTC); ${await stopProbes()}`,
+      );
       for (const outcome of outcomes) {
         if (outcome.status === "rejected") throw outcome.reason;
       }
