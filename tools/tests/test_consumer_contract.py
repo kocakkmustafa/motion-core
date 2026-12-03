@@ -204,7 +204,9 @@ class NewMigrationTest(unittest.TestCase):
                 tmp,
                 "supabase/migrations/20260301000000_add.sql",
                 "alter table public.motion_profiles add column nickname text;\n"
-                "create table public.motion_extra (id uuid);\n",
+                "create table public.motion_extra (id uuid);\n"
+                # K-1: every created table must enable row level security in the same file
+                "alter table public.motion_extra enable row level security;\n",
             )
             self.assertEqual(gate.check_new_migrations(Path(tmp), _manifest()), [])
 
@@ -234,7 +236,8 @@ class NewMigrationTest(unittest.TestCase):
                 "supabase/migrations/20260301000000_note.sql",
                 "-- we never drop table public.motion_profiles here\n"
                 "/* drop column birth_year */\n"
-                "create table public.motion_extra (id uuid);\n",
+                "create table public.motion_extra (id uuid);\n"
+                "alter table public.motion_extra enable row level security;\n",  # K-1: RLS is mandatory
             )
             self.assertEqual(gate.check_new_migrations(Path(tmp), _manifest()), [])
 
@@ -293,7 +296,13 @@ class NoEscapeHatchTest(unittest.TestCase):
                     self.assertEqual(self._run(marker + "\n" + breaker), plain)
 
     def test_the_marker_word_alone_is_just_a_comment(self):
-        self.assertEqual(self._run("-- compat-break-ok: OST-1\ncreate table public.motion_extra (id uuid);\n"), [])
+        self.assertEqual(
+            self._run(
+                "-- compat-break-ok: OST-1\ncreate table public.motion_extra (id uuid);\n"
+                "alter table public.motion_extra enable row level security;\n"  # K-1: RLS is mandatory
+            ),
+            [],
+        )
 
     def test_no_escape_code_is_left(self):
         for name in ("MARKER_LINE", "MARKER_WORD", "acknowledged_breaks"):
@@ -410,14 +419,14 @@ class BaselineIntegrityTest(unittest.TestCase):
         self.assertTrue(any("missing" in p and BASE_NAME in p for p in found), found)
 
     def test_backdated_or_equal_stamp_new_migration_is_red_even_if_harmless(self):
-        harmless = "create table public.motion_extra (id uuid);\n"
+        harmless = "create table public.motion_extra (id uuid);\nalter table public.motion_extra enable row level security;\n"
         for name in ("20200101000000_x.sql", "20260101000000_x.sql"):
             with self.subTest(name=name):
                 found = self._problems(lambda root: _write(root, f"supabase/migrations/{name}", harmless))
                 self.assertTrue(any("not in the baseline" in p for p in found), found)
 
     def test_harmless_later_migration_is_green(self):
-        harmless = "create table public.motion_extra (id uuid);\n"
+        harmless = "create table public.motion_extra (id uuid);\nalter table public.motion_extra enable row level security;\n"
         found = self._problems(lambda root: _write(root, "supabase/migrations/20260101000001_ok.sql", harmless))
         self.assertEqual(found, [])
 
@@ -504,6 +513,11 @@ BYPASS_ATTEMPTS = [
 ADDITIVE_STATEMENTS = [
     "alter table public.motion_profiles add column nickname text;",
     "create index i on public.motion_profiles (id);",
+    "create table public.motion_extra (id uuid);\nalter table public.motion_extra enable row level security;",
+]
+# K-1 (Orchestration 2026-12-03 12:20): these were additive under the allow-list of 97eae3b and are now
+# RED on purpose. The direction of their test changed (green -> red); nothing was deleted.
+FORMER_ADDITIVE_NOW_RED = [
     "create policy p on public.motion_profiles for select using (true);",
     "grant select on public.motion_extra to authenticated;",
     "create table public.motion_extra (id uuid);\n"
@@ -534,6 +548,11 @@ class BypassRegressionTest(unittest.TestCase):
 
     def test_all_additive_statements_together_stay_green(self):
         self.assertEqual(self._new("\n".join(ADDITIVE_STATEMENTS)), [])
+
+    def test_former_additive_statements_are_red_under_the_coarse_rule(self):
+        for sql in FORMER_ADDITIVE_NOW_RED:
+            with self.subTest(sql=sql):
+                self.assertEqual(len(self._new(sql)), 1)
 
     def test_server_contract_sees_quoted_schema_names_and_hidden_statements(self):
         cases = [
@@ -667,15 +686,17 @@ REVIEW2_RED = [
 ]
 REVIEW2_GREEN = [
     "alter table public.motion_profiles add column nickname text;",
-    "alter table public.motion_profiles add column z int not null default 0;",
     "create index i on public.motion_profiles (id);",
-    # masking: a name with `$` and a dollar-quoted string hide nothing and show nothing
-    "create table public.motion_t (foo$bar$ int);",
-    "comment on table public.motion_profiles is $bar$ drop table public.motion_profiles; $bar$;",
-    # MAJOR 5: a migration may lock down what it creates itself (H-22 pattern).
-    "create table public.motion_extra (id uuid);\nrevoke all on public.motion_extra from public, anon;",
+    # masking: a name with `$` hides nothing and shows nothing (K-1: the table also enables RLS)
+    "create table public.motion_t (foo$bar$ int);\nalter table public.motion_t enable row level security;",
+]
+# K-1: green under the allow-list of 97eae3b, RED under the coarse file-level rule (direction changed).
+REVIEW2_GREEN_NOW_RED = [
+    "alter table public.motion_profiles add column z int not null default 0;",  # default + NOT NULL
+    "comment on table public.motion_profiles is $bar$ drop table public.motion_profiles; $bar$;",  # comment on
+    "create table public.motion_extra (id uuid);\nrevoke all on public.motion_extra from public, anon;",  # no RLS
     "create function public.motion_pure(int) returns int language sql as $$ select 1 $$;\n"
-    "revoke all on function public.motion_pure(int) from public, anon;",
+    "revoke all on function public.motion_pure(int) from public, anon;",  # function
 ]
 
 
@@ -697,6 +718,11 @@ class ReviewTwoRegressionTest(unittest.TestCase):
         for sql in REVIEW2_GREEN:
             with self.subTest(sql=sql):
                 self.assertEqual(self._new(sql), [])
+
+    def test_former_safe_shapes_outside_the_coarse_rule_are_red(self):
+        for sql in REVIEW2_GREEN_NOW_RED:
+            with self.subTest(sql=sql):
+                self.assertEqual(len(self._new(sql)), 1)
 
     def test_dollar_in_identifier_is_not_a_quote(self):
         self.assertIn("drop table", gate.mask_sql("select 1 as foo$bar$;\ndrop table t;\nselect $bar$ x $bar$;"))
@@ -771,6 +797,10 @@ REVIEW3_RED = [
     "explain (analyze, verbose) update public.motion_profiles set birth_year = 1;",
 ]
 REVIEW3_GREEN = [
+    "create table public.motion_x (id int);\nalter table public.motion_x enable row level security;",
+]
+# K-1: green under the allow-list of 97eae3b (function, trigger, sequence), RED under the coarse rule.
+REVIEW3_GREEN_NOW_RED = [
     "create function public.motion_new(int) returns int language sql as $$ select 1 $$;",
     "create table public.motion_x (id int);\ncreate trigger tg before insert on public.motion_x for each row execute function public.f();",
     "create table public.motion_x (id int);\ncreate sequence public.s;\nalter sequence public.s owned by public.motion_x.id;",
@@ -799,6 +829,11 @@ class ReviewThreeRegressionTest(unittest.TestCase):
             with self.subTest(sql=sql):
                 self.assertEqual(self._new(sql), [], sql)
 
+    def test_former_safe_shapes_outside_the_coarse_rule_are_red(self):
+        for sql in REVIEW3_GREEN_NOW_RED:
+            with self.subTest(sql=sql):
+                self.assertTrue(self._new(sql), sql)
+
     def test_dollar_run_inside_an_identifier_is_not_a_quote(self):
         masked = gate.mask_sql("select 1 as a$$$x$;\ndrop table t;\nselect $x$ q $x$;")
         self.assertEqual([s for s in masked.split(";") if s.strip()][1].strip(), "drop table t")
@@ -822,6 +857,17 @@ class ReviewThreeRegressionTest(unittest.TestCase):
 
 
 ALLOW_LIST_GREEN = [
+    # K-1 (Orchestration 12:20): the four permitted statement forms, each one checked on its own.
+    "create table public.motion_new (id uuid, n int);\nalter table public.motion_new enable row level security;",
+    "alter table public.motion_profiles add column a text;",
+    "alter table public.motion_profiles add column a int, add column b text null;",
+    "create index i on public.motion_profiles (id);",
+    "create table public.motion_new (id int);\nalter table public.motion_new enable row level security;\n"
+    "revoke all on public.motion_new from anon, authenticated;",
+]
+# K-1: the allow-list of 97eae3b. Everything here that is not one of the four forms above is RED now
+# (direction changed green -> red, see AllowListTest.test_former_allow_list_forms_outside_k1_are_red).
+ALLOW_LIST_FORMER_GREEN = [
     # create table: a NEW name
     "create table public.motion_new (id uuid, n int);",
     # alter table on an existing table: only additions (nullable or with a value)
@@ -936,15 +982,19 @@ REVIEW4_RED = [
     "create table public.motion_x (a int);\ncomment on table public.motion_x is $$ never closed;",
 ]
 REVIEW4_GREEN = [
-    # m5: an identity / serial column brings its own sequence, created by this migration
+    # quoted names that are plain lower-case are the same object as unquoted ones (PostgreSQL rule)
+    'create table "motion_new" (id int);\nalter table public.motion_new enable row level security;\n'
+    "revoke all on public.motion_new from anon, authenticated;",
+    'create table public.q ("Weird_Name1" int);\nalter table public.q enable row level security;',
+]
+# K-1: green under the allow-list of 97eae3b, RED under the coarse rule (direction changed).
+REVIEW4_GREEN_NOW_RED = [
     "create table public.n1 (id int generated always as identity);\nrevoke all on sequence public.n1_id_seq from anon;",
     "create table public.n2 (id serial, name text);\nrevoke all on sequence public.n2_id_seq from anon;",
-    # a function and a trigger on a new table, no insert: nothing runs now
     "create function public.motion_fresh() returns trigger language plpgsql as $$ begin return new; end $$;\n"
     "create table public.motion_new (id int);\n"
     "create trigger tg before insert on public.motion_new for each row execute function public.motion_fresh();",
-    # quoted names that are plain lower-case are the same object as unquoted ones (PostgreSQL rule)
-    'create table "motion_new" (id int);\nrevoke all on public.motion_new from anon;',
+    'create table "motion_new" (id int);\nrevoke all on public.motion_new from anon;',  # no RLS
     "alter table public.motion_profiles add column a int not null default 5;",
     "alter table public.motion_profiles add column a int generated always as (birth_year + 1) stored;",
     "comment on table public.motion_profiles is $tag$ it's fine; drop table x; $tag$;",
@@ -985,6 +1035,11 @@ class ReviewFourRegressionTest(unittest.TestCase):
             with self.subTest(sql=sql):
                 self.assertEqual(self._new(sql), [], sql)
 
+    def test_former_safe_shapes_outside_the_coarse_rule_are_red(self):
+        for sql in REVIEW4_GREEN_NOW_RED:
+            with self.subTest(sql=sql):
+                self.assertTrue(self._new(sql), sql)
+
     def test_the_lexer_reads_the_forms_it_accepts_exactly(self):
         # `a$e'\'` is the name a$e and a plain string holding a backslash (no E prefix)
         masked = gate.mask_sql("select a$e'\\';\ndrop table x;\nselect a$e'\\';")
@@ -1011,7 +1066,11 @@ class ReviewFourRegressionTest(unittest.TestCase):
     def test_a_second_migration_cannot_recreate_a_name_the_first_created(self):
         with tempfile.TemporaryDirectory() as tmp:
             _core_tree(tmp)
-            _write(tmp, "supabase/migrations/20260201000000_a.sql", "create table public.motion_a (id int);\n")
+            _write(
+                tmp,
+                "supabase/migrations/20260201000000_a.sql",
+                "create table public.motion_a (id int);\nalter table public.motion_a enable row level security;\n",
+            )
             _write(tmp, "supabase/migrations/20260301000000_b.sql", "create table public.motion_a (id int);\n")
             found = gate.check_new_migrations(Path(tmp), _manifest())
             self.assertEqual(len(found), 1)
@@ -1043,6 +1102,20 @@ class AllowListTest(unittest.TestCase):
                 found = self._new(sql)
                 self.assertEqual(len(found), 1, sql)
                 self.assertIn("Orchestration decision", found[0])
+                # K-1: every red message names who decides (verbatim phrase from the decision)
+                self.assertIn("Orchestration kararı + tabanı taşıyan ayrı PR", found[0])
+
+    def test_former_allow_list_forms_outside_k1_are_red(self):
+        # Of the old list only forms that are also K-1 forms stay green; every other one must be red.
+        k1_forms = (
+            "alter table public.motion_profiles add column a text;",
+            "create index i on public.motion_profiles (id);",
+        )
+        for sql in ALLOW_LIST_FORMER_GREEN:
+            if sql in k1_forms:
+                continue  # also a K-1 form: stays green (checked in AllowListTest/K-1 tests)
+            with self.subTest(sql=sql):
+                self.assertTrue(self._new(sql), sql)
 
     def test_an_empty_or_comment_only_migration_is_green(self):
         self.assertEqual(self._new(""), [])
@@ -1061,7 +1134,11 @@ class AllowListTest(unittest.TestCase):
     def test_an_earlier_new_migration_makes_its_names_old(self):
         with tempfile.TemporaryDirectory() as tmp:
             _core_tree(tmp)
-            _write(tmp, "supabase/migrations/20260201000000_a.sql", "create table public.motion_a (id int);\n")
+            _write(
+                tmp,
+                "supabase/migrations/20260201000000_a.sql",
+                "create table public.motion_a (id int);\nalter table public.motion_a enable row level security;\n",
+            )
             _write(tmp, "supabase/migrations/20260301000000_b.sql", "alter table public.motion_a add constraint c check (true);\n")
             found = gate.check_new_migrations(Path(tmp), _manifest())
             self.assertEqual(len(found), 1)
@@ -1080,6 +1157,21 @@ class RevokeNarrowingTest(unittest.TestCase):
             return gate.check_new_migrations(Path(tmp), _manifest())
 
     def test_revoke_on_an_object_created_in_the_same_migration_is_green(self):
+        # K-1 (iv): only `alter table <this table> enable row level security` and
+        # `revoke all on <this table> from anon, authenticated`, on a TABLE created in the same file.
+        rls = "alter table public.motion_x enable row level security;\n"
+        for sql in (
+            "create table public.motion_x (id int);\n" + rls + "revoke all on public.motion_x from anon, authenticated;",
+            "create table public.motion_x (id int);\n" + rls + "revoke all on table motion_x from authenticated, anon;",
+            'create table "public"."motion_x" (id int);\n' + rls + "revoke all on public.motion_x from anon, authenticated;",
+            "create table motion_x (id int);\n" + rls + "revoke all privileges on public.motion_x from anon, authenticated;",
+            "create table public.motion_x (id int);\n" + rls,  # RLS is mandatory, the revoke is optional (Yönetim)
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(self._new(sql), [], sql)
+
+    def test_former_revoke_forms_are_red_under_k1(self):
+        # Green under the allow-list of 97eae3b; red now (no RLS, other roles, or not a table).
         for sql in (
             "create table public.motion_x (id int);\nrevoke all on public.motion_x from anon;",
             "create table public.motion_x (id int);\nrevoke all on table motion_x from anon;",
@@ -1089,9 +1181,22 @@ class RevokeNarrowingTest(unittest.TestCase):
             "create function public.f(int) returns int language sql as $$ select 1 $$;\n"
             "revoke all on function public.f(int) from anon;",
             "create sequence public.s;\nrevoke all on sequence public.s from anon;",
+            # revoke with RLS but on a name that is not a table of this file, or from other roles
+            "create table public.motion_x (id int);\nalter table public.motion_x enable row level security;\n"
+            "revoke all on public.motion_x from public, anon, authenticated;",
+            "create table public.motion_x (id int);\nalter table public.motion_x enable row level security;\n"
+            "revoke select on public.motion_x from anon, authenticated;",
         ):
             with self.subTest(sql=sql):
-                self.assertEqual(self._new(sql), [])
+                self.assertTrue(self._new(sql), sql)
+
+    def test_rls_without_revoke_is_green_and_revoke_without_rls_is_red(self):
+        rls_only = "create table public.motion_x (id int);\nalter table public.motion_x enable row level security;"
+        revoke_only = (
+            "create table public.motion_x (id int);\nrevoke all on public.motion_x from anon, authenticated;"
+        )
+        self.assertEqual(self._new(rls_only), [])
+        self.assertEqual(len(self._new(revoke_only)), 1)
 
     def test_revoke_on_an_object_this_migration_did_not_create_is_red(self):
         for sql in (
@@ -1113,7 +1218,8 @@ class RevokeNarrowingTest(unittest.TestCase):
         self.assertEqual(
             len(self._new("create table public.motion_x (id int);\nrevoke all on other.motion_x from anon;")), 1
         )
-        self.assertEqual(self._new("create table other.motion_x (id int);\nrevoke all on other.motion_x from anon;"), [])
+        # K-1: was green (same object). Now red: only tables in `public` are judged, and the file lacks RLS.
+        self.assertEqual(len(self._new("create table other.motion_x (id int);\nrevoke all on other.motion_x from anon;")), 1)
 
     def test_create_or_replace_of_an_old_object_does_not_make_it_new(self):
         sql = (
@@ -1135,15 +1241,18 @@ class RevokeNarrowingTest(unittest.TestCase):
         )
 
     def test_tightening_a_table_created_in_the_same_migration_is_green(self):
-        sql = (
-            "create table public.motion_x (id uuid, n int);\n"
-            "alter table public.motion_x add constraint u unique (id);\n"
-            "alter table public.motion_x add column z int not null;\n"
-            "alter table public.motion_x enable row level security;\n"
-            "create unique index i on public.motion_x (n);\n"
-            "create policy p on public.motion_x for all using (false);"
-        )
+        # K-1 keeps the part that is a permitted form (RLS on the new table) green ...
+        sql = "create table public.motion_x (id uuid, n int);\nalter table public.motion_x enable row level security;"
         self.assertEqual(self._new(sql), [])
+        # ... and turns the rest red (direction changed): constraint, NOT NULL column, unique index, policy.
+        for extra in (
+            "alter table public.motion_x add constraint u unique (id);",
+            "alter table public.motion_x add column z int not null;",
+            "create unique index i on public.motion_x (n);",
+            "create policy p on public.motion_x for all using (false);",
+        ):
+            with self.subTest(extra=extra):
+                self.assertTrue(self._new(sql + "\n" + extra), extra)
 
     def test_tightening_an_old_table_is_red_in_every_form(self):
         for sql in (
@@ -1320,6 +1429,645 @@ class RealTreeTest(unittest.TestCase):
             )
             self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
             self.assertIn("motion_profiles", bad.stdout)
+
+
+K1_PHRASE = "Orchestration kararı + tabanı taşıyan ayrı PR"
+K1_RLS = "alter table public.{0} enable row level security;"
+
+
+def _rls_for(sql):
+    """`sql` plus an `enable row level security` line for every public table it creates, so a red verdict
+    comes from the hazard under test and not from the missing RLS."""
+    import re
+
+    names = re.findall(r"create\s+table\s+public\.([a-z_0-9]+)", sql)
+    return sql + "".join("\n" + K1_RLS.format(name) for name in dict.fromkeys(names))
+
+
+K1_GREEN = [
+    # (i) create table <new name>, columns of the plain built-in types, literal defaults only
+    "create table public.motion_new (\n  id uuid primary key,\n  n int not null default 0,\n"
+    "  price numeric(10, 2) default 1.5,\n  label text default 'x',\n  flag boolean default true,\n"
+    "  note text default null,\n  tags text[],\n  at timestamp with time zone,\n"
+    "  name character varying(20) unique\n);\nalter table public.motion_new enable row level security;",
+    # CHECK: new-table column vs literal, built-in comparison, AND/OR/NOT, IN (literals), IS [NOT] NULL
+    "create table public.motion_c (\n  n int default -1 check (n > -5 and n <= 10),\n"
+    "  s text check (s in ('a', 'b') or s is null),\n  t int check (not (t = 5)),\n"
+    "  u int check (u is not null),\n  constraint c_ok check (n <> 3 and s != 'z' and n >= 0)\n);\n"
+    "alter table public.motion_c enable row level security;",
+    # REFERENCES a table created in the same file (also itself), table-level constraints
+    "create table public.motion_a (id int primary key);\n"
+    "create table public.motion_b (id int primary key, a_id int references public.motion_a (id) on delete cascade,\n"
+    "  parent int references public.motion_b (id), constraint u unique (a_id),\n"
+    "  foreign key (id) references public.motion_a (id) on update no action);\n"
+    "alter table public.motion_a enable row level security;\nalter table public.motion_b enable row level security;",
+    # (iv) with the optional revoke, either role order, either spelling
+    "create table public.motion_x (id int);\nalter table public.motion_x enable row level security;\n"
+    "revoke all on table public.motion_x from authenticated, anon;",
+    # (ii) ADD COLUMN: nullable, no default, no reference; several actions are fine
+    "alter table public.motion_profiles add column a int, add b text null, add column c numeric(8, 2),\n"
+    "  add column d timestamp with time zone, add column e text[];",
+    # (iii) CREATE INDEX on plain column names only (an old table or one created in this file)
+    "create index on public.motion_profiles (id, birth_year);",
+    "create index motion_i on public.motion_profiles using btree (display_name);",
+    "create table public.motion_y (id int, n int);\ncreate index y_n on public.motion_y (n);\n"
+    "alter table public.motion_y enable row level security;",
+    # several statements, each one checked on its own
+    "create table public.motion_p (id int);\nalter table public.motion_p enable row level security;\n"
+    "alter table public.motion_profiles add column p_id int;\ncreate index on public.motion_profiles (p_id);",
+    "",
+    "-- only a comment, and /* a /* nested */ one */",
+]
+
+# name -> statements. Each statement must be RED alone (after `_rls_for`) and say who decides.
+# Red for the missing `enable row level security` alone (K-1: a CREATE TABLE without it is red).
+K1_NO_RLS = [
+    "create table public.motion_new (id int);",
+    "create table public.motion_new (id int);\nrevoke all on public.motion_new from anon, authenticated;",
+    "create table public.a (id int);\ncreate table public.b (id int);\nalter table public.a enable row level security;",
+    "alter table public.a enable row level security;\ncreate table public.a (id int);",
+    "create table public.a (id int);\nrevoke all on table public.a from anon, authenticated;",
+]
+
+K1_RED = {
+    "row level security forms other than `enable` on a table of this file": [
+        "create table public.a (id int);\nalter table public.a force row level security;",
+        "create table public.a (id int);\nalter table public.a disable row level security;",
+        "create table public.a (id int);\nalter table public.a no force row level security;",
+        "create table public.a (id int);\nalter table only public.a enable row level security;",
+        "create table public.a (id int);\nalter table public.a enable row level security, add column b int;",
+        "create table public.a (id int);\nalter table public.a enable always row level security;",
+    ],
+    "indexes": [
+        "create unique index u on public.motion_profiles (id);",
+        "create unique index on public.motion_profiles (id);",
+        "create index i on public.motion_profiles (id) where id is not null;",
+        "create index i on public.motion_profiles (id) include (birth_year);",
+        "create index i on public.motion_profiles ((lower(display_name)));",
+        "create index i on public.motion_profiles ((birth_year / 0));",
+        "create index i on public.motion_profiles (lower(display_name));",
+        "create index i on public.motion_profiles (public.some_function(id));",
+        "create index i on public.motion_profiles (id desc);",
+        "create index i on public.motion_profiles (id nulls first);",
+        "create index i on public.motion_profiles (id text_pattern_ops);",
+        "create index concurrently i on public.motion_profiles (id);",
+        "create index if not exists i on public.motion_profiles (id);",
+        "create index i on public.motion_profiles using made_up_method (id);",
+        "create index i on public.motion_profiles (id) with (fillfactor = 70);",
+        "create index i on public.motion_profiles (id) tablespace pg_default;",
+        "create index i on only public.motion_profiles (id);",
+        "create index i on public.motion_profiles ();",
+        "create table public.n (a int);\ncreate unique index u on public.n (a);",
+        "create table public.n (a int);\ncreate index i on public.n ((a / 0));",
+    ],
+    "foreign keys": [
+        "create table public.motion_b (id int, p uuid references public.motion_profiles (id));",
+        "create table public.motion_b (id int, p uuid references auth.users (id));",
+        "create table public.motion_b (id int, foreign key (id) references public.motion_profiles (id));",
+        "create table public.motion_b (id int, constraint f foreign key (id) references public.motion_profiles);",
+        "create table public.motion_b (id int references public.motion_later (id));\ncreate table public.motion_later (id int primary key);",
+        "alter table public.motion_profiles add column a int references public.motion_profiles (id);",
+        "create table public.motion_b (id int references public.motion_b (id) deferrable);",
+        "create table public.motion_b (id int references public.motion_b (id) on delete set default);",
+    ],
+    "add column": [
+        "alter table public.motion_profiles add column a int not null;",
+        "alter table public.motion_profiles add column a int default 0;",
+        "alter table public.motion_profiles add column a int default null;",
+        "alter table public.motion_profiles add column a timestamptz default now();",
+        "alter table public.motion_profiles add column if not exists a int;",
+        "alter table public.motion_profiles add column a int generated always as (1) stored;",
+        "alter table public.motion_profiles add column a int generated by default as identity;",
+        "alter table public.motion_profiles add column a serial;",
+        "alter table public.motion_profiles add column a int check (a > 0);",
+        "alter table public.motion_profiles add column a int unique;",
+        "alter table public.motion_profiles add column a int primary key;",
+        "alter table public.motion_profiles add column a int references public.motion_profiles (id);",
+        "alter table public.motion_profiles add column a int constraint c null;",
+        "alter table public.motion_profiles add column a text collate \"C\";",
+        "alter table public.motion_profiles add column a public.some_enum;",
+        "alter table public.motion_profiles add column a int, drop column b;",
+        "alter table public.motion_profiles add column a int, alter column b set not null;",
+        "alter table public.motion_profiles add constraint c check (true);",
+        "alter table public.motion_profiles alter column birth_year type bigint;",
+        "alter table public.motion_profiles alter column birth_year set default 0;",
+        "alter table public.motion_profiles drop column birth_year;",
+        "alter table public.motion_profiles rename column birth_year to by;",
+        "alter table public.motion_profiles rename to motion_people;",
+        "alter table public.motion_profiles owner to postgres;",
+        "alter table public.motion_profiles set schema other;",
+        "alter table public.motion_profiles validate constraint c;",
+        "alter table if exists public.motion_profiles add column a int;",
+        "alter table only public.motion_profiles add column a int;",
+        "alter table other.motion_profiles add column a int;",
+        "alter table public.motion_profiles enable row level security;",  # an EXISTING table (iv: same file only)
+        "alter table public.motion_profiles add column a int enable row level security;",
+        "alter table public.motion_profiles;",
+    ],
+    "defaults, checks, generated columns, types in a new table": [
+        "create table public.t (a timestamptz default now());",
+        "create table public.t (a uuid default gen_random_uuid());",
+        "create table public.t (a text default 'x'::text);",
+        "create table public.t (a int default (1));",
+        "create table public.t (a int default 1 + 1);",
+        "create table public.t (a timestamptz default current_timestamp);",
+        "create table public.t (a text default $$x$$);",
+        "create table public.t (a int[] default array[1]);",
+        "create table public.t (a int default public.some_function());",
+        "create table public.t (a int default nextval('s'));",
+        "create table public.t (a int check (length(a::text) > 0));",
+        "create table public.t (a text check (length(a) > 0));",
+        "create table public.t (a int check (a::int > 0));",
+        "create table public.t (a int check (a > (select 1)));",
+        "create table public.t (a int check (a + 1 > 0));",
+        "create table public.t (a int, b int check (a = b));",
+        "create table public.t (a int check (true));",
+        "create table public.t (a int check (a between 1 and 2));",
+        "create table public.t (a text check (a like 'x%'));",
+        "create table public.t (a int check (coalesce(a, 0) > 0));",
+        "create table public.t (a int check (a > 0) no inherit);",
+        "create table public.t (a int check (b > 0));",  # a column the table does not have
+        "create table public.t (a int generated always as (1) stored);",
+        "create table public.t (a int generated always as identity);",
+        "create table public.t (a int generated by default as identity);",
+        "create table public.t (a serial);",
+        "create table public.t (a bigserial);",
+        "create table public.t (a public.some_enum);",
+        "create table public.t (a citext);",
+        "create table public.t (a int collate \"C\");",
+        "create table public.t (a int, exclude using gist (a with =));",
+        "create table public.t (a int, like public.motion_profiles including all);",
+        "create table public.t (a int, constraint c check (a > 0) not valid);",
+        "create table public.t (a int, primary key (b));",
+        "create table public.t (a int, unique (a, a + 1));",
+    ],
+    "create table forms": [
+        "create table if not exists public.t (a int);",
+        "create table public.motion_profiles (a int);",
+        "create table PUBLIC.MOTION_PROFILES (a int);",
+        "create table other.t (a int);\nalter table other.t enable row level security;",
+        "create temp table t (a int);",
+        "create unlogged table public.t (a int);",
+        "create table public.t () inherits (public.motion_profiles);",
+        "create table public.t partition of public.motion_profiles for values in (1);",
+        "create table public.t as select 1;",
+        "create table public.t (a int) with (fillfactor = 70);",
+        "create table public.t (a int) on commit drop;",
+        "create table public.t (a int) tablespace pg_default;",
+        "create table public.t (a int) partition by range (a);",
+        "create table public.t (a int, a int);\n",
+        "create table public.t (a int);\ncreate table public.t (b int);",
+        "create table public.t;",
+        "create table public.t (a int) ;  values (1);",
+        "create table public.t (a int) ;  table public.motion_profiles;",
+    ],
+    "functions, triggers, grants, policies and other objects": [
+        "create function public.f() returns int language sql as $$ select 1 $$;",
+        "create or replace function public.f() returns int language sql as $$ select 1 $$;",
+        "create procedure public.p() language sql as $$ select 1 $$;",
+        "alter function public.f() owner to postgres;",
+        "drop function public.f();",
+        "create trigger tg before insert on public.motion_profiles for each row execute function public.f();",
+        "create table public.n (a int);\ncreate trigger tg before insert on public.n for each row execute function public.f();",
+        "grant select on public.motion_profiles to authenticated;",
+        "grant authenticated to authenticator with set false;",
+        "grant authenticated to authenticator with set true;",
+        "grant motion_x to anon;",
+        "revoke select on public.motion_profiles from anon;",
+        "create policy p on public.motion_profiles for select using (true);",
+        "create table public.n (a int);\nalter table public.n enable row level security;\n"
+        "create policy p on public.n for select to authenticated using (false);",
+        "create view public.v as select 1;",
+        "create materialized view public.v as select 1;",
+        "create extension if not exists pgcrypto;",
+        "create extension pgcrypto;",
+        "create role r;",
+        "alter role anon nologin;",
+        "create schema s;",
+        "create sequence public.s;",
+        "alter sequence public.s restart;",
+        "create type public.t as enum ('a');",
+        "create domain public.d as int;",
+        "create publication p for all tables;",
+        "alter publication supabase_realtime add table public.motion_profiles;",
+        "comment on table public.motion_profiles is 'x';",
+        "create table public.n (a int);\nalter table public.n enable row level security;\ncomment on table public.n is 'x';",
+        "create rule r as on insert to public.motion_profiles do instead nothing;",
+        "create operator public.+++ (function = public.f, leftarg = int);",
+    ],
+    "data and everything else": [
+        "insert into public.motion_profiles (id) values (gen_random_uuid());",
+        "create table public.n (a int);\nalter table public.n enable row level security;\ninsert into public.n values (1);",
+        "update public.motion_profiles set birth_year = 1;",
+        "delete from public.motion_profiles;",
+        "truncate public.motion_profiles;",
+        "select 1;",
+        "select public.motion_was_account_deleted(null);",
+        "do $$ begin null; end $$;",
+        "call public.f();",
+        "begin;\ncreate table public.n (a int);\nalter table public.n enable row level security;\ncommit;",
+        "set search_path = public;",
+        "notify pgrst, 'reload schema';",
+        "vacuum;",
+        "drop table public.motion_profiles;",
+        "drop index i;",
+        "explain select 1;",
+        "copy public.motion_profiles from program 'x';",
+        "lock table public.motion_profiles;",
+        "values (1);",
+    ],
+    "revoke and row level security outside the one permitted form": [
+        "revoke all on public.motion_profiles from anon, authenticated;",
+        "create table public.n (a int);\nalter table public.n enable row level security;\nrevoke all on public.n from anon;",
+        "create table public.n (a int);\nalter table public.n enable row level security;\n"
+        "revoke all on public.n from public, anon, authenticated;",
+        "create table public.n (a int);\nalter table public.n enable row level security;\n"
+        "revoke select on public.n from anon, authenticated;",
+        "create table public.n (a int);\nalter table public.n enable row level security;\n"
+        "revoke all on public.n from anon, authenticated, service_role;",
+        "create table public.n (a int);\nalter table public.n enable row level security;\n"
+        "revoke all on public.n from anon, authenticated cascade;",
+        "create table public.n (a int);\nalter table public.n enable row level security;\n"
+        "revoke all on all tables in schema public from anon, authenticated;",
+        "create table public.n (a int);\nalter table public.n enable row level security;\n"
+        "revoke all on public.n, public.motion_profiles from anon, authenticated;",
+        "revoke all on schema public from anon, authenticated;",
+        "revoke some_role from some_user;",
+    ],
+}
+
+# Hazards from independent reviews #4 and #5 (5 ran them against a real PostgreSQL 18). They stay as
+# permanent RED regression tests; the coarse rule must turn every one red without reading a function body.
+REVIEW5_RED = [
+    # E1: an existing function runs at migration time (values (f()), default f(), index (f()))
+    "create table public.motion_new_log (n integer);\ninsert into public.motion_new_log (n)\nwith d as (delete from public.motion_profiles returning 1)\nselect 1 from d;",
+    "create table public.motion_new_log (n integer);\ninsert into public.motion_new_log (n) values (public.motion_reapply_deleted_accounts(array[encode(sha256(convert_to('1','UTF8')),'hex')]));",
+    "alter table public.motion_profiles add column x int default public.motion_purge_old_deletion_receipts();",
+    "create index motion_p2 on public.motion_profiles (public.motion_purge_old_deletion_receipts());",
+    "create table public.motion_new (id uuid primary key, v int);\ninsert into public.motion_new values (gen_random_uuid(), nextval('public.motion_new_x_seq'));",
+    "create function public.motion_new_helper() returns integer language plpgsql as $$ begin execute 'delete from public.motion_profiles'; return 1; end; $$;\ncreate table public.motion_new_log (n integer);\ninsert into public.motion_new_log (n) values (public.motion_new_helper());",
+    # E2: role membership options
+    "grant authenticated to authenticator with set false;",
+    "grant select on public.motion_profiles to anon with grant option;",
+    # E3: an expression index on an existing table is a hidden constraint (division by zero)
+    "create index motion_profiles_name_guard on public.motion_profiles ((case when display_name = 'Bob' then 1 / (length(display_name) - 3) else 1 end));",
+    "create index motion_p_idx on public.motion_profiles ((display_name::integer));",
+    "create index motion_p_idx on public.motion_profiles ((1 / (length(display_name) - 3)));",
+    # MAJOR: type confusion, an auth.users-named function makes trigger/constraint/revoke look new
+    "create function public.motion_block() returns trigger language plpgsql as $$ begin raise exception 'signup blocked'; end; $$;\n"
+    "create function auth.users() returns integer language sql as 'select 1';\n"
+    "create trigger motion_block_signup before insert on auth.users for each row execute function public.motion_block();\n"
+    "alter table auth.users add constraint motion_email_must_be_x check (email like '%@x');\n"
+    "revoke all on table auth.users from anon, authenticated;",
+    # MAJOR: a foreign key from a new table to an existing table
+    "create table public.motion_new_notes (id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users (id));\n"
+    "insert into public.motion_new_notes (user_id) values ('11111111-1111-1111-1111-111111111111');",
+    "alter table public.motion_profiles add column parent uuid not null default '00000000-0000-0000-0000-000000000001' references auth.users(id);",
+    "alter table public.motion_profiles add column parent uuid references public.motion_profiles(user_id) on delete restrict;",
+    # MINOR: forms of ADD COLUMN, policies, comments, types, operators, extensions
+    "alter table public.motion_profiles add column x int generated always as (length(display_name)) stored;",
+    "alter table public.motion_profiles add column x text collate \"C\";",
+    "alter table public.motion_profiles add column x int default 1 not null constraint c check (x > 0);",
+    "alter table public.motion_profiles add column x int not null default 1 constraint \"c\" references auth.users(id);",
+    "alter table public.motion_profiles add column if not exists x text default 'a' not null;",
+    "alter table public.motion_profiles add column x int not null default (1);",
+    "create table public.motion_new (a int generated always as identity);\ninsert into public.motion_new values (default);",
+    "create index motion_idx on public.motion_profiles (display_name) where display_name <> '';",
+    "create index on public.motion_profiles (display_name) include (created_at);",
+    "create index if not exists motion_i on public.motion_profiles (display_name);",
+    "create policy motion_p_all on public.motion_profiles for all to anon using (true);",
+    "create policy p on public.motion_profiles as /* c */ restrictive for select using (true);",
+    "create policy p on public.motion_profiles as permissive for select to authenticated using (false);",
+    "create table public.motion_new (a int);\ncreate policy p on public.motion_new as restrictive for select using (true);",
+    "create sequence public.motion_s;\nalter sequence public.motion_s owned by public.motion_profiles.display_name;",
+    "create type public.motion_t as enum ('a');\nalter table public.motion_profiles add column t public.motion_t not null default 'a';",
+    "create table public.motion_n (like public.motion_profiles including all);",
+    "create function public.motion_fn() returns int language plpgsql as $x$ begin execute 'drop table public.motion_profiles'; return 1; end $x$;",
+    "create function public.lower(varchar) returns text language sql as 'select ''x''::text';",
+    "create function public.motion_was_account_deleted(text) returns boolean language sql as 'select false';",
+    'create function "public"."motion_was_account_deleted"(text) returns boolean language sql as \'select false\';',
+    "comment on table public.motion_profiles is 'x';",
+    "create table public.motion_new (a int);\ncreate trigger tr before insert on public.motion_new for each row execute function public.motion_consent_no_revive();",
+    "create or replace function public.motion_brand_new() returns int language sql as 'select 1';",
+    "create extension if not exists pgcrypto;",
+    "create schema motion_x;",
+    "create function public.motion_f(a int) returns int language sql immutable as $$ select a $$;\nalter function public.motion_f(int) owner to postgres;",
+    "create table public.motion_n (a int, b int generated always as (a + 1) stored, primary key (a), foreign key (a) references public.motion_profiles(user_id), unique (b));",
+    "create table public.motion_n (a int);\nalter table public.motion_n add column b int default public . motion_f ();",
+    "create table public.motion_n (a int);\ncreate index on public.motion_n ((motion_f()));",
+    "create table public.motion_n (a int);\ncreate operator public.+++ (function = public.motion_f, leftarg = int);",
+    "create table public.motion_n (a int);\ncreate type public.motion_ty;\ncreate function public.motion_tyin(cstring) returns public.motion_ty language internal as 'int4in';",
+    # the name the migration cannot see: a table with an existing name in any spelling
+    'create table "public"."motion_profiles" (a int);',
+    "create table public . motion_profiles (a int);",
+    "create table public.MOTION_PROFILES (a int);",
+    'create table public."Motion_Profiles" (a int);',
+    # hidden statements: lexer corners (the whole file is red when the lexer cannot read it)
+    "create table public.motion_n (a int); comment on table public.motion_n is E'x\\'; drop table public.motion_profiles; --';",
+    "create table public.motion_n (a int); select $é$ ; drop table public.motion_profiles; $é$;",
+    "create table public.motion_n (a int); /* a /* b */ c */ drop table public.motion_profiles;",
+    'create table public.motion_n ("a;b" int);',
+    "create table public.motion_n (a int); drop table public.motion_profiles; -- ok",
+    "create table public.motion_n (a int); comment on table public.motion_n is 'x'; -- ;\ndrop table public.motion_profiles",
+    "create table public.motion_n (a int); comment on table public.motion_n is $a$ x $a$; drop table public.motion_profiles;",
+    "create table public.motion_n (a int); comment on table public.motion_n is U&'\\0041';",
+    "create table public.motion_n (a int); dr op table public.motion_profiles;",
+    "create table public.motion_n (a int);\nd rop",
+    "create table public.motion_n (a int);\tdrop table public.motion_profiles;",
+    "create table public.motion_n (a int);drop table public.motion_profiles;",
+    "create table public.motion_n (a int);\nDROP table public.motion_profiles;",
+    "create table public.motion_n (a int);  alter table public.motion_profiles drop column display_name;",
+    "create table public.motion_n (a int);  alter table public.motion_profiles alter column display_name type varchar(10);",
+    "create table public.motion_n (a int);  alter table public.motion_profiles rename column display_name to nm;",
+    "create table public.motion_n (a int);  alter table public.motion_profiles alter column display_name set default 'x';",
+    "create table public.motion_n (a int);  alter table public.motion_profiles validate constraint motion_profiles_display_name_check;",
+    "create table public.motion_n (a int);  alter table public.motion_profiles alter column display_name drop not null;",
+    "create table public.motion_n (a int);  truncate public.motion_profiles;",
+    "create table public.motion_n (a int);  update public.motion_profiles set display_name = '';",
+    "create table public.motion_n (a int);  with x as (delete from public.motion_profiles returning 1) insert into public.motion_n select 1 from x;",
+    "create table public.motion_n (a int);  copy public.motion_n from program 'x';",
+    "create table public.motion_n (a int);  lock table public.motion_profiles;",
+    "create table public.motion_n (a int);  vacuum full public.motion_profiles;",
+    "create table public.motion_n (a int);  reindex table public.motion_profiles;",
+    "create table public.motion_n (a int);  cluster public.motion_profiles using motion_profiles_pkey;",
+    "create table public.motion_n (a int);  security label on table public.motion_profiles is 'x';",
+    "create table public.motion_n (a int);  create view public.motion_v as select 1;",
+    "create table public.motion_n (a int);  refresh materialized view public.x;",
+    "create table public.motion_n (a int);  reassign owned by anon to authenticated;",
+    "create table public.motion_n (a int);  import foreign schema x from server y into public;",
+    "create table public.motion_n (a int);  prepare p as select 1;",
+    "create table public.motion_n (a int);  analyze public.motion_profiles;",
+    "create table public.motion_n (a int);\nrevoke all on table public.motion_n from public, anon, authenticated;\ngrant select on public.motion_n to authenticated;",
+]
+
+
+class CoarseRuleTest(unittest.TestCase):
+    """K-1 (Orchestration 2026-12-03 12:20, Yönetim answers 12:5x): a new migration passes only when EVERY
+    statement is one of four forms; everything else, or anything not understood, is red."""
+
+    def _new(self, sql, earlier=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            if earlier:
+                _write(tmp, "supabase/migrations/20260201000000_earlier.sql", earlier + "\n")
+            _write(tmp, f"supabase/migrations/{NEW_NAME}", sql + "\n")
+            return gate.check_new_migrations(Path(tmp), _manifest())
+
+    def test_the_permitted_forms_are_green(self):
+        for sql in K1_GREEN:
+            with self.subTest(sql=sql):
+                self.assertEqual(self._new(sql), [], sql)
+
+    def test_everything_outside_the_four_forms_is_red_and_says_who_decides(self):
+        for group, statements in K1_RED.items():
+            for sql in statements:
+                with self.subTest(group=group, sql=sql):
+                    found = self._new(_rls_for(sql))
+                    self.assertEqual(len(found), 1, sql)
+                    self.assertIn(K1_PHRASE, found[0])
+
+    def test_a_table_without_row_level_security_is_red_on_its_own(self):
+        # no `_rls_for`: the missing RLS alone makes the file red ("revoke yes, RLS no" included)
+        for sql in K1_NO_RLS:
+            with self.subTest(sql=sql):
+                found = self._new(sql)
+                self.assertEqual(len(found), 1, sql)
+                self.assertIn(K1_PHRASE, found[0])
+        found = self._new("create table public.motion_new (id int);")
+        self.assertIn("row level security", found[0])
+
+    def test_one_red_statement_makes_the_whole_file_red(self):
+        green = "create table public.motion_new (id int);\nalter table public.motion_new enable row level security;"
+        self.assertEqual(self._new(green), [])
+        for extra in ("select 1;", "comment on table public.motion_new is 'x';", "drop table public.motion_new;"):
+            with self.subTest(extra=extra):
+                self.assertEqual(len(self._new(green + "\n" + extra)), 1)
+
+    def test_a_table_an_earlier_new_migration_created_is_not_new(self):
+        earlier = "create table public.motion_early (id int);\nalter table public.motion_early enable row level security;"
+        self.assertEqual(self._new(earlier), [])
+        self.assertEqual(len(self._new(_rls_for("create table public.motion_early (id int);"), earlier=earlier)), 1)
+        # an index or a column on it is allowed: the table exists and the statement is a permitted form
+        self.assertEqual(self._new("create index on public.motion_early (id);", earlier=earlier), [])
+
+    def test_the_old_baseline_names_are_old_too(self):
+        # motion_profiles is created in the baseline; recreating it is red even with RLS
+        sql = "create table public.motion_profiles (id int);\nalter table public.motion_profiles enable row level security;"
+        self.assertEqual(len(self._new(sql)), 1)
+
+    def test_revoke_and_rls_target_only_tables_of_the_same_file(self):
+        sql = "alter table public.motion_profiles enable row level security;"
+        self.assertEqual(len(self._new(sql)), 1)
+        sql = "create table public.motion_x (id int);\nalter table public.motion_x enable row level security;\n"
+        self.assertEqual(len(self._new(sql + "revoke all on public.motion_profiles from anon, authenticated;")), 1)
+
+    def test_default_and_check_accept_only_the_narrow_literals_and_comparisons(self):
+        narrow = (
+            "create table public.t (a int default 0, b text default 'x', c boolean default false, d text default null,\n"
+            "  e int check (e = 1 or e <> 2 or e < 3 or e <= 4 or e > 5 or e >= 6),\n"
+            "  f text check (f is not null and f in ('a') and not f in ('b')));\n"
+            "alter table public.t enable row level security;"
+        )
+        self.assertEqual(self._new(narrow), [])
+
+    def test_unreadable_files_are_red(self):
+        for sql in REVIEW4_OUTSIDE_GRAMMAR:
+            with self.subTest(sql=sql):
+                found = self._new(sql)
+                self.assertEqual(len(found), 1)
+                self.assertIn(K1_PHRASE, found[0])
+
+
+class ReviewFiveRegressionTest(unittest.TestCase):
+    """Independent review #5 of 97eae3b (real PostgreSQL 18): E1-E3 BLOCKER, MAJOR 4, MINOR 4.
+
+    Every hazard it ran stays a permanent RED test. They were red-by-bug-hunt under the allow-list; the coarse
+    rule makes them red by construction (function bodies are never read)."""
+
+    def _new(self, sql):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, f"supabase/migrations/{NEW_NAME}", sql + "\n")
+            return gate.check_new_migrations(Path(tmp), _manifest())
+
+    def test_every_hazard_from_review_five_is_red(self):
+        for sql in REVIEW5_RED:
+            with self.subTest(sql=sql):
+                found = self._new(sql)
+                self.assertEqual(len(found), 1, sql)
+                self.assertIn(K1_PHRASE, found[0])
+
+    def test_they_are_red_for_the_hazard_not_only_for_a_missing_rls(self):
+        for sql in REVIEW5_RED:
+            with self.subTest(sql=sql):
+                self.assertEqual(len(self._new(_rls_for(sql))), 1, sql)
+
+
+class Taban20Test(unittest.TestCase):
+    """H-27 add-on 2: "baseline N records = N files on main". main has 20 migration files; the baseline lists 20."""
+
+    def test_the_baseline_lists_every_migration_file_with_its_sha256(self):
+        manifest = gate.load_manifest(REPO)
+        folder = REPO / "supabase" / "migrations"
+        files = sorted(path.name for path in folder.glob("*.sql"))
+        self.assertEqual(len(files), 20)
+        self.assertEqual(sorted(manifest["baseline_migrations"]), files)
+        for path in folder.glob("*.sql"):
+            self.assertEqual(manifest["baseline_migrations"][path.name], hashlib.sha256(path.read_bytes()).hexdigest())
+        self.assertEqual(manifest["migration_baseline"], files[-1].split("_", 1)[0])
+
+    def test_the_real_tree_has_no_new_migration(self):
+        self.assertEqual(gate.check_new_migrations(REPO, gate.load_manifest(REPO)), [])
+        self.assertEqual(gate._new_migrations(REPO, gate.load_manifest(REPO)), [])
+
+    def test_the_two_merged_migrations_are_in_the_baseline_not_judged_by_the_coarse_rule(self):
+        manifest = gate.load_manifest(REPO)
+        for name in ("20261204100000_motion_observations.sql", "20261204120000_motion_consent_device_caps_v2.sql"):
+            self.assertIn(name, manifest["baseline_migrations"])
+        # they would be red as NEW files (functions, grants): the decision (K-2) put them into the baseline
+        self.assertTrue(
+            gate.check_new_migrations(
+                REPO, {**manifest, "migration_baseline": "20261204110000", "baseline_migrations": {}}
+            )
+        )
+
+    def test_a_shrunk_or_padded_baseline_listing_is_red(self):
+        manifest = gate.load_manifest(REPO)
+        shrunk = dict(manifest, baseline_migrations=dict(list(manifest["baseline_migrations"].items())[:-1]))
+        self.assertTrue(gate.check_baseline_migrations(REPO, shrunk))
+        padded = json.loads(json.dumps(manifest))
+        padded["baseline_migrations"]["20261204125959_not_on_main.sql"] = "0" * 64
+        self.assertTrue(gate.check_baseline_migrations(REPO, padded))
+
+
+class DartTighteningTest(unittest.TestCase):
+    """The Dart side of the gate reads sources with regular expressions; three shapes fooled it (review #5)."""
+
+    def _names(self, source, name="extra.dart"):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, f"packages/motion_core/lib/src/{name}", source)
+            _write(tmp, "packages/motion_core/lib/motion_core.dart", BARREL + f"export 'src/{name}';\n")
+            return gate.declared_types(Path(tmp))["motion_core"]
+
+    def test_a_declaration_inside_a_nested_block_comment_is_not_declared(self):
+        names = self._names("/* outer /* inner */ class Fake {}\n*/\nclass Real {}\n")
+        self.assertIn("Real", names)
+        self.assertNotIn("Fake", names)
+
+    def test_a_declaration_inside_a_triple_quoted_string_is_not_declared(self):
+        for quote in ("'''", '"""'):
+            with self.subTest(quote=quote):
+                names = self._names(f"const s = {quote}\nclass Fake {{}}\n{quote};\nclass Real {{}}\n")
+                self.assertIn("Real", names)
+                self.assertNotIn("Fake", names)
+
+    def test_a_declaration_inside_a_single_line_string_or_raw_string_is_not_declared(self):
+        names = self._names("const a = 'x\\'';\nconst b = r'\\';\nclass Real {}\n")
+        self.assertIn("Real", names)
+
+    def test_a_comment_opener_inside_a_string_does_not_swallow_the_rest(self):
+        names = self._names("const open = '/*';\nclass Real {}\nconst close = '*/';\nclass AlsoReal {}\n")
+        self.assertTrue({"Real", "AlsoReal"} <= names)
+
+    def test_a_string_interpolation_with_a_nested_quote_is_read_to_its_end(self):
+        names = self._names("final s = 'a ${'b'} c';\nclass Real {}\n")
+        self.assertIn("Real", names)
+
+    def test_part_files_get_the_same_treatment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "packages/motion_core/lib/motion_core.dart", BARREL + "export 'src/controller.dart';\n")
+            _write(tmp, "packages/motion_core/lib/src/controller.dart", "part 'lease.dart';\nclass Controller {}\n")
+            _write(
+                tmp,
+                "packages/motion_core/lib/src/lease.dart",
+                "part of 'controller.dart';\n/* a /* b */ class Fake {} */\nconst s = '''\nclass Fake2 {}\n''';\nclass Lease {}\n",
+            )
+            names = gate.declared_types(Path(tmp))["motion_core"]
+            self.assertIn("Lease", names)
+            self.assertFalse({"Fake", "Fake2"} & names)
+
+    def test_exports_inside_comments_do_not_count(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(
+                tmp,
+                "packages/motion_core/lib/motion_core.dart",
+                BARREL + "/* outer /* inner */\nexport 'src/unexported.dart';\n*/\n",
+            )
+            self.assertNotIn("Orphan", gate.declared_types(Path(tmp))["motion_core"])
+
+    def test_the_extractor_ignores_identifiers_in_nested_comments(self):
+        sys.path.insert(0, str(REPO / "tools" / "consumer_contract"))
+        import extract_used_types as extractor
+
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(
+                tmp,
+                "lib/main.dart",
+                "import 'package:motion_core/motion_core.dart';\n/* a /* b */ PoseKind */\nvoid main() { PoseFrame(); }\n",
+            )
+            found = extractor._identifiers(tmp)
+            self.assertIn("PoseFrame", found)
+            self.assertNotIn("PoseKind", found)
+
+
+class ManifestFloorTest(unittest.TestCase):
+    """A shrinking manifest must not turn the gate green: the floors live in the code (like EXPECTED_APPS)."""
+
+    def _cli(self, manifest):
+        script = REPO / "tools" / "consumer_contract" / "contract_check.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "m.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            return subprocess.run(
+                [sys.executable, "-I", str(script), "--root", str(REPO), "--manifest", str(path)],
+                capture_output=True,
+                text=True,
+            )
+
+    def test_the_real_manifest_meets_every_floor(self):
+        self.assertEqual(gate.check_manifest_floor(gate.load_manifest(REPO)), [])
+
+    def test_the_floors_are_fixed_in_the_code(self):
+        self.assertEqual(sorted(gate.MIN_USED_TYPES), sorted(gate.EXPECTED_APPS))
+        manifest = gate.load_manifest(REPO)
+        for entry in manifest["frozen"]:
+            total = sum(len(names) for names in entry["used_types"].values())
+            self.assertGreaterEqual(total, gate.MIN_USED_TYPES[entry["app"]], entry["app"])
+        self.assertGreaterEqual(len(manifest["baseline_migrations"]), gate.MIN_BASELINE_MIGRATIONS)
+
+    def test_dropping_one_used_type_of_any_app_is_red(self):
+        for index in range(4):
+            with self.subTest(index=index):
+                manifest = gate.load_manifest(REPO)
+                package = sorted(manifest["frozen"][index]["used_types"])[0]
+                manifest["frozen"][index]["used_types"][package].pop()
+                self.assertTrue(gate.check_manifest_floor(manifest))
+                run = self._cli(manifest)
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertIn("floor", run.stdout)
+
+    def test_dropping_a_whole_package_of_used_types_is_red(self):
+        manifest = gate.load_manifest(REPO)
+        manifest["frozen"][0]["used_types"] = {"motion_core": manifest["frozen"][0]["used_types"]["motion_core"][:3]}
+        self.assertTrue(gate.check_manifest_floor(manifest))
+
+    def test_a_shorter_baseline_listing_or_server_contract_is_red(self):
+        manifest = gate.load_manifest(REPO)
+        manifest["baseline_migrations"].popitem()
+        self.assertTrue(gate.check_manifest_floor(manifest))
+        manifest = gate.load_manifest(REPO)
+        manifest["server_contract"]["tables"].pop()
+        self.assertTrue(gate.check_manifest_floor(manifest))
+        manifest = gate.load_manifest(REPO)
+        manifest["server_contract"]["edge_functions"] = manifest["server_contract"]["edge_functions"][:-1]
+        self.assertTrue(gate.check_manifest_floor(manifest))
+
+    def test_a_floor_on_a_synthetic_manifest_does_not_break_the_unit_fixtures(self):
+        # the floors guard the real manifest (main()); the synthetic fixtures of the other tests stay valid
+        self.assertEqual(gate.check_not_vacuous(REPO, gate.load_manifest(REPO)), [])
 
 
 if __name__ == "__main__":
