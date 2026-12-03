@@ -1217,64 +1217,75 @@ def check_shadowing(root):
     return problems
 
 
+# Exact text (comments and blank lines aside) of everything that decides how the consumer-contract
+# job runs: the workflow header (name, trigger, permissions) and the job itself. Not a key list:
+# a key list misses quoted keys, flow style, continuation lines (review #8 E1) and anything around
+# the job such as top-level `defaults:`/`env:` or a checkout `ref:` (E2). Changing a pinned action
+# or a command is a gate change (docs/85: ci.yml is a protected file).
 CI_JOB_HEADER = "  consumer-contract:"
-CI_ON_BLOCK = ["on:", "  push:", '    branches: ["**"]', "  pull_request:"]
-CI_RUNS = (
-    "python3 -I -m unittest discover -s tools/tests -p test_consumer_contract.py -v",
-    "python3 -I tools/consumer_contract/contract_check.py --check-pins",
-)
-CI_ALLOWED_ACTIONS = ("actions/checkout@", "actions/setup-python@")
-# Keys that can make a red step pass, move it or change the interpreter it runs.
-CI_FORBIDDEN_KEYS = ("if", "continue-on-error", "defaults", "shell", "env", "working-directory", "container", "services")
+CI_TOP_KEYS = ["name", "on", "permissions", "jobs"]
+CI_PREAMBLE = [
+    "name: ci",
+    "on:",
+    "  push:",
+    '    branches: ["**"]',
+    "  pull_request:",
+    "permissions:",
+    "  contents: read",
+]
+CI_JOB = [
+    CI_JOB_HEADER,
+    "    name: Geriye uyum kapısı (donuk dört uygulama, OST-CORE-004)",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4",
+    "        with:",
+    "          persist-credentials: false",
+    "          fetch-depth: 0",
+    "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5",
+    "        with:",
+    '          python-version: "3.12"',
+    "      - name: Kapının kendisi çalışıyor mu (kasıtlı kırıcı değişiklikte kırmızı)",
+    "        run: python3 -I -m unittest discover -s tools/tests -p test_consumer_contract.py -v",
+    "      - name: Donuk uygulamaların tip yüzeyi, sunucu sözleşmesi ve yeni migration'lar",
+    "        run: python3 -I tools/consumer_contract/contract_check.py --check-pins",
+]
 
 
-def _yaml_code_lines(lines):
-    return [line for line in lines if line.strip() and not line.strip().startswith("#")]
-
-
-def _yaml_block(lines, header):
-    """Lines under the single top-level line `header` (until the next line indented no deeper), or None."""
-    starts = [i for i, line in enumerate(lines) if line.rstrip() == header]
-    if len(starts) != 1:
-        return None
-    indent = len(header) - len(header.lstrip())
-    block = []
-    for line in lines[starts[0] + 1 :]:
-        if line.strip() and not line.strip().startswith("#") and len(line) - len(line.lstrip()) <= indent:
-            break
-        block.append(line)
-    return block
+def _yaml_code(text):
+    """Non-blank, non-comment lines, trailing space removed."""
+    return [line.rstrip() for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
 
 
 def check_ci_workflow(text):
-    """The consumer-contract job runs exactly the two gate commands and nothing can let them pass red.
+    """ci.yml: header and consumer-contract job are exactly CI_PREAMBLE / CI_JOB, nothing else is top-level.
 
-    A line-based reading (the gate is stdlib-only, there is no YAML parser): the job is one block, its
-    `run:` lines are exactly CI_RUNS in order (`run: |`, `|| true`, an extra step all differ), no key of
-    CI_FORBIDDEN_KEYS appears in it, only checkout/setup-python are used, and the workflow still runs on
-    every push and pull request (review #7 A2).
+    The gate is stdlib-only (no YAML parser), so it compares text: comment and blank lines are ignored,
+    every other line of the pinned parts must match, the top-level keys are exactly CI_TOP_KEYS (once each,
+    in that order), and the job header occurs once (review #7 A2, #8 E1/E2).
     """
-    lines = text.splitlines()
+    code = _yaml_code(text)
     problems = []
-    on_block = _yaml_block(lines, "on:")
-    if on_block is None or ["on:"] + _yaml_code_lines(on_block) != CI_ON_BLOCK:
-        problems.append("ci.yml: the `on:` block is not exactly push on every branch plus pull_request")
-    job = _yaml_block(lines, CI_JOB_HEADER)
-    if job is None:
+    keys = [line.split(":", 1)[0] for line in code if not line[0].isspace()]
+    if keys != CI_TOP_KEYS:
+        problems.append(f"ci.yml: top-level keys are {keys}, they must be exactly {CI_TOP_KEYS}")
+    head = code[: code.index("jobs:")] if "jobs:" in code else code
+    if head != CI_PREAMBLE:
+        problems.append("ci.yml: the workflow header (name, on, permissions) is not the pinned text")
+    starts = [i for i, line in enumerate(code) if line == CI_JOB_HEADER]
+    if len(starts) != 1:
         return problems + [f"ci.yml: the job `{CI_JOB_HEADER.strip()}` is missing or defined twice"]
-    code = [line.strip() for line in _yaml_code_lines(job)]
-    runs = []
-    for stripped in code:
-        item = stripped[2:].strip() if stripped.startswith("- ") else stripped
-        key = item.split(":", 1)[0].strip()
-        if key in CI_FORBIDDEN_KEYS:
-            problems.append(f"ci.yml: `{key}:` in the consumer-contract job can make a red step pass or change it")
-        if key == "run":
-            runs.append(item.split(":", 1)[1].strip())
-        if key == "uses" and not item.split(":", 1)[1].strip().startswith(CI_ALLOWED_ACTIONS):
-            problems.append(f"ci.yml: unexpected action in the consumer-contract job: {item}")
-    if tuple(runs) != CI_RUNS:
-        problems.append(f"ci.yml: the consumer-contract job runs {runs}, it must run exactly {list(CI_RUNS)}")
+    job = [code[starts[0]]]
+    for line in code[starts[0] + 1 :]:
+        if len(line) - len(line.lstrip()) <= len(CI_JOB_HEADER) - len(CI_JOB_HEADER.lstrip()):
+            break
+        job.append(line)
+    if job != CI_JOB:
+        runs = [line.strip() for line in job if line.strip().lstrip("- ").startswith("run:")]
+        problems.append(
+            "ci.yml: the consumer-contract job is not the pinned text (it must run exactly the two "
+            f"`python3 -I` gate commands, nothing around them); its run lines: {runs}"
+        )
     return problems
 
 

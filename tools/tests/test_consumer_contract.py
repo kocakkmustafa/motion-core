@@ -2461,6 +2461,37 @@ class CiWorkflowTest(unittest.TestCase):
                 self.assertNotEqual(mutant, real, "the mutation did not apply")
                 self.assertTrue(gate.check_ci_workflow(mutant), label)
 
+    # Orchestration condition (core#42, before merge): the expected text is FIXED in the gate file and
+    # is never derived from ci.yml; a check that equals itself checks nothing.
+    def test_the_expected_text_is_literal_in_the_gate_file_not_read_from_ci_yml(self):
+        source = (REPO / "tools" / "consumer_contract" / "contract_check.py").read_text(encoding="utf-8")
+        for line in list(gate.CI_JOB) + list(gate.CI_PREAMBLE):
+            with self.subTest(line=line):
+                self.assertIn(repr(line)[1:-1].replace('\\"', '"'), source)
+        body = source.split("def check_ci_workflow", 1)[1].split("\ndef ", 1)[0]
+        self.assertNotIn("open(", body)
+        self.assertNotIn("read_text", body)
+        self.assertNotIn(".github", body)
+
+    def test_changing_ci_yml_and_not_the_expected_text_is_red(self):
+        real = self._real()
+        before = (list(gate.CI_JOB), list(gate.CI_PREAMBLE))
+        for old, new in (
+            ("fetch-depth: 0", "fetch-depth: 2"),
+            ('python-version: "3.12"\n\n      - name: Kapının', 'python-version: "3.13"\n\n      - name: Kapının'),
+            ("-p test_consumer_contract.py -v", "-p test_consumer_contract.py"),
+            ("persist-credentials: false\n          # Pin atası", "persist-credentials: true\n          # Pin atası"),
+        ):
+            with self.subTest(change=old[:40]):
+                mutant = real.replace(old, new, 1)
+                self.assertNotEqual(mutant, real)
+                self.assertTrue(gate.check_ci_workflow(mutant))
+        self.assertEqual(before, (list(gate.CI_JOB), list(gate.CI_PREAMBLE)))
+
+    def test_comments_and_blank_lines_do_not_matter(self):
+        text = self._real().replace("      - uses: actions/setup-python", "\n      # a comment\n      - uses: actions/setup-python", 1)
+        self.assertEqual(gate.check_ci_workflow(text), [])
+
     def test_the_cli_runs_the_workflow_check(self):
         source = (REPO / "tools" / "consumer_contract" / "contract_check.py").read_text(encoding="utf-8")
         self.assertIn("check_ci_workflow(", source.split("def main", 1)[1])
