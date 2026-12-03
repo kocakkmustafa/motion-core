@@ -52,15 +52,25 @@ function matches(row: Record<string, unknown>, url: string): boolean {
   return true;
 }
 
-// Slot keys of one request_device call (the SQL derives the i: key from the
-// IP block with the day's random salt; the fixture keeps the block itself).
+// Slot keys of one request_device call (OST-188, v2): the edge computes the
+// address key (HMAC) and the global key (`g:<UTC day>`, the SAME counter the
+// 13+ request path takes); the SQL only checks their shape.
 function slotKeysOf(body: Record<string, unknown>): string[] {
   return [
     `p:${body.p_parent_digest}`,
     `d:${body.p_device_digest}`,
-    ...(body.p_ip_prefix ? [`i:${body.p_ip_prefix}`] : []),
-    "g:all",
+    ...(body.p_address_key ? [String(body.p_address_key)] : []),
+    String(body.p_global_key),
   ];
+}
+
+// Mirrors the shape checks of motion_consent_slot_keys_v2 (SQLSTATE 22023).
+function badV2Keys(body: Record<string, unknown>): boolean {
+  const address = body.p_address_key;
+  const global = body.p_global_key;
+  return (address !== null && address !== undefined &&
+      !/^i:[0-9a-f]{64}$/.test(String(address))) ||
+    global !== `g:${body.p_day}`;
 }
 
 // Mirrors the state-guarded upsert of the SQL claim.
@@ -181,9 +191,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     return new Response(null, { status: 204 });
   }
-  if (url.includes("/rest/v1/rpc/motion_device_consent_mail_failed")) {
+  if (url.includes("/rest/v1/rpc/motion_device_consent_mail_failed_v2")) {
     // Mirrors the SQL: drop the claim of the undelivered link, give back the
-    // four slots on the day they were reserved, in one transaction.
+    // slots on the day they were reserved, in one transaction.
+    if (badV2Keys(body)) {
+      return Response.json({ code: "22023" }, { status: 400 });
+    }
     releaseDays.push(body.p_day);
     for (const r of deviceRows) {
       if (
@@ -203,10 +216,13 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     return new Response(null, { status: 204 });
   }
-  if (url.includes("/rest/v1/rpc/motion_device_consent_request_capped")) {
+  if (url.includes("/rest/v1/rpc/motion_device_consent_request_capped_v2")) {
     // Mirrors the SQL: claim (state guarded) and slots in ONE transaction.
     // A refused claim reserves nothing; a refused slot rolls the claim back.
     capCalls.push(body);
+    if (badV2Keys(body)) {
+      return Response.json({ code: "22023" }, { status: 400 });
+    }
     onSlot?.();
     const before = JSON.parse(JSON.stringify(deviceRows));
     const outcome = claimDeviceRow(body);
@@ -214,7 +230,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const limits: Record<string, number> = {
       p: body.p_parent_limit,
       d: body.p_device_limit,
-      i: body.p_ip_limit,
+      i: body.p_address_limit,
       g: body.p_global_limit,
     };
     const keys = slotKeysOf(body);
@@ -427,6 +443,7 @@ function reset() {
   requestHeaders = {};
   Deno.env.delete("MOTION_CONSENT_IP_LIMIT");
   Deno.env.delete("MOTION_CONSENT_GLOBAL_LIMIT");
+  Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
   authCalls = 0;
 }
 
@@ -2275,51 +2292,123 @@ function deviceN(n: number, parent = `p${n}@example.invalid`) {
   return device({ deviceToken: tokenN(n) }, parent);
 }
 
-Deno.test("request_device reserves slot and claim in one call with the ceilings", async () => {
+// OST-188: the device path and the 13+ path share ONE global counter
+// (`g:<UTC day>`, 300) and ONE address key (HMAC of the platform address, /32
+// for IPv4, /64 for IPv6, 20 a day). The database sees keys, never an address.
+const ADDRESS_KEY = /^i:[0-9a-f]{64}$/;
+const GLOBAL_CEILING = 300;
+
+async function deviceAddressKeyFor(
+  headers: Record<string, string>,
+): Promise<string | null> {
+  reset();
+  requestHeaders = headers;
+  assert((await device()).status === 200, "ok");
+  const key = capCalls[0].p_address_key;
+  assert(
+    !JSON.stringify(capCalls).includes(Object.values(headers)[0] ?? "\0"),
+    "no address in the call",
+  );
+  return key === null ? null : String(key);
+}
+
+Deno.test("request_device reserves slot and claim in one call with the shared ceilings", async () => {
   reset();
   requestHeaders = { "cf-connecting-ip": "203.0.113.77" };
   assert((await device()).status === 200, "mail goes out");
   assert(capCalls.length === 1, "one atomic call");
   const call = capCalls[0];
   assert(call.p_parent_limit === 5 && call.p_device_limit === 5, "5 and 5");
-  assert(call.p_ip_limit === 20, "IP block ceiling 20");
-  assert(call.p_global_limit === 500, "global ceiling 500");
+  assert(call.p_address_limit === 20, "address ceiling 20");
+  assert(call.p_global_limit === GLOBAL_CEILING, "shared global ceiling 300");
   assert(call.p_day === today(), "reserved day named");
-  assert(call.p_ip_prefix === "203.0.113", "IPv4 /24 block only");
+  assert(call.p_global_key === `g:${today()}`, "the 13+ global key");
+  assert(ADDRESS_KEY.test(String(call.p_address_key)), "a keyed digest");
   assert(!JSON.stringify(capCalls).includes("203.0.113.77"), "no full IP");
-  assert(counters.get(`g:all|${today()}`) === 1, "global slot counted");
+  assert(!JSON.stringify(capCalls).includes("p_ip_prefix"), "no IP block");
+  assert(globalCount() === 1, "global slot counted on g:<day>");
 });
 
-Deno.test("the IP block is /24 for IPv4 and /48 for IPv6, never the address", async () => {
-  const cases: [string, string | null][] = [
-    ["198.51.100.9", "198.51.100"],
-    ["2001:DB8:1234:5678::1", "2001:db8:1234"],
-    ["2001:db8::1", "2001:db8:0"],
-    ["::ffff:192.0.2.55", "192.0.2"],
-    ["not-an-ip", null],
-    ["999.1.1.1", null],
-  ];
-  for (const [ip, block] of cases) {
-    reset();
-    requestHeaders = { "cf-connecting-ip": ip };
-    assert((await device()).status === 200, ip);
-    assert(capCalls[0].p_ip_prefix === block, `${ip} -> ${block}`);
-    assert(!JSON.stringify(capCalls).includes(ip) || block === ip, `${ip}`);
-  }
-});
-
-Deno.test("only cf-connecting-ip is read; a forged forwarding header is ignored", async () => {
+Deno.test("the device path uses the same address key as the 13+ path", async () => {
+  const device32 = await deviceAddressKeyFor({
+    "cf-connecting-ip": RAW_ADDRESS,
+  });
+  const teen = await addressKeyFor({ "cf-connecting-ip": RAW_ADDRESS });
+  assert(device32 !== null && device32 === teen, "same HMAC for one address");
+  // Same day, same address: one counter row for both paths.
   reset();
-  requestHeaders = {
-    "x-forwarded-for": "203.0.113.5",
-    "x-real-ip": "203.0.113.6",
-  };
-  assert((await device()).status === 200, "still served");
-  assert(capCalls[0].p_ip_prefix === null, "no IP block from other headers");
-  assert(counters.get(`g:all|${today()}`) === 1, "global ceiling still holds");
+  requestHeaders = { "cf-connecting-ip": RAW_ADDRESS };
+  assert((await device()).status === 200, "device");
+  assert(
+    (await postFrom({ "cf-connecting-ip": RAW_ADDRESS })).status === 200,
+    "13+",
+  );
+  assert(usedKeys("i:").length === 1, "one address counter for both paths");
+  assert(counters.get(`${device32}|${today()}`) === 2, "counted twice");
 });
 
-Deno.test("the IP block ceiling refuses the 21st mail from one block", async () => {
+Deno.test("address rules of the device path: IPv4 /32, IPv6 /64, public addresses only", async () => {
+  const same: [string, string][] = [
+    ["2001:DB8:1234:5678::1", "2001:db8:1234:5678:ffff::9"],
+    ["::ffff:192.0.2.55", "192.0.2.55"],
+  ];
+  for (const [a, b] of same) {
+    assert(
+      (await deviceAddressKeyFor({ "cf-connecting-ip": a })) ===
+        (await deviceAddressKeyFor({ "cf-connecting-ip": b })),
+      `${a} and ${b} are one address`,
+    );
+  }
+  const base = await deviceAddressKeyFor({ "cf-connecting-ip": "198.51.100.9" });
+  assert(
+    base !== await deviceAddressKeyFor({ "cf-connecting-ip": "198.51.100.10" }),
+    "IPv4 is counted per address, not per /24",
+  );
+  assert(
+    await deviceAddressKeyFor({ "cf-connecting-ip": "2001:db8:1:2::1" }) !==
+      await deviceAddressKeyFor({ "cf-connecting-ip": "2001:db8:1:3::1" }),
+    "another /64 is another key",
+  );
+  for (
+    const unusable of [
+      "10.0.0.1",
+      "192.168.1.1",
+      "100.64.0.1",
+      "127.0.0.1",
+      "fe80::1",
+      "fc00::1",
+      "not-an-ip",
+      "999.1.1.1",
+    ]
+  ) {
+    assert(
+      await deviceAddressKeyFor({ "cf-connecting-ip": unusable }) === null,
+      `${unusable}: no address ceiling`,
+    );
+  }
+  // No usable address: the global ceiling and the parent / device ones remain.
+  assert(globalCount() === 1, "global slot still taken");
+});
+
+Deno.test("the left of x-forwarded-for is the client's word and is ignored; x-real-ip too", async () => {
+  const right = await deviceAddressKeyFor({
+    "x-forwarded-for": "203.0.113.5, 198.51.100.7",
+  });
+  const direct = await deviceAddressKeyFor({
+    "cf-connecting-ip": "198.51.100.7",
+  });
+  assert(right !== null && right === direct, "right-most entry counts");
+  assert(
+    right !== await deviceAddressKeyFor({ "cf-connecting-ip": "203.0.113.5" }),
+    "the forged left entry is not used",
+  );
+  assert(
+    await deviceAddressKeyFor({ "x-real-ip": "203.0.113.6" }) === null,
+    "x-real-ip is not read",
+  );
+});
+
+Deno.test("the address ceiling refuses the 21st mail from one address", async () => {
   reset();
   requestHeaders = { "cf-connecting-ip": "203.0.113.10" };
   for (let n = 1; n <= 20; n++) {
@@ -2330,57 +2419,70 @@ Deno.test("the IP block ceiling refuses the 21st mail from one block", async () 
   assert((await over.json()).error === "daily_limit", "generic limit code");
   assert(mails.length === 20, "no 21st mail");
   assert(deviceRows.length === 20, "the refused claim was rolled back");
-  assert(
-    counters.get(`g:all|${today()}`) === 20,
-    "a refused request counts on no key",
-  );
-  // The same /24 from a host in the block is refused too; another block is fine.
+  assert(globalCount() === 20, "a refused request counts on no key");
+  // Another host in the same /24 is another address (narrower than the old
+  // /24 block): fine. Another host in a /64 is not.
   requestHeaders = { "cf-connecting-ip": "203.0.113.200" };
-  assert((await deviceN(22)).status === 429, "same block, other host");
-  requestHeaders = { "cf-connecting-ip": "198.51.100.1" };
-  assert((await deviceN(23)).status === 200, "another block");
+  assert((await deviceN(22)).status === 200, "another host");
+  requestHeaders = { "cf-connecting-ip": "203.0.113.10" };
+  assert((await deviceN(23)).status === 429, "same host still refused");
 });
 
-Deno.test("the global ceiling refuses request_device for everyone, and nothing else", async () => {
+Deno.test("one global counter: 13+ mails and device mails together stop at 300", async () => {
+  reset();
+  // 297 mails already counted today by either path.
+  counters.set(`g:${today()}|${today()}`, GLOBAL_CEILING - 3);
+  requestHeaders = { "cf-connecting-ip": "198.51.100.1" };
+  assert((await deviceN(1)).status === 200, "device mail 298");
+  assert(
+    (await postFrom({ "cf-connecting-ip": "198.51.100.2" })).status === 200,
+    "13+ mail 299",
+  );
+  requestHeaders = { "cf-connecting-ip": "198.51.100.3" };
+  assert((await deviceN(2)).status === 200, "device mail 300");
+  assert(globalCount() === GLOBAL_CEILING, "counter at the ceiling");
+  const overDevice = await deviceN(3);
+  assert(overDevice.status === 429, "301st device mail refused");
+  assert((await overDevice.json()).error === "daily_limit", "generic code");
+  // The 13+ path is stopped by the same counter (use a new address and parent).
+  reset();
+  counters.set(`g:${today()}|${today()}`, GLOBAL_CEILING);
+  const overTeen = await postFrom({ "cf-connecting-ip": "198.51.100.9" });
+  assert(overTeen.status === 429, "13+ refused at the shared ceiling");
+  assert(mails.length === 0, "no mail");
+  // Yesterday's global counter is another counter.
+  reset();
+  counters.set(`g:${dayOffset(-1)}|${dayOffset(-1)}`, GLOBAL_CEILING);
+  assert((await device()).status === 200, "a new UTC day starts again");
+});
+
+Deno.test("the device path no longer reads MOTION_CONSENT_GLOBAL_LIMIT or _IP_LIMIT", async () => {
   reset();
   Deno.env.set("MOTION_CONSENT_GLOBAL_LIMIT", "3");
-  for (let n = 1; n <= 3; n++) {
-    requestHeaders = { "cf-connecting-ip": `198.51.${n}.1` };
-    assert((await deviceN(n)).status === 200, `request ${n}`);
-  }
-  requestHeaders = { "cf-connecting-ip": "192.0.2.1" };
-  const over = await deviceN(4);
-  assert(over.status === 429, "fourth refused");
-  const answer = await over.json();
-  assert(answer.error === "daily_limit", "same generic code");
-  assert(Object.keys(answer).length === 1, "answer names no key or identity");
-  assert(mails.length === 3, "no fourth mail");
-  // The account path (13+ teen with a session) does not use the device ceiling.
-  requestHeaders = {};
-  const teenRequest = await post(REQUEST, "teen-token");
-  assert(teenRequest.status === 200, "account path unaffected");
+  Deno.env.set("MOTION_CONSENT_IP_LIMIT", "2");
+  await device();
+  assert(capCalls[0].p_global_limit === GLOBAL_CEILING, "common constant");
+  assert(capCalls[0].p_address_limit === 20, "common address ceiling");
+  Deno.env.delete("MOTION_CONSENT_IP_LIMIT");
 });
 
-Deno.test("ceilings are code defaults; only a valid positive number overrides", async () => {
-  for (
-    const [value, expected] of [
-      ["7", 7],
-      ["abc", 500],
-      ["0", 500],
-      ["-5", 500],
-      ["1e9", 500],
-      ["", 500],
-    ] as [string, number][]
-  ) {
-    reset();
-    Deno.env.set("MOTION_CONSENT_GLOBAL_LIMIT", value);
-    await device();
-    assert(capCalls[0].p_global_limit === expected, `${value} -> ${expected}`);
-  }
+Deno.test("the shared address ceiling follows MOTION_CONSENT_ADDRESS_CAP; 0 switches it off", async () => {
   reset();
-  Deno.env.set("MOTION_CONSENT_IP_LIMIT", "4");
+  requestHeaders = { "cf-connecting-ip": RAW_ADDRESS };
+  Deno.env.set("MOTION_CONSENT_ADDRESS_CAP", "4");
   await device();
-  assert(capCalls[0].p_ip_limit === 4, "IP ceiling override");
+  assert(capCalls[0].p_address_limit === 4, "override");
+  reset();
+  requestHeaders = { "cf-connecting-ip": RAW_ADDRESS };
+  Deno.env.set("MOTION_CONSENT_ADDRESS_CAP", "0");
+  assert((await device()).status === 200, "served");
+  assert(capCalls[0].p_address_key === null, "no address key when off");
+  assert(globalCount() === 1, "global ceiling still holds");
+  reset();
+  Deno.env.set("MOTION_CONSENT_ADDRESS_CAP", "abc");
+  requestHeaders = { "cf-connecting-ip": RAW_ADDRESS };
+  await device();
+  assert(capCalls[0].p_address_limit === 20, "bad value: default");
 });
 
 Deno.test("a mail failure gives back all four slots in one call", async () => {
@@ -2393,8 +2495,8 @@ Deno.test("a mail failure gives back all four slots in one call", async () => {
     const key of [
       `p:${await sha256("p@example.invalid")}`,
       `d:${await sha256(DEVICE)}`,
-      "i:203.0.113",
-      "g:all",
+      String(capCalls[0].p_address_key),
+      `g:${today()}`,
     ]
   ) {
     assert((counters.get(`${key}|${today()}`) ?? 0) === 0, `${key} back`);
@@ -2420,8 +2522,8 @@ Deno.test("forged header, a new address per request: the IP ceiling is bypassed,
   }
   assert(sent === 5 && mails.length === 5, "parent ceiling: five mails only");
   assert(
-    capCalls.every((c) => c.p_ip_prefix !== null),
-    "every call named a (forged) block, so the IP ceiling never fired",
+    capCalls.every((c) => c.p_address_key !== null),
+    "every call named a (forged) address, so the address ceiling never fired",
   );
 
   // Same device token and parent, a new forged address each time: the device
@@ -2438,9 +2540,9 @@ Deno.test("forged header, a new address per request: the IP ceiling is bypassed,
   assert(sent === 5 && mails.length === 5, "device ceiling: five mails only");
 
   // A new parent, a new device and a new forged address for every request: only
-  // the global ceiling stops it (set to 30 here).
+  // the global ceiling stops it (270 of the shared 300 are already used).
   reset();
-  Deno.env.set("MOTION_CONSENT_GLOBAL_LIMIT", "30");
+  counters.set(`g:${today()}|${today()}`, GLOBAL_CEILING - 30);
   sent = 0;
   for (let n = 1; n <= 60; n++) {
     requestHeaders = { "cf-connecting-ip": `192.0.${n}.9` };
@@ -2450,7 +2552,7 @@ Deno.test("forged header, a new address per request: the IP ceiling is bypassed,
   }
   assert(sent === 30 && mails.length === 30, "global ceiling: thirty mails");
   assert(
-    counters.get(`g:all|${today()}`) === 30,
+    globalCount() === GLOBAL_CEILING,
     "the global counter stops exactly at the ceiling",
   );
 });
@@ -2463,14 +2565,14 @@ Deno.test("no address header at all: no IP ceiling, the global, parent and devic
     assert((await deviceN(n)).status === 200, `request ${n}`);
   }
   assert(
-    capCalls.every((c) => c.p_ip_prefix === null),
-    "no IP block was named",
+    capCalls.every((c) => c.p_address_key === null),
+    "no address key was named",
   );
   assert(
     !Array.from(counters.keys()).some((k) => k.startsWith("i:")),
-    "no IP counter exists",
+    "no address counter exists",
   );
-  assert(counters.get(`g:all|${today()}`) === 25, "the global counter counts");
+  assert(globalCount() === 25, "the global counter counts");
   // The other ceilings are unchanged without a header.
   for (let n = 1; n <= 5; n++) {
     assert(
@@ -2482,8 +2584,8 @@ Deno.test("no address header at all: no IP ceiling, the global, parent and devic
     (await deviceN(106, "same@example.invalid")).status === 429,
     "parent ceiling without a header",
   );
-  // 25 + 5 mails counted so far: a ceiling of 31 leaves exactly one.
-  Deno.env.set("MOTION_CONSENT_GLOBAL_LIMIT", "31");
+  // 25 + 5 mails counted so far: raise the counter to leave exactly one.
+  counters.set(`g:${today()}|${today()}`, GLOBAL_CEILING - 1);
   assert(
     (await deviceN(200)).status === 200 &&
       (await deviceN(201)).status === 429,
