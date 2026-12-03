@@ -12,6 +12,13 @@ import {
   type StoreLookup,
 } from "./motion_store_provider.ts";
 import { recordMotionPlusTrial } from "./motion_trial_ledger.ts";
+import {
+  accountMarkerMismatch,
+  isOstinatoRestoreScope,
+  markerAccountDeleted,
+  type MarkerRpc,
+  restoreWrite,
+} from "./motion_ostinato_restore.ts";
 
 // One stored entitlement row re-verified with its store. Shared by the
 // membership check (pull) and the store server notifications (push): a
@@ -72,6 +79,8 @@ function asLookup(answer: StoreVerifierAnswer): StoreLookup {
 export interface EntitlementTable {
   // deno-lint-ignore no-explicit-any
   from(table: "motion_entitlements" | "motion_trial_ledger"): any;
+  /** Present on the real admin client; used by the Ostinato restore only. */
+  rpc?: MarkerRpc["rpc"];
 }
 
 async function updateRow(
@@ -165,11 +174,30 @@ export async function refreshStoredEntitlement(
       trialRecorded: true,
     };
   }
-  const verified = await entitlementWriteFromProvider(
+  let verified = await entitlementWriteFromProvider(
     matching[0],
     row.user_id,
     now,
   );
+  // OST-056 (H-2): an OSTINATO row whose purchase is bound to another account
+  // marker is a subscription restored after that account was deleted. The
+  // server's deletion receipt confirms it; the receipt gone or unreadable
+  // never revokes (unchanged + alarm, as OST-118). The frozen four apps and
+  // Motion+ rows never reach this branch: their mismatch revokes, as before.
+  if (
+    !verified && row.app_id === "ostinato" &&
+    isOstinatoRestoreScope(matching[0]) &&
+    await accountMarkerMismatch(matching[0], row.user_id)
+  ) {
+    const deleted = await markerAccountDeleted(
+      admin,
+      row.store,
+      matching[0].accountMarker,
+    );
+    if (deleted === "error") return fail("membership_unavailable");
+    if (deleted !== "deleted") return unknown();
+    verified = await restoreWrite(matching[0], row.user_id, now);
+  }
   if (!verified) {
     // Account token mismatch or unsupported product is an explicit denial.
     if (!await updateRow(admin, row, revoked)) {

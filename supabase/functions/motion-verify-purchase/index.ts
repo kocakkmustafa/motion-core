@@ -14,6 +14,13 @@ import {
   verifyGooglePurchase,
 } from "../_shared/motion_store_provider.ts";
 import { recordMotionPlusTrial } from "../_shared/motion_trial_ledger.ts";
+import {
+  accountMarkerMismatch,
+  decideOstinatoRestore,
+  isOstinatoRestoreScope,
+  markerAccountDeleted,
+  restoreWrite,
+} from "../_shared/motion_ostinato_restore.ts";
 
 type PurchaseRequest = StoreEvidence & { store: "apple" | "google" };
 
@@ -107,11 +114,56 @@ Deno.serve(async (request: Request) => {
   if (matching.length !== 1) {
     return Response.json({ error: "purchase_not_verified" }, { status: 403 });
   }
-  const row = await entitlementWriteFromProvider(
+  let row = await entitlementWriteFromProvider(
     matching[0],
     data.user.id,
     new Date(),
   );
+  // OST-056 (H-2): an Ostinato subscription bought by an account that has
+  // since been deleted is restored on the new account; while that account (or
+  // any other account) still owns it, it is "bound to another account".
+  // Ostinato scope only: Motion+ and the frozen four apps keep the 403 below.
+  let restored = false;
+  if (
+    !row && isOstinatoRestoreScope(matching[0]) &&
+    await accountMarkerMismatch(matching[0], data.user.id)
+  ) {
+    const { data: owner, error: ownerError } = await admin
+      .from("motion_entitlements")
+      .select("user_id")
+      .eq("store", matching[0].store)
+      .eq("original_transaction_id", matching[0].reference)
+      .maybeSingle();
+    const ownerId: string | null | "error" = ownerError
+      ? "error"
+      : (owner?.user_id ?? null);
+    const deleted = ownerId === null
+      ? await markerAccountDeleted(
+        admin,
+        matching[0].store,
+        matching[0].accountMarker,
+      )
+      : null;
+    const decision = decideOstinatoRestore({
+      owner: ownerId,
+      userId: data.user.id,
+      deleted,
+    });
+    if (decision === "conflict") {
+      return Response.json({ error: "purchase_account_conflict" }, {
+        status: 409,
+      });
+    }
+    if (decision === "unavailable") {
+      return Response.json({ error: "verification_write_failed" }, {
+        status: 503,
+      });
+    }
+    if (decision === "restore") {
+      row = await restoreWrite(matching[0], data.user.id, new Date());
+      restored = row !== null;
+    }
+  }
   if (!row) {
     return Response.json({ error: "purchase_not_verified" }, { status: 403 });
   }
@@ -141,6 +193,15 @@ Deno.serve(async (request: Request) => {
     : admin.from("motion_entitlements")
       .upsert(row, { onConflict: "user_id,app_id,store,product_id" });
   const { error: writeError } = await write;
+  // A second account restoring the same subscription at the same moment loses
+  // on the unique (store, original_transaction_id) key: "bound to another
+  // account", not a server fault. Restore path only; every other path keeps
+  // its 503.
+  if (restored && writeError?.code === "23505") {
+    return Response.json({ error: "purchase_account_conflict" }, {
+      status: 409,
+    });
+  }
   // A Motion+ purchase that started a free trial is recorded once per
   // account; a failed record keeps the verification retryable.
   if (
