@@ -56,9 +56,12 @@ grant execute on function public.motion_observation_frames_ok(jsonb)
 
 -- 2) The observations. Server-only: RLS on with no policy, every client role
 --    revoked; only service_role (the edge function, the purge) touches it.
+-- received_at is stored to the HOUR (never earlier than the true arrival, at
+-- most an hour before it): retention does not need more, and a finer time
+-- would let someone with platform logs match a row to a request.
 create table public.motion_observations (
   id bigint generated always as identity primary key,
-  received_at timestamptz not null default now(),
+  received_at timestamptz not null default date_trunc('hour', now()),
   app_id text not null check (app_id = 'ostinato'),
   app_version text not null check (
     app_version ~ '^[0-9]{1,3}(\.[0-9]{1,3}){1,3}([+-][0-9A-Za-z.]{1,12})?$'
@@ -86,6 +89,8 @@ create index motion_observations_received_at_idx
 
 alter table public.motion_observations enable row level security;
 revoke all on public.motion_observations from public, anon, authenticated;
+revoke all on sequence public.motion_observations_id_seq
+  from public, anon, authenticated;
 grant select, insert, delete on public.motion_observations to service_role;
 
 -- 3) Day counters of the ceilings: a digest key and a number, nothing else.
@@ -133,11 +138,12 @@ declare
   v_device_key text;
   v_slot record;
   v_count integer;
+  v_global integer;
 begin
-  if p_device_token !~ '^[0-9a-f]{32}$' then
+  if p_device_token is null or p_device_token !~ '^[0-9a-f]{32}$' then
     raise exception 'invalid_device_token' using errcode = '22023';
   end if;
-  if abs(p_day - (now() at time zone 'utc')::date) > 1 then
+  if p_day is null or abs(p_day - (now() at time zone 'utc')::date) > 1 then
     raise exception 'invalid_observation_day' using errcode = '22023';
   end if;
   -- No positive ceiling, no slot.
@@ -164,12 +170,21 @@ begin
       if not found then
         raise exception 'motion_observation_limit' using errcode = 'P0014';
       end if;
+      if v_slot.counter_key = 'g:all' then
+        v_global := v_count;
+      end if;
     end loop;
     insert into public.motion_observations
       (app_id, app_version, platform, kind, counter_name, error_class, frames)
     values
       ('ostinato', p_app_version, p_platform, p_kind, p_counter_name,
        p_error_class, p_frames);
+    -- The first event of a UTC day also applies the 30-day retention, so the
+    -- limit does not depend on the pg_cron job alone (that job stays the
+    -- schedule of record; this only keeps a busy table from outliving it).
+    if v_global = 1 then
+      perform public.motion_purge_old_observations();
+    end if;
   exception when sqlstate 'P0014' then
     -- The block's changes (counters already taken) are rolled back.
     return 'limit';

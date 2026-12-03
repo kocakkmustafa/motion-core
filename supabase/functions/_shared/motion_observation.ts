@@ -172,7 +172,7 @@ export function parseObservation(raw: string): ParseResult {
  */
 export async function readBoundedBody(
   request: Request,
-): Promise<string | "too_large"> {
+): Promise<string | "too_large" | "unreadable"> {
   const declared = request.headers.get("Content-Length");
   if (declared !== null) {
     const size = Number(declared);
@@ -182,15 +182,20 @@ export async function readBoundedBody(
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > MAX_BODY_BYTES) {
-      await reader.cancel();
-      return "too_large";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel();
+        return "too_large";
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } catch {
+    // The client dropped the connection midway: not an uncaught error.
+    return "unreadable";
   }
   const bytes = new Uint8Array(total);
   let offset = 0;
@@ -211,7 +216,12 @@ export function retryAfterSeconds(now: Date): number {
   return Math.max(1, Math.ceil((next - now.getTime()) / 1000));
 }
 
-export type Outcome = "ok" | "limit" | "unavailable" | "too_large";
+export type Outcome =
+  | "ok"
+  | "limit"
+  | "unavailable"
+  | "too_large"
+  | "unreadable";
 
 /** The finished response. Nothing of the request is ever echoed back. */
 export function observationResponse(outcome: Outcome, now: Date): Response {
@@ -225,6 +235,8 @@ export function observationResponse(outcome: Outcome, now: Date): Response {
       });
     case "too_large":
       return Response.json({ error: "payload_too_large" }, { status: 413 });
+    case "unreadable":
+      return Response.json({ error: "invalid_request" }, { status: 400 });
     case "unavailable":
       return Response.json({ error: "observation_unavailable" }, {
         status: 503,

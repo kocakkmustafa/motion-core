@@ -35,6 +35,13 @@ begin
     end if;
   end loop;
 
+  foreach r in array array['anon', 'authenticated'] loop
+    if has_sequence_privilege(
+         r, 'public.motion_observations_id_seq', 'usage,select,update') then
+      raise exception '% must not reach the observations id sequence', r;
+    end if;
+  end loop;
+
   for f in
     select p.oid from pg_proc p
     where p.oid in (
@@ -253,6 +260,27 @@ begin
   if not rejected then
     raise exception 'a day far from today must be refused';
   end if;
+  -- Null arguments are refused up front, not by a later NOT NULL error.
+  rejected := false;
+  begin
+    perform public.motion_observation_record(
+      null, today, 5, 5, '2.0.0', 'ios', 'counter', 'restore', null, null);
+  exception when sqlstate '22023' then
+    rejected := true;
+  end;
+  if not rejected then
+    raise exception 'a null install marker must be refused with 22023';
+  end if;
+  rejected := false;
+  begin
+    perform public.motion_observation_record(
+      a, null, 5, 5, '2.0.0', 'ios', 'counter', 'restore', null, null);
+  exception when sqlstate '22023' then
+    rejected := true;
+  end;
+  if not rejected then
+    raise exception 'a null day must be refused with 22023';
+  end if;
   -- A value the table's CHECKs refuse rolls the whole call back (slots too).
   select count into n from public.motion_observation_counters where counter_key = 'g:all';
   rejected := false;
@@ -293,6 +321,58 @@ begin
     raise exception 'unexpected counter key shape';
   end if;
 
+  delete from public.motion_observations;
+  delete from public.motion_observation_counters;
+end;
+$test$;
+
+-- 3b) The time is stored to the hour, and the first event of a UTC day also
+--     applies the 30-day retention (the pg_cron job is not the only guard).
+do $test$
+declare
+  today date := (now() at time zone 'utc')::date;
+  stamped timestamptz;
+begin
+  delete from public.motion_observations;
+  delete from public.motion_observation_counters;
+  insert into public.motion_observations
+    (received_at, app_id, app_version, platform, kind, counter_name)
+  values
+    (now() - interval '40 days', 'ostinato', '2.0.0', 'ios', 'counter', 'restore'),
+    (now() - interval '1 day', 'ostinato', '2.0.0', 'ios', 'counter', 'restore');
+
+  if public.motion_observation_record(
+       repeat('1', 32), today, 5, 100, '2.0.0', 'ios', 'counter', 'day7_return', null, null) <> 'ok' then
+    raise exception 'the first event of the day must get in';
+  end if;
+  if exists (
+    select 1 from public.motion_observations
+    where received_at < now() - interval '30 days'
+  ) then
+    raise exception 'the first event of the day must remove observations older than 30 days';
+  end if;
+  if (select count(*) from public.motion_observations) <> 2 then
+    raise exception 'the one-day-old row and the new row must stay';
+  end if;
+  select received_at into stamped from public.motion_observations
+    where counter_name = 'day7_return';
+  if stamped is distinct from date_trunc('hour', now()) then
+    raise exception 'received_at must be stored to the hour, got %', stamped;
+  end if;
+
+  -- A later event of the same day does not purge again.
+  insert into public.motion_observations
+    (received_at, app_id, app_version, platform, kind, counter_name)
+  values
+    (now() - interval '41 days', 'ostinato', '2.0.0', 'ios', 'counter', 'restore');
+  perform public.motion_observation_record(
+    repeat('2', 32), today, 5, 100, '2.0.0', 'ios', 'counter', 'restore', null, null);
+  if not exists (
+    select 1 from public.motion_observations
+    where received_at < now() - interval '40 days'
+  ) then
+    raise exception 'only the first event of a day applies the retention';
+  end if;
   delete from public.motion_observations;
   delete from public.motion_observation_counters;
 end;

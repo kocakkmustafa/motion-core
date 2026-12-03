@@ -33,7 +33,9 @@ Deno.serve(async (request: Request) => {
     });
   }
   const raw = await readBoundedBody(request);
-  if (raw === "too_large") return observationResponse("too_large", now);
+  if (raw === "too_large" || raw === "unreadable") {
+    return observationResponse(raw, now);
+  }
   const parsed = parseObservation(raw);
   if (!parsed.ok) {
     return Response.json({ error: parsed.error }, { status: parsed.status });

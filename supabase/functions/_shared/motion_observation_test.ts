@@ -269,6 +269,26 @@ Deno.test("the body is bounded before parsing (Content-Length and stream)", asyn
   );
 });
 
+Deno.test("a body stream that fails midway is 'unreadable', never an uncaught throw", async () => {
+  const broken = new Request("http://x/", {
+    method: "POST",
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{"));
+        controller.error(new Error("connection dropped"));
+      },
+    }),
+    // deno-lint-ignore no-explicit-any
+    duplex: "half" as any,
+  } as RequestInit);
+  assertEquals(await readBoundedBody(broken), "unreadable", "dropped stream");
+  assertEquals(
+    observationResponse("unreadable", new Date()).status,
+    400,
+    "an unreadable body is a 400",
+  );
+});
+
 Deno.test("an oversized body maps to 413 before any parsing", () => {
   assertEquals(observationResponse("too_large", new Date()).status, 413, "413");
 });
