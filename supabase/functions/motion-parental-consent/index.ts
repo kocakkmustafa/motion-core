@@ -42,48 +42,11 @@ const MAX_REQUESTS_PER_DAY = 5;
 const DEVICE_TOKEN = /^[A-Za-z0-9_-]{43,128}$/;
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,253}\.[^\s@]{2,63}$/;
-// Mail ceilings per UTC day for the account-less device path. Code defaults;
-// the environment variables only override them (a live value is set by the
-// operator, never here).
-const DEFAULT_IP_LIMIT = 20;
-const DEFAULT_GLOBAL_LIMIT = 500;
-
-function ceiling(name: string, fallback: number): number {
-  const raw = Deno.env.get(name);
-  if (raw === undefined || !/^[1-9][0-9]{0,5}$/.test(raw)) return fallback;
-  return Number(raw);
-}
-
-// The client's network block, never the address: IPv4 /24 ("a.b.c"), IPv6 /48
-// ("x:y:z", lower case, no leading zeros). Only the platform edge header
-// cf-connecting-ip is read: x-forwarded-for and x-real-ip can be written by
-// the client and are ignored. No usable header means no IP ceiling for that
-// request (the parent, device and global ceilings still hold).
-export function clientIpBlock(headers: Headers): string | null {
-  const raw = headers.get("cf-connecting-ip")?.trim();
-  if (!raw || raw.length > 45) return null;
-  const mapped = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(raw);
-  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.\d{1,3}$/.exec(
-    mapped?.[1] ?? raw,
-  );
-  if (v4) {
-    const octets = (mapped?.[1] ?? raw).split(".").map(Number);
-    if (octets.some((o) => o > 255)) return null;
-    return `${octets[0]}.${octets[1]}.${octets[2]}`;
-  }
-  if (!/^[0-9a-f:]+$/i.test(raw) || raw.split("::").length > 2) return null;
-  const [head, tail] = raw.toLowerCase().split("::");
-  const front = head === "" ? [] : head.split(":");
-  const back = tail === undefined || tail === "" ? [] : tail.split(":");
-  if (tail !== undefined && front.length + back.length > 7) return null;
-  const groups = tail === undefined
-    ? front
-    : [...front, ...Array(8 - front.length - back.length).fill("0"), ...back];
-  if (
-    groups.length !== 8 || groups.some((g) => !/^[0-9a-f]{1,4}$/.test(g))
-  ) return null;
-  return groups.slice(0, 3).map((g) => g.replace(/^0+(?=.)/, "")).join(":");
-}
+// OST-188: the device path takes the 13+ path's ceilings (one global counter
+// `g:<UTC day>`, one address key per client address: see MAX_GLOBAL_REQUESTS_
+// PER_DAY, platformAddress and addressCounterKey below). The device-only
+// ceilings, MOTION_CONSENT_GLOBAL_LIMIT / MOTION_CONSENT_IP_LIMIT and the /24
+// block helper of OST-075 are gone; the OST-075 SQL functions stay (additive).
 
 async function digest(value: string): Promise<string> {
   const bytes = new TextEncoder().encode(value);
@@ -164,9 +127,11 @@ async function sendMail(
   return outcome.ok;
 }
 
-// OST-053: day caps on the 13+ request mail. One global key (`g:<UTC day>`,
-// shared with the device path later) and one key per client address
-// (`i:<keyed digest>`) in the append-only day counters (see migration 12).
+// OST-053 / OST-188: day caps on the request mails of BOTH paths (the 13+
+// `request` and the account-less `request_device`). One global key
+// (`g:<UTC day>`) and one key per client address (`i:<keyed digest>`) in the
+// append-only day counters (migration 20261202120000, device path v2 in
+// 20261204120000).
 // The caps stop mail bombing of third-party inboxes and protect the sender
 // account's own daily SMTP quota; a spent global cap also refuses honest
 // requests until the next UTC day, which is the accepted price.
@@ -697,42 +662,46 @@ async function handleRequestDevice(
   ) {
     return Response.json({ error: "too_soon" }, { status: 429 });
   }
-  // One database transaction (motion_device_consent_request_capped): CLAIM the
-  // row (state guarded; same-device requests serialise on it, so the 10 minute
-  // rule has no race) and reserve the day's mail slots; a refused slot rolls
-  // the claim back, a refused claim reserves nothing. Only then the mail goes
-  // out; a mail that cannot be sent drops the claim and gives all slots back
-  // in one more call (motion_device_consent_mail_failed). A slot is kept
-  // exactly when a mail went out. (The 13+ account path keeps its older
-  // mail-then-write order and uses no ceiling.)
+  // One database transaction (motion_device_consent_request_capped_v2): CLAIM
+  // the row (state guarded; same-device requests serialise on it, so the 10
+  // minute rule has no race) and reserve the day's mail slots; a refused slot
+  // rolls the claim back, a refused claim reserves nothing. Only then the mail
+  // goes out; a mail that cannot be sent drops the claim and gives all slots
+  // back in one more call (motion_device_consent_mail_failed_v2). A slot is
+  // kept exactly when a mail went out. (The 13+ account path keeps its older
+  // mail-then-write order.)
   // Slots, per UTC day, in append-only day counters that no decision or purge
   // of a consent row touches: five per parent address, five per device token
-  // (a token redirected to other addresses is counted on the token key), a
-  // ceiling per IP block (IPv4 /24, IPv6 /48; the database digests the block
-  // with a random per-day salt, nothing of it is stored in clear) and one
-  // global ceiling for everyone. Day-keyed, so up to twice across midnight.
+  // (a token redirected to other addresses is counted on the token key), and,
+  // SHARED with the 13+ path (OST-188), one global counter `g:<day>` (300) and
+  // one counter per client address (the HMAC key of platformAddress: IPv4 per
+  // address, IPv6 per /64; 20; none when the platform gave no public address).
+  // The database sees the two keys, never an address. Day-keyed, so up to
+  // twice across midnight.
   const slotDay = new Date(now).toISOString().slice(0, 10);
-  const ipBlock = clientIpBlock(request.headers);
+  const address = platformAddress(request.headers);
+  const addressCap = addressRequestCap();
+  const addressKey = address !== null && addressCap > 0
+    ? await addressCounterKey(env, address, slotDay)
+    : null;
   const linkToken = randomToken();
   const linkDigest = await digest(linkToken);
   const expiresAt = new Date(now + TOKEN_TTL_MS).toISOString();
   const { data: outcome, error: claimError } = await admin.rpc(
-    "motion_device_consent_request_capped",
+    "motion_device_consent_request_capped_v2",
     {
       p_device_digest: deviceDigest,
       p_parent_digest: parentDigest,
       p_link_digest: linkDigest,
       p_locale: locale,
       p_expires_at: expiresAt,
-      p_ip_prefix: ipBlock,
+      p_address_key: addressKey,
+      p_global_key: `g:${slotDay}`,
       p_day: slotDay,
       p_parent_limit: MAX_REQUESTS_PER_DAY,
       p_device_limit: MAX_REQUESTS_PER_DAY,
-      p_ip_limit: ceiling("MOTION_CONSENT_IP_LIMIT", DEFAULT_IP_LIMIT),
-      p_global_limit: ceiling(
-        "MOTION_CONSENT_GLOBAL_LIMIT",
-        DEFAULT_GLOBAL_LIMIT,
-      ),
+      p_address_limit: addressCap,
+      p_global_limit: MAX_GLOBAL_REQUESTS_PER_DAY,
     },
   );
   if (claimError) {
@@ -762,11 +731,12 @@ async function handleRequestDevice(
   });
   if (!(await sendMail(env, parentEmail, copy.subject, copy.text))) {
     // Never delivered: drop the claim of this link and return the slots.
-    await admin.rpc("motion_device_consent_mail_failed", {
+    await admin.rpc("motion_device_consent_mail_failed_v2", {
       p_device_digest: deviceDigest,
       p_link_digest: linkDigest,
       p_parent_digest: parentDigest,
-      p_ip_prefix: ipBlock,
+      p_address_key: addressKey,
+      p_global_key: `g:${slotDay}`,
       p_day: slotDay,
     });
     return Response.json({ error: "mail_unavailable" }, { status: 503 });
