@@ -122,9 +122,11 @@ async function sendMail(
   return outcome.ok;
 }
 
-// OST-053: day caps on the 13+ request mail. One global key (`g:<UTC day>`,
-// shared with the device path later) and one key per client address
-// (`i:<keyed digest>`) in the append-only day counters (see migration 12).
+// OST-053 / OST-188: day caps on the request mails of BOTH paths (the 13+
+// `request` and the account-less `request_device`). One global key
+// (`g:<UTC day>`) and one key per client address (`i:<keyed digest>`) in the
+// append-only day counters (migration 20261202120000, device path v2 in
+// 20261204120000).
 // The caps stop mail bombing of third-party inboxes and protect the sender
 // account's own daily SMTP quota; a spent global cap also refuses honest
 // requests until the next UTC day, which is the accepted price.

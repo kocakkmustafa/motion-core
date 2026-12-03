@@ -17,9 +17,10 @@
 --     per /64). The database never sees an address, only this digest; it checks
 --     the shape of both keys and nothing else.
 -- Parent address (`p:`) and device token (`d:`) counters are as in OST-075.
--- Counters share the day-keyed append-only table of OST-053; old days leave
--- with the purge job and the 13+ path's best-effort purge. Engineering
--- defaults, not legal advice.
+-- Counters share the day-keyed append-only table of OST-053; days older than
+-- yesterday are deleted by request_capped_v2 itself (every key family), by the
+-- purge job once scheduled, and by the 13+ path's best-effort purge (address
+-- keys only). Engineering defaults, not legal advice.
 
 -- The counter keys of one request, in ONE fixed order (sorted by key: every
 -- transaction takes its counter rows in the same order, no deadlock).
@@ -107,6 +108,12 @@ begin
     if v_outcome <> 'ok' then
       return v_outcome;
     end if;
+    -- Retention without the purge job (which is not scheduled yet): counters
+    -- older than yesterday (UTC) go with the first slot call that sees them,
+    -- every family of key (the day-salt path of OST-075 did the same). A small
+    -- day-keyed table: nothing is locked when there is nothing to delete.
+    delete from public.motion_consent_mail_counters
+      where day < (now() at time zone 'utc')::date - 1;
     for v_key in
       select * from public.motion_consent_slot_keys_v2(
         p_parent_digest, p_device_digest, p_address_key, p_global_key, p_day,

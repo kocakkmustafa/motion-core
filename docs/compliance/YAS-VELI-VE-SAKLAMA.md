@@ -79,14 +79,20 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
   /24 (IPv4) ya da /48 (IPv6) IP bloğu tavanını (`MOTION_CONSENT_IP_LIMIT`,
   `MOTION_CONSENT_GLOBAL_LIMIT`) kullanırdı; iki yolun toplamı en çok 800 posta/gündü.
   Artık iki yol birlikte en çok **300 posta/gün** gönderir (cihaz yolu için 500 → 300).
-  IPv4 adres tavanı /24 yerine tek adrestir (yanlış ret azalır, tek adresten kötüye
-  kullanım yine 20'de kesilir); IPv6 /48 yerine /64'tür. Eski iki ortam
-  değişkeni cihaz yolunda okunmaz.
+  IPv4 adres tavanı /24 yerine tek adrestir (ortak ağlarda yanlış ret azalır, tek
+  adresten kötüye kullanım yine 20'de kesilir); IPv6 /48 yerine /64'tür. **Bunun
+  bedeli:** adres tavanı bu yönde GEVŞER; bir /24'ün sahibi genel tavan (300)
+  devreye girene kadar adres başına 20 ile onlarca adresten istek gönderebilir.
+  Bu yüzden asıl koruma ortak genel tavandır. Eski iki ortam değişkeni cihaz
+  yolunda okunmaz.
 - Tavan dolunca yanıt hep aynıdır: `429 daily_limit` (anahtar ya da kimlik adı yok);
   claim geri alınır, hiçbir sayaç artmaz. 10 dk kuralı aynı işlemde yarışsızdır.
-- Adres, sunucunun gördüğü adrestir, istemcinin yazdığı değil: tek değerli
-  `cf-connecting-ip`; yoksa `x-forwarded-for`'un EN SAĞ girdisi (en yakın vekilin
-  eklediği; soldaki girdiler istemcinin sözüdür, yok sayılır); `x-real-ip` okunmaz.
+- Adres, sunucunun gördüğü adres olarak VARSAYILIR (doğrulanmadı), istemcinin yazdığı
+  değil: tek değerli `cf-connecting-ip`; yoksa `x-forwarded-for`'un EN SAĞ girdisi
+  (en yakın vekilin eklediği varsayılır; soldaki girdiler istemcinin sözüdür, yok
+  sayılır; ağ geçidi araya eklemiyorsa o girdiyi de istemci yazar); `x-real-ip`
+  okunmaz. OST-075'te cihaz yolu `x-forwarded-for`'u hiç okumuyordu; bu kural 13+
+  yoluyla ortaktır.
   Genel olmayan adres (özel, döngü, bağlantı-yerel, paylaşımlı CGNAT, çok noktalı)
   "adres yok" sayılır: o istek için adres tavanı uygulanmaz; genel tavan (ve cihaz
   yolunda ebeveyn ile cihaz tavanı) sürer. Başlığın Supabase edge'de güvenilirliği
@@ -95,15 +101,20 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
   ortam değişkeni yok) günlük HMAC-SHA256 anahtarı üretir (`i:<64 hex>`); veritabanı
   yalnız anahtarın biçimini denetler (`g:` anahtarı günün kendi anahtarı olmalıdır,
   başka sayaç adlandırılamaz). Sayaçlar OST-053'ün gün anahtarlı ekleme-yalnız
-  tablosundadır; eski günler günlük temizlik işiyle ve 13+ yolunun en iyi çaba
-  temizliğiyle silinir.
+  tablosundadır. Dünden eski günler (her anahtar ailesi: `p:`, `d:`, `i:`, `g:`)
+  `request_capped_v2` çağrısında silinir; ayrıca temizlik işi
+  (`motion_purge_unconsented_accounts`, zamanlama ayrı onaylı operasyon) ve 13+
+  yolunun en iyi çaba temizliği (yalnız `i:`) vardır.
 - Veritabanında iki sürüm yan yanadır (eklemeli): OST-075 işlevleri
   (`motion_device_consent_request_capped`, `…_mail_failed`, `motion_consent_slot_keys`)
   ve günlük tuz tablosu (`motion_consent_daily_salt`, `motion_consent_ip_key`)
   SİLİNMEZ; cihaz yolu artık kullanmaz ("emekli"), ama OST-133 gözlem kanalı aynı
   günlük tuzu kullanır, bu yüzden tuz yolu kalır. Yeni işlevler
   `…_request_capped_v2`, `…_mail_failed_v2`, `motion_consent_slot_keys_v2`; yalnız
-  `service_role`. Eski edge, yeni migration'dan önce de sonra da çalışmaya devam eder.
+  `service_role`. Eski edge, yeni migration'dan önce de sonra da çalışmaya devam eder
+  (OST-075 migration'ı uygulanmış olmak kaydıyla). **Geçiş penceresi:** yayın sırasında
+  eski edge örnekleri `g:all` ve /24 ile saymaya devam eder; bu sürede ortak tavan
+  tam işlemez (en çok 300 + 500).
 - **Canlıya uygulama sırası (H1 / OST-CORE-002):** önce migration
   `20261204120000_motion_consent_device_caps_v2.sql`, SONRA edge. Edge önce giderse
   cihaz isteği 503 döner (v2 işlevi yok).
@@ -122,10 +133,10 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
   izlenmelidir. Genel tavan doldurularak (iki yoldan biriyle) meşru istekler
   engellenebilir; artık bir yolun doldurulması öbür yolu da durdurur (kabul edilen
   ödünleşim; yeni tavan 300 Orchestration kararıdır).
-- Kanıt durumu: sözleşme testi 76/76 (`parental_consent_contract_test.ts`); veritabanı
-  testi (`supabase/tests/motion_consent_device_caps_v2.sql`) ve paralel betik
-  (`supabase/tests/consent_device_caps_v2_local.sh`) yerel yığında koşulur. Yerelde
-  kanıtlandı, bulutta denenmedi.
+- Kanıt durumu: sözleşme testi (`parental_consent_contract_test.ts`, sahte RPC'li) 76/76
+  geçti. Migration, veritabanı testi (`supabase/tests/motion_consent_device_caps_v2.sql`)
+  ve paralel betik (`supabase/tests/consent_device_caps_v2_local.sh`) yerel yığında
+  HENÜZ KOŞULMADI; koşulunca sonuç PR'a yazılır. Bulutta denenmedi.
 
 ## Kısa saklama profili
 

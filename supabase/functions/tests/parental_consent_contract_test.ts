@@ -2465,6 +2465,7 @@ Deno.test("the device path no longer reads MOTION_CONSENT_GLOBAL_LIMIT or _IP_LI
   await device();
   assert(capCalls[0].p_global_limit === GLOBAL_CEILING, "common constant");
   assert(capCalls[0].p_address_limit === 20, "common address ceiling");
+  Deno.env.delete("MOTION_CONSENT_GLOBAL_LIMIT");
   Deno.env.delete("MOTION_CONSENT_IP_LIMIT");
 });
 
@@ -2485,6 +2486,7 @@ Deno.test("the shared address ceiling follows MOTION_CONSENT_ADDRESS_CAP; 0 swit
   requestHeaders = { "cf-connecting-ip": RAW_ADDRESS };
   await device();
   assert(capCalls[0].p_address_limit === 20, "bad value: default");
+  Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
 });
 
 Deno.test("a mail failure gives back all four slots in one call", async () => {

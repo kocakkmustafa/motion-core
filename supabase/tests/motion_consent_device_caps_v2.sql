@@ -242,6 +242,33 @@ begin
       (select string_agg(counter_key, ' ') from public.motion_consent_mail_counters);
   end if;
 
+  -- (h) Retention: a v2 request deletes counters older than yesterday (every
+  -- key family) and keeps yesterday's and today's.
+  insert into public.motion_consent_mail_counters (counter_key, day, count)
+  values ('p:' || repeat('1', 64), utc_day - 3, 1),
+         ('d:' || repeat('2', 64), utc_day - 3, 1),
+         ('g:' || to_char(utc_day - 3, 'YYYY-MM-DD'), utc_day - 3, 9),
+         (akey2, utc_day - 3, 1),
+         ('p:' || repeat('3', 64), utc_day - 1, 1);
+  outcome := public.motion_device_consent_request_capped_v2(
+    repeat('a', 63) || '2', repeat('b', 63) || '2', repeat('c', 63) || '2',
+    'en', expiry, null, gkey, utc_day, 5, 5, 20, 300);
+  if outcome <> 'ok' then
+    raise exception 'retention setup request answered %', outcome;
+  end if;
+  if exists (
+    select 1 from public.motion_consent_mail_counters
+    where day < utc_day - 1
+  ) then
+    raise exception 'counters older than yesterday were not deleted';
+  end if;
+  if not exists (
+    select 1 from public.motion_consent_mail_counters
+    where counter_key = 'p:' || repeat('3', 64) and day = utc_day - 1
+  ) then
+    raise exception 'yesterday''s counter was deleted';
+  end if;
+
   -- Server only: anon and authenticated cannot execute the v2 functions.
   foreach fn in array array[
     'public.motion_consent_slot_keys_v2(text, text, text, text, date, integer, integer, integer, integer)',
