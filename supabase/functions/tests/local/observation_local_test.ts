@@ -251,6 +251,7 @@ Deno.test("the global ceiling holds under parallel callers (exactly the ceiling 
             p_day: today,
             p_device_limit: 100,
             p_global_limit: 10,
+            p_crash_limit: 10,
             p_app_version: version,
             p_platform: "ios",
             p_kind: "counter",
@@ -291,6 +292,52 @@ Deno.test("the global ceiling holds under parallel callers (exactly the ceiling 
       "motion_observation_counters?counter_key=like.d:*&select=counter_key",
     ) as unknown[];
     assertEquals(devices.length, 10, "refused calls left no device counter");
+  } finally {
+    await wipe();
+  }
+});
+
+Deno.test("the crash ceiling holds under parallel callers and is separate from the counter ceiling", async () => {
+  await wipe();
+  const today = new Date().toISOString().slice(0, 10);
+  const version = "9.4.5";
+  const call = (kind: "crash" | "counter") =>
+    rest(env, "POST", "rpc/motion_observation_record", {
+      p_device_token: token(),
+      p_day: today,
+      p_device_limit: 100,
+      p_global_limit: 10,
+      p_crash_limit: 4,
+      p_app_version: version,
+      p_platform: "ios",
+      p_kind: kind,
+      p_counter_name: kind === "counter" ? "restore" : null,
+      p_error_class: kind === "crash" ? "StateError" : null,
+      p_frames: kind === "crash" ? [] : null,
+    }) as Promise<string>;
+  try {
+    const crashes = await Promise.all(
+      Array.from({ length: 30 }, () => call("crash")),
+    );
+    assertEquals(
+      crashes.filter((a) => a === "ok").length,
+      4,
+      "exactly 4 crashes get in",
+    );
+    // The crash ceiling is full; counters are not affected by it.
+    const counters = await Promise.all(
+      Array.from({ length: 12 }, () => call("counter")),
+    );
+    assertEquals(
+      counters.filter((a) => a === "ok").length,
+      10,
+      "counters have their own ceiling (10)",
+    );
+    assertEquals(
+      (await rowsOf(version)).length,
+      14,
+      "4 crash rows + 10 counter rows",
+    );
   } finally {
     await wipe();
   }

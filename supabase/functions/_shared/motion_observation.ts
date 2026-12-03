@@ -20,6 +20,10 @@ export const MAX_FRAMES = 20;
 // rate in production.
 export const DEVICE_LIMIT_PER_DAY = 50;
 export const GLOBAL_LIMIT_PER_DAY = 20000;
+// Crash events have their OWN, lower global ceiling (a crash row is ~4.7 KB,
+// a counter row is tiny): worst case 1,000 x 4.7 KB x 30 days ~ 141 MB. It is
+// exhausted independently of the counters. Also an ESTIMATE, not measured.
+export const CRASH_GLOBAL_LIMIT_PER_DAY = 1000;
 
 export const COUNTER_NAMES = [
   "first_lesson_done",

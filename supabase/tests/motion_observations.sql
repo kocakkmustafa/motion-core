@@ -46,7 +46,7 @@ begin
     select p.oid from pg_proc p
     where p.oid in (
       'public.motion_observation_frames_ok(jsonb)'::regprocedure,
-      'public.motion_observation_record(text, date, integer, integer, text, text, text, text, text, jsonb)'::regprocedure,
+      'public.motion_observation_record(text, date, integer, integer, integer, text, text, text, text, text, jsonb)'::regprocedure,
       'public.motion_purge_old_observations()'::regprocedure,
       'public.motion_schedule_observation_purge()'::regprocedure
     )
@@ -98,7 +98,7 @@ begin
     denied := false;
     begin
       perform public.motion_observation_record(
-        repeat('a', 32), (now() at time zone 'utc')::date, 5, 5,
+        repeat('a', 32), (now() at time zone 'utc')::date, 5, 5, 5,
         '2.0.0', 'ios', 'counter', 'restore', null, null);
     exception when insufficient_privilege then
       denied := true;
@@ -187,13 +187,13 @@ begin
   -- Device ceiling 3: three get in, the fourth is refused and writes nothing.
   for i in 1..3 loop
     answer := public.motion_observation_record(
-      a, today, 3, 100, '2.0.0', 'ios', 'counter', 'first_lesson_done', null, null);
+      a, today, 3, 100, 100, '2.0.0', 'ios', 'counter', 'first_lesson_done', null, null);
     if answer <> 'ok' then
       raise exception 'call % must be ok, got %', i, answer;
     end if;
   end loop;
   answer := public.motion_observation_record(
-    a, today, 3, 100, '2.0.0', 'ios', 'counter', 'restore', null, null);
+    a, today, 3, 100, 100, '2.0.0', 'ios', 'counter', 'restore', null, null);
   if answer <> 'limit' then
     raise exception 'the fourth call must hit the device ceiling, got %', answer;
   end if;
@@ -206,24 +206,29 @@ begin
     raise exception 'a refused call was counted globally (g:all = %)', n;
   end if;
 
-  -- Another device is not affected by the first one's ceiling.
+  -- Another device is not affected by the first one's ceiling. A crash draws
+  -- on its own global key (g:crash), not on g:all.
   answer := public.motion_observation_record(
-    b, today, 3, 100, '2.0.0', 'android', 'crash', null, 'StateError', '[]');
+    b, today, 3, 100, 100, '2.0.0', 'android', 'crash', null, 'StateError', '[]');
   if answer <> 'ok' then
     raise exception 'another device must still get in, got %', answer;
   end if;
+  select count into n from public.motion_observation_counters where counter_key = 'g:all';
+  if n <> 3 then
+    raise exception 'a crash must not draw on g:all (g:all = %)', n;
+  end if;
 
-  -- Global ceiling 5 (3 + 1 so far): one more gets in, then everyone is refused
-  -- and the refused device's counter is not left behind.
+  -- Global counter ceiling 4 (3 so far): one more gets in, then everyone is
+  -- refused and the refused device's counter is not left behind.
   answer := public.motion_observation_record(
-    c, today, 3, 5, '2.0.0', 'ios', 'counter', 'day7_return', null, null);
+    c, today, 3, 4, 100, '2.0.0', 'ios', 'counter', 'day7_return', null, null);
   if answer <> 'ok' then
-    raise exception 'the fifth event must get in, got %', answer;
+    raise exception 'the fourth counter event must get in, got %', answer;
   end if;
   answer := public.motion_observation_record(
-    repeat('d', 32), today, 3, 5, '2.0.0', 'ios', 'counter', 'restore', null, null);
+    repeat('d', 32), today, 3, 4, 100, '2.0.0', 'ios', 'counter', 'restore', null, null);
   if answer <> 'limit' then
-    raise exception 'the sixth event must hit the global ceiling, got %', answer;
+    raise exception 'the fifth counter event must hit the global ceiling, got %', answer;
   end if;
   select count(*) into n from public.motion_observation_counters
     where counter_key like 'd:%';
@@ -231,11 +236,51 @@ begin
     raise exception 'the refused device left a counter behind (% device counters)', n;
   end if;
 
-  -- No positive ceiling: no slot.
+  -- The crash ceiling runs out independently of the counter ceiling (OST-133
+  -- review: a crash row is ~4.7 KB, so crashes get a lower global ceiling).
+  -- g:all is full (4/4) and a crash still gets in; the crash ceiling is 2 (one
+  -- crash so far), so one more gets in and the next is refused.
+  answer := public.motion_observation_record(
+    repeat('7', 32), today, 3, 4, 2, '2.0.0', 'ios', 'crash', null, 'StateError', '[]');
+  if answer <> 'ok' then
+    raise exception 'a crash must still get in while the counter ceiling is full, got %', answer;
+  end if;
+  answer := public.motion_observation_record(
+    repeat('8', 32), today, 3, 4, 2, '2.0.0', 'ios', 'crash', null, 'StateError', '[]');
+  if answer <> 'limit' then
+    raise exception 'the third crash must hit the crash ceiling, got %', answer;
+  end if;
+  -- And the other way round: the crash ceiling is full (2/2) and a counter
+  -- still gets in when its own ceiling (5) has room.
+  answer := public.motion_observation_record(
+    repeat('9', 32), today, 3, 5, 2, '2.0.0', 'ios', 'counter', 'restore', null, null);
+  if answer <> 'ok' then
+    raise exception 'a counter must still get in while the crash ceiling is full, got %', answer;
+  end if;
+  select count into n from public.motion_observation_counters where counter_key = 'g:crash';
+  if n <> 2 then
+    raise exception 'g:crash must stand at 2, got %', n;
+  end if;
+  select count into n from public.motion_observation_counters where counter_key = 'g:all';
+  if n <> 5 then
+    raise exception 'g:all must stand at 5, got %', n;
+  end if;
+  -- Devices a, b, c, 7, 9 took a slot; the refused crash device '8' left none.
+  select count(*) into n from public.motion_observation_counters
+    where counter_key like 'd:%';
+  if n <> 5 then
+    raise exception 'the refused crash device left a counter behind (% device counters)', n;
+  end if;
+
+  -- No positive ceiling: no slot (device, counter or crash ceiling).
   if public.motion_observation_record(
-       repeat('e', 32), today, 0, 5, '2.0.0', 'ios', 'counter', 'restore', null, null) <> 'limit'
+       repeat('e', 32), today, 0, 5, 5, '2.0.0', 'ios', 'counter', 'restore', null, null) <> 'limit'
      or public.motion_observation_record(
-       repeat('e', 32), today, 5, null, '2.0.0', 'ios', 'counter', 'restore', null, null) <> 'limit' then
+       repeat('e', 32), today, 5, null, 5, '2.0.0', 'ios', 'counter', 'restore', null, null) <> 'limit'
+     or public.motion_observation_record(
+       repeat('e', 32), today, 5, 5, null, '2.0.0', 'ios', 'counter', 'restore', null, null) <> 'limit'
+     or public.motion_observation_record(
+       repeat('e', 32), today, 5, 5, 0, '2.0.0', 'ios', 'crash', null, 'StateError', '[]') <> 'limit' then
     raise exception 'a missing or zero ceiling must mean limit';
   end if;
 
@@ -243,7 +288,7 @@ begin
   rejected := false;
   begin
     perform public.motion_observation_record(
-      'not-a-marker', today, 5, 5, '2.0.0', 'ios', 'counter', 'restore', null, null);
+      'not-a-marker', today, 5, 5, 5, '2.0.0', 'ios', 'counter', 'restore', null, null);
   exception when sqlstate '22023' then
     rejected := true;
   end;
@@ -253,7 +298,7 @@ begin
   rejected := false;
   begin
     perform public.motion_observation_record(
-      a, today + 5, 5, 5, '2.0.0', 'ios', 'counter', 'restore', null, null);
+      a, today + 5, 5, 5, 5, '2.0.0', 'ios', 'counter', 'restore', null, null);
   exception when sqlstate '22023' then
     rejected := true;
   end;
@@ -264,7 +309,7 @@ begin
   rejected := false;
   begin
     perform public.motion_observation_record(
-      null, today, 5, 5, '2.0.0', 'ios', 'counter', 'restore', null, null);
+      null, today, 5, 5, 5, '2.0.0', 'ios', 'counter', 'restore', null, null);
   exception when sqlstate '22023' then
     rejected := true;
   end;
@@ -274,7 +319,7 @@ begin
   rejected := false;
   begin
     perform public.motion_observation_record(
-      a, null, 5, 5, '2.0.0', 'ios', 'counter', 'restore', null, null);
+      a, null, 5, 5, 5, '2.0.0', 'ios', 'counter', 'restore', null, null);
   exception when sqlstate '22023' then
     rejected := true;
   end;
@@ -286,7 +331,7 @@ begin
   rejected := false;
   begin
     perform public.motion_observation_record(
-      repeat('f', 32), today, 5, 100, '2.0.0', 'ios', 'counter', 'lesson_started', null, null);
+      repeat('f', 32), today, 5, 100, 100, '2.0.0', 'ios', 'counter', 'lesson_started', null, null);
   exception when check_violation then
     rejected := true;
   end;
@@ -316,7 +361,7 @@ begin
   end if;
   if exists (
     select 1 from public.motion_observation_counters
-    where counter_key !~ '^(d:[0-9a-f]{64}|g:all)$'
+    where counter_key !~ '^(d:[0-9a-f]{64}|g:all|g:crash)$'
   ) then
     raise exception 'unexpected counter key shape';
   end if;
@@ -342,7 +387,7 @@ begin
     (now() - interval '1 day', 'ostinato', '2.0.0', 'ios', 'counter', 'restore');
 
   if public.motion_observation_record(
-       repeat('1', 32), today, 5, 100, '2.0.0', 'ios', 'counter', 'day7_return', null, null) <> 'ok' then
+       repeat('1', 32), today, 5, 100, 100, '2.0.0', 'ios', 'counter', 'day7_return', null, null) <> 'ok' then
     raise exception 'the first event of the day must get in';
   end if;
   if exists (
@@ -366,7 +411,7 @@ begin
   values
     (now() - interval '41 days', 'ostinato', '2.0.0', 'ios', 'counter', 'restore');
   perform public.motion_observation_record(
-    repeat('2', 32), today, 5, 100, '2.0.0', 'ios', 'counter', 'restore', null, null);
+    repeat('2', 32), today, 5, 100, 100, '2.0.0', 'ios', 'counter', 'restore', null, null);
   if not exists (
     select 1 from public.motion_observations
     where received_at < now() - interval '40 days'

@@ -121,6 +121,7 @@ create function public.motion_observation_record(
   p_day date,
   p_device_limit integer,
   p_global_limit integer,
+  p_crash_limit integer,
   p_app_version text,
   p_platform text,
   p_kind text,
@@ -139,6 +140,8 @@ declare
   v_slot record;
   v_count integer;
   v_global integer;
+  v_global_key text;
+  v_global_limit integer;
 begin
   if p_device_token is null or p_device_token !~ '^[0-9a-f]{32}$' then
     raise exception 'invalid_device_token' using errcode = '22023';
@@ -146,10 +149,19 @@ begin
   if p_day is null or abs(p_day - (now() at time zone 'utc')::date) > 1 then
     raise exception 'invalid_observation_day' using errcode = '22023';
   end if;
-  -- No positive ceiling, no slot.
+  -- No positive ceiling, no slot. A crash draws on its own global ceiling
+  -- (key 'g:crash'), a counter on 'g:all'; the two run out independently.
   if p_device_limit is null or p_device_limit <= 0
-     or p_global_limit is null or p_global_limit <= 0 then
+     or p_global_limit is null or p_global_limit <= 0
+     or p_crash_limit is null or p_crash_limit <= 0 then
     return 'limit';
+  end if;
+  if p_kind = 'crash' then
+    v_global_key := 'g:crash';
+    v_global_limit := p_crash_limit;
+  else
+    v_global_key := 'g:all';
+    v_global_limit := p_global_limit;
   end if;
   -- 'i:' + digest; re-keyed here so the observation counters are their own space.
   v_salted := public.motion_consent_ip_key(p_device_token, p_day, true);
@@ -157,7 +169,7 @@ begin
   begin
     for v_slot in
       select * from (
-        values (v_device_key, p_device_limit), ('g:all', p_global_limit)
+        values (v_device_key, p_device_limit), (v_global_key, v_global_limit)
       ) as k(counter_key, slot_limit)
       order by 1
     loop
@@ -170,7 +182,7 @@ begin
       if not found then
         raise exception 'motion_observation_limit' using errcode = 'P0014';
       end if;
-      if v_slot.counter_key = 'g:all' then
+      if v_slot.counter_key = v_global_key then
         v_global := v_count;
       end if;
     end loop;
@@ -194,10 +206,10 @@ end;
 $$;
 
 revoke all on function public.motion_observation_record(
-  text, date, integer, integer, text, text, text, text, text, jsonb
+  text, date, integer, integer, integer, text, text, text, text, text, jsonb
 ) from public, anon, authenticated;
 grant execute on function public.motion_observation_record(
-  text, date, integer, integer, text, text, text, text, text, jsonb
+  text, date, integer, integer, integer, text, text, text, text, text, jsonb
 ) to service_role;
 
 -- 5) Retention: observations are kept at most 30 days. The age is FIXED (the

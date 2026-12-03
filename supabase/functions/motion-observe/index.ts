@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
 import {
+  CRASH_GLOBAL_LIMIT_PER_DAY,
   DEVICE_LIMIT_PER_DAY,
   GLOBAL_LIMIT_PER_DAY,
   observationResponse,
@@ -17,7 +18,7 @@ import {
 //
 // Ceilings per UTC day, taken in the same transaction as the write: per
 // device (a digest of the install marker with the day's salt, never stored)
-// and global. At a ceiling the answer is 429 and nothing is written. When the
+// and global (counters and crashes have separate global ceilings). At a ceiling the answer is 429 and nothing is written. When the
 // limiter or the database fails the answer is 503 and the event is LOST
 // (fail-closed): this channel is not on the payment or learning path.
 // Known limit: an attacker can make up install markers, so the global ceiling
@@ -53,6 +54,7 @@ Deno.serve(async (request: Request) => {
     p_day: now.toISOString().slice(0, 10),
     p_device_limit: DEVICE_LIMIT_PER_DAY,
     p_global_limit: GLOBAL_LIMIT_PER_DAY,
+    p_crash_limit: CRASH_GLOBAL_LIMIT_PER_DAY,
     p_app_version: observation.appVersion,
     p_platform: observation.platform,
     p_kind: observation.kind,

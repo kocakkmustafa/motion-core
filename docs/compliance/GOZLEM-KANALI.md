@@ -51,9 +51,12 @@ bu ayrımı yansıtmalıdır.
 
 ## Hız tavanları (TAHMİN, ölçülmedi)
 
-UTC günü başına cihaz başı **50** olay, genel **20.000** olay; ikisi de satırı
-yazan işlemle birlikte atomik alınır, tavanda satır yazılmaz (429,
-`Retry-After`). Cihaz anahtarı, kurulumda bir kez üretilen rastgele 128 bit
+UTC günü başına cihaz başı **50** olay; genel tavan ikidir ve birbirinden
+bağımsız tükenir: ürün sayaçları için **20.000**/gün (`g:all`), çökme olayları
+için ayrı ve daha düşük **1.000**/gün (`g:crash`; bir çökme satırı sayaç
+satırından çok büyüktür). Çökme, sayaç tavanından çekmez; biri dolsa diğeri
+akmaya devam eder. Hepsi satırı yazan işlemle birlikte atomik alınır, tavanda
+satır yazılmaz (429, `Retry-After`). Cihaz anahtarı, kurulumda bir kez üretilen rastgele 128 bit
 işaretin **günlük tuzlu özetidir** (OST-075'in tuz tablosu: günlük rastgele tuz,
 2 gün sonra silinir); işaretin kendisi hiçbir yerde saklanmaz, sayaç yalnız özet
 ve sayıdır. Yeni sır ya da ortam değişkeni yoktur. Bu sayılar bir **tahmindir**:
@@ -79,18 +82,20 @@ açılmamalıdır.
   altında kapalı" kuralı. İstek yaş ya da kimlik taşımaz, sunucu bunu bilemez;
   yalnız istemci kapısı vardır (OST-007). Hukuk teyidi Denetim Mağaza notundan.
 - **Sahte kurulum işareti:** işareti uyduran biri cihaz tavanını aşabilir;
-  tabloyu yalnız genel tavan sınırlar. Genel tavan dolarsa gerçek olaylar da
-  ertesi UTC güne dek 429 alır (gözlem kaybı kabul; ödeme ve öğrenme yolu bu
+  tabloyu yalnız genel tavanlar sınırlar. Bir genel tavan dolarsa o türden
+  gerçek olaylar da ertesi UTC güne dek 429 alır (sahte çökme seli gerçek
+  çökmeleri keser, ama sayaçları kesmez) (gözlem kaybı kabul; ödeme ve öğrenme yolu bu
   kanala bağlı değildir). IP bloğu tavanı bilerek eklenmedi (IP hiç okunmaz).
 - **Hata davranışı:** sınırlayıcı ya da veritabanı arızasında olay kaybolur
   (503, fail-closed).
-- **Tablo boyutu, en kötü durum:** genel tavan dolu olsa günde 20.000 satır, 30
-  günde ≈600.000 satır. Bir çökme satırı 20 çerçeve × ≈235 bayt ≈ 4,7 KB'a kadar
-  çıkabilir (sahte istemci rastgele metinle doldurabilir, sıkışmaz); en kötü
-  durum ≈3 GB (dizin ve ek yük hariç), ölçülmedi. Bu veritabanı ortak Motion
-  projesindedir; dolarsa hesap ve ödeme yollarını da etkiler. Öneri (karar
-  Yönetim'de): çökme olayına sayaçlardan ayrı, daha düşük bir genel tavan (örn.
-  1–2 bin/gün). Canlıda tablo boyutuna ve 429 oranına bakılır.
+- **Tablo boyutu, en kötü durum (tahmin, ölçülmedi):** bir çökme satırı 20
+  çerçeve × ≈235 bayt ≈ 4,7 KB'a kadar çıkabilir (sahte istemci rastgele metinle
+  doldurabilir, sıkışmaz). Çökme tavanı 1.000/gün olduğundan en kötü çökme
+  yükü ≈1.000 × 4,7 KB × 30 gün ≈ 141 MB (dizin ve ek yük hariç). Sayaç
+  satırları küçüktür (20.000/gün × 30 gün ≈ 600.000 satır, birkaç yüz bayttan
+  az); bu da ayrıca ölçülmedi. Bu veritabanı ortak Motion projesindedir; dolarsa
+  hesap ve ödeme yollarını da etkiler. Her iki tavan da tahmindir; canlıda tablo
+  boyutuna ve 429 oranına bakılır.
 - **Ağ düzeyi hız sınırı yok:** uç, kimliksiz olduğundan tavan dolduktan sonra
   da her istek bir veritabanı çağrısı yapar (tek satırda sıraya girer); sel,
   meşru çağrıları 503'e çevirebilir. Birinci hat koruma platform/WAF
@@ -102,4 +107,4 @@ açılmamalıdır.
 `supabase/tests/motion_observations.sql` (RLS ve izinler, CHECK'ler, atomik
 tavanlar, işaretin saklanmaması, 30 gün sınırı) ·
 `_shared/motion_observation_test.ts` (CI) ·
-`tests/local/observation_local_test.ts` (uç, 429, paralel genel tavan).
+`tests/local/observation_local_test.ts` (uç, 429, paralel genel tavan, çökme tavanının sayaçtan bağımsız tükenmesi).

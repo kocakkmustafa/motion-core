@@ -4,6 +4,7 @@
 // so this file runs in CI without a database.
 import {
   COUNTER_NAMES,
+  CRASH_GLOBAL_LIMIT_PER_DAY,
   DEVICE_LIMIT_PER_DAY,
   GLOBAL_LIMIT_PER_DAY,
   MAX_BODY_BYTES,
@@ -61,7 +62,12 @@ function rejected(raw: string, label: string, status = 400) {
 
 Deno.test("limits are the approved estimates", () => {
   assertEquals(DEVICE_LIMIT_PER_DAY, 50, "device limit per UTC day");
-  assertEquals(GLOBAL_LIMIT_PER_DAY, 20000, "global limit per UTC day");
+  assertEquals(GLOBAL_LIMIT_PER_DAY, 20000, "global counter limit per UTC day");
+  assertEquals(
+    CRASH_GLOBAL_LIMIT_PER_DAY,
+    1000,
+    "global CRASH limit per UTC day (separate from the counters)",
+  );
   assertEquals(MAX_BODY_BYTES, 8192, "body limit");
   assertEquals(MAX_FRAMES, 20, "frame limit");
   assertEquals(
