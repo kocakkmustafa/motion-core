@@ -2427,6 +2427,32 @@ class CiWorkflowTest(unittest.TestCase):
         yield "job renamed away", text.replace("  consumer-contract:", "  consumer-contract-renamed:")
         yield "trigger removed", text.replace("  pull_request:\n", "")
         yield "push removed", text.replace('  push:\n    branches: ["**"]\n', "")
+        # review #8 E1: forms the line-by-line key list did not see
+        yield "continuation or true", text.replace("run: " + self.CHECK, "run: " + self.CHECK + "\n          || true")
+        yield "quoted if", text.replace(head, head + '    "if": false\n')
+        yield "single-quoted continue-on-error", text.replace(head, head + "    'continue-on-error': true\n")
+        yield "flow-style step", text.replace(
+            "run: " + self.CHECK, "run: " + self.CHECK + '\n      - { run: "echo skipped" }'
+        )
+        yield "flow-style forbidden key", text.replace(
+            "run: " + self.CHECK, "run: " + self.CHECK + '\n      - { "continue-on-error": true, name: x }'
+        )
+        # review #8 E2: the surroundings of the job
+        yield "top-level defaults after jobs", text + '\ndefaults:\n  run:\n    shell: "true {0}"\n'
+        yield "top-level defaults before jobs", text.replace(
+            "permissions:\n", 'defaults:\n  run:\n    shell: "true {0}"\npermissions:\n', 1
+        )
+        yield "top-level env", text.replace("permissions:\n", "env:\n  X: y\npermissions:\n", 1)
+        yield "permissions widened", text.replace("  contents: read\n", "  contents: write\n", 1)
+        yield "workflow renamed", text.replace("name: ci\n", "name: other\n", 1)
+        yield "checkout ref", text.replace(
+            "          fetch-depth: 0\n", "          fetch-depth: 0\n          ref: 0123456789abcdef0123456789abcdef01234567\n"
+        )
+        yield "checkout path", text.replace("          fetch-depth: 0\n", "          fetch-depth: 0\n          path: sub\n")
+        yield "checkout depth", text.replace("          fetch-depth: 0\n", "          fetch-depth: 1\n")
+        yield "python version", text.replace(
+            '          python-version: "3.12"\n\n      - name: Kapının', '          python-version: "3.9"\n\n      - name: Kapının'
+        )
 
     def test_every_mutant_is_red(self):
         real = self._real()
