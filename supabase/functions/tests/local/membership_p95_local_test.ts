@@ -85,12 +85,22 @@ function percentile(sorted: number[], p: number): number {
   return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
 }
 
-/** Machine load at the end of the run; needs --allow-sys=loadavg, else "n/a". */
+/**
+ * Machine load average (1 / 5 / 15 min), read at the start and the end of the
+ * run. Needs --allow-sys=loadavg; without the permission it says "n/a" (a
+ * diagnostic, not a gate), any other error is rethrown.
+ */
 function loadAverage(): string {
   try {
     return Deno.loadavg().map((v) => v.toFixed(2)).join(" / ");
-  } catch {
-    return "n/a (run with --allow-sys=loadavg to record it)";
+  } catch (error) {
+    if (
+      error instanceof Deno.errors.NotCapable ||
+      error instanceof Deno.errors.PermissionDenied
+    ) {
+      return "n/a (run with --allow-sys=loadavg to record it)";
+    }
+    throw error;
   }
 }
 
@@ -178,8 +188,10 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
     "|---|---|---|---|---|---|",
   ];
   const p95ByRows = new Map<number, number>();
+  const loadStart = loadAverage();
   for (const rowCount of ROW_COUNTS) {
     const users: TestUser[] = [];
+    let bodyDone = false;
     try {
       for (let i = 0; i < USERS; i++) await seedUser(rowCount, users);
       guard.calls.clear();
@@ -210,7 +222,8 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
         }`,
       );
       const calls = USERS * CALLS_PER_USER;
-      const lookups = (guard.calls.get(PLAY) ?? 0) / calls;
+      const totalLookups = guard.calls.get(PLAY) ?? 0;
+      const lookups = totalLookups / calls;
       const p95 = percentile(latencies, 0.95);
       p95ByRows.set(rowCount, p95);
       table.push(
@@ -221,29 +234,37 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
         } |`,
       );
       // Every row is stale before every call, so each call asks the store once
-      // per stored row. "At least one" would pass with most rows never refreshed
-      // (a broken seeding), which would flatter the row-count independence.
-      if (Math.abs(lookups - rowCount) > 0.5) {
+      // per stored row: the total is EXACTLY rows x calls. An approximate
+      // check would let a few skipped refreshes through (one row: 29 of 60
+      // calls), and "at least one" would pass with most rows never seeded.
+      if (totalLookups !== rowCount * calls) {
         throw new Error(
-          `${rowCount} rows: expected about ${rowCount} store lookups per call, got ${
-            lookups.toFixed(2)
-          } (seeding or the refresh path is broken)`,
+          `${rowCount} rows: expected ${
+            rowCount * calls
+          } store lookups (${rowCount} per call x ${calls} calls), got ${totalLookups} (seeding or the refresh path is broken)`,
         );
       }
+      bodyDone = true;
     } finally {
-      // Cleanup must not mask the error of the test body: settle every delete
-      // and only report the failures.
+      // Cleanup must not mask the error of the test body: settle every delete.
+      // A failed delete leaves a user and rows behind, so when the body itself
+      // passed it fails the test (support.ts deleteTestUser throws for that
+      // reason); when the body already failed, it is only logged.
       const deletions = await Promise.allSettled(
         users.map((user) => deleteTestUser(env, user)),
       );
-      for (const deletion of deletions) {
-        if (deletion.status === "rejected") {
-          console.error(`cleanup: test user not deleted: ${deletion.reason}`);
-        }
+      const failed = deletions.filter((d) => d.status === "rejected")
+        .map((d) => (d as PromiseRejectedResult).reason);
+      for (const reason of failed) {
+        console.error(`cleanup: test user not deleted: ${reason}`);
+      }
+      if (bodyDone && failed.length > 0) {
+        throw new AggregateError(failed, "cleanup: test user(s) not deleted");
       }
     }
   }
-  console.log(`load average (1/5/15 min): ${loadAverage()}`);
+  console.log(`load average, start: ${loadStart}`);
+  console.log(`load average, end:   ${loadAverage()}`);
   console.log(table.join("\n"));
   for (const [rowCount, p95] of p95ByRows) {
     if (p95 > P95_LIMIT_MS) {
