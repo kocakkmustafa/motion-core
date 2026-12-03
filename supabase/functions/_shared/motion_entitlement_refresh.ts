@@ -24,6 +24,8 @@ export interface StoredEntitlement {
   store: MotionStore;
   product_id: string;
   original_transaction_id: string;
+  /** Stored state, when the caller has it (membership check). */
+  state?: string;
 }
 
 export type RefreshError =
@@ -123,13 +125,15 @@ export async function refreshStoredEntitlement(
         : "store_unavailable",
     );
   }
-  const revoked = {
+  // A row that is already revoked keeps its expiry (OST-118): re-revoking it
+  // must not push it back into the membership query's 45-day window.
+  const revoked: Record<string, unknown> = {
     state: "revoked",
-    expires_at: now.toISOString(),
     verified_at: now.toISOString(),
+    ...(row.state === "revoked" ? {} : { expires_at: now.toISOString() }),
   };
-  if (lookup.kind === "unknown") {
-    // Not a denial: the row stays as it is. The alarm carries no identifiers.
+  // Not a denial: the row stays as it is. The alarm carries no identifiers.
+  const unknown = (): RefreshResult => {
     console.error(
       JSON.stringify({
         event: "motion_membership_unknown_provider_response",
@@ -137,12 +141,16 @@ export async function refreshStoredEntitlement(
       }),
     );
     return fail("store_response_unknown");
-  }
+  };
+  if (lookup.kind === "unknown") return unknown();
   const claims = lookup.kind === "claims" ? lookup.claims : [];
   const matching = claims.filter(
     (claim) => claim.reference === row.original_transaction_id,
   );
   if (matching.length > 1) return fail("membership_unavailable");
+  // The store returned purchases but not this one (its own item may have been
+  // dropped by the scope filter): that is not a confirmed absence.
+  if (matching.length === 0 && claims.length > 0) return unknown();
   if (matching.length === 0) {
     // A provider-confirmed missing transaction must not retain an older
     // active row until its original expiry or be retried every refresh.

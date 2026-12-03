@@ -88,9 +88,11 @@ Deno.serve(async (request: Request) => {
     // "revoked" rows are read too (OST-118): a row revoked by an unrecognised
     // store answer can recover; they are asked again only rarely (see
     // motion_membership_rows.ts). More rows than are processed are fetched so
-    // that the asked app's rows are never cut off by the query.
+    // the evaluation (not the query) picks the most relevant ones; newest
+    // expiry first so that, past 60 rows, the oldest are the ones left out.
     .in("state", ["active", "grace", "expired", "revoked"])
     .gte("expires_at", recentExpiry.toISOString())
+    .order("expires_at", { ascending: false })
     .limit(60);
   if (lookupError || !rows) {
     return response("membership_unavailable", 503);

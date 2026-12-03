@@ -250,6 +250,55 @@ Deno.test("OST-118: a claims lookup behaves exactly like the legacy claim array"
   assert(foreign.updates[0].values.state === "revoked", "revoked write");
 });
 
+Deno.test("OST-118: purchases returned without the asked one are unknown, not absent", async () => {
+  const admin = fakeAdmin();
+  const originalError = console.error;
+  console.error = () => {};
+  let outcome;
+  try {
+    outcome = await refreshStoredEntitlement(
+      admin,
+      row,
+      now,
+      lookupVerifiers({
+        kind: "claims",
+        claims: [claim({ reference: "2000000000009999" })],
+      }),
+    );
+  } finally {
+    console.error = originalError;
+  }
+  assert(
+    !outcome.ok && outcome.error === "store_response_unknown",
+    "unknown, not revoked",
+  );
+  assert(admin.updates.length === 0, "row untouched");
+});
+
+Deno.test("OST-118: re-revoking an already revoked row keeps its expiry", async () => {
+  const fresh = fakeAdmin();
+  await refreshStoredEntitlement(
+    fresh,
+    row,
+    now,
+    lookupVerifiers({ kind: "absent" }),
+  );
+  assert("expires_at" in fresh.updates[0].values, "first revoke sets expiry");
+  const again = fakeAdmin();
+  const result = await refreshStoredEntitlement(
+    again,
+    { ...row, state: "revoked" },
+    now,
+    lookupVerifiers({ kind: "absent" }),
+  );
+  assert(result.ok && !result.granting, "still denied");
+  assert(again.updates[0].values.state === "revoked", "revoked write");
+  assert(
+    !("expires_at" in again.updates[0].values),
+    "expiry kept: the row does not re-enter the 45-day window",
+  );
+});
+
 Deno.test("a verified Motion+ free trial is recorded for the account", async () => {
   const admin = fakeAdmin();
   const result = await refreshStoredEntitlement(

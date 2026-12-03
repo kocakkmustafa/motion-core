@@ -348,6 +348,18 @@ Deno.test("OST-118: an unrecognised Play answer is 'unknown', never 'absent'", a
         }),
     ],
     [
+      "garbled expiry date",
+      () =>
+        Response.json({
+          ...goodPlayAnswer(),
+          lineItems: [{
+            productId: "jablab_individual",
+            expiryTime: "not-a-date",
+            offerDetails: { basePlanId: "monthly" },
+          }],
+        }),
+    ],
+    [
       "empty line items",
       () => Response.json({ ...goodPlayAnswer(), lineItems: [] }),
     ],
