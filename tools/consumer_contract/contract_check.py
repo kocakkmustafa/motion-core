@@ -207,7 +207,7 @@ def _lex(text):
     tokens, i, n = [], 0, len(text)
     while i < n:
         c = text[i]
-        if c.isspace():
+        if c in " \t\n\r\f":  # PostgreSQL's whitespace; NBSP, VT, NEL and Unicode spaces are not
             i += 1
         elif text.startswith("--", i):
             j = text.find("\n", i)
@@ -287,13 +287,30 @@ def _statements(text):
     return [s.strip() for s in mask_sql(text).split(";") if s.strip()]
 
 
+_AFTER_PARAMETERS = re.compile(r"\s*(?:async\*?|sync\*|\{|=>)")
+
+
+def _declared_symbols(code):
+    """Top-level function and constant names. A call at column 0 (`ghost(1);`) is not a declaration:
+    a function needs a body (`{`, `=>`, `async`) after its balanced parameter list."""
+    names = set()
+    for match in _DECL_SYMBOL.finditer(code):
+        if code[match.end() - 1] == "(":
+            depth, position = 0, match.end() - 1
+            while position < len(code):
+                depth += {"(": 1, ")": -1}.get(code[position], 0)
+                position += 1
+                if depth == 0:
+                    break
+            if depth or not _AFTER_PARAMETERS.match(code, position):
+                continue
+        names.add(match.group(1))
+    return names
+
+
 def _declared_in_file(path):
     code = _dart_code(path.read_text(encoding="utf-8"))
-    return (
-        set(_DECL.findall(code))
-        | set(_DECL_EXTENSION.findall(code))
-        | set(_DECL_SYMBOL.findall(code))
-    )
+    return set(_DECL.findall(code)) | set(_DECL_EXTENSION.findall(code)) | _declared_symbols(code)
 
 
 def _library_names(path, seen):
@@ -324,16 +341,17 @@ def _library_names(path, seen):
 
 
 def declared_types(root):
-    """package -> public type names reachable from lib/*.dart barrels."""
+    """package -> public type names reachable from the MAIN entry file lib/<package>.dart.
+
+    Apps import `package:<name>/<name>.dart` only; a second file in lib/ is not what they see, so a
+    name that is exported there alone must not keep a dropped export alive (review #6 E1).
+    """
     result = {}
     for package in sorted((Path(root) / "packages").glob("*")):
         lib = package / "lib"
         if not lib.is_dir():
             continue
-        names = set()
-        for barrel in sorted(lib.glob("*.dart")):
-            names |= _library_names(barrel, set())
-        result[package.name] = names
+        result[package.name] = _library_names(lib / f"{package.name}.dart", set())
     return result
 
 
@@ -541,7 +559,8 @@ _TYPE_WORDS = frozenset(
 # Words that cannot be an unquoted column name (a column of this name would not even parse).
 _RESERVED = frozenset(
     "not and or in is null true false default check constraint primary unique references foreign key select "
-    "from where on as user current_user session_user current_role current_date current_time current_timestamp "
+    "from where on as user current_user session_user system_user current_role current_date current_time "
+    "current_timestamp "
     "localtime localtimestamp current_catalog current_schema table create alter all any array case cast "
     "collate column grant group having into limit offset order returning then to union using when".split()
 )
@@ -872,6 +891,13 @@ def _alter_table(reader, created):
             raise _Red("row level security on a table this file did not create")
         created[name] = True
         return
+    if name not in created:
+        # Orchestration H-27 add-on 6: a new column on an EXISTING table can shadow an unqualified
+        # parameter of an existing function (p_user_id in motion_was_account_deleted), silently.
+        raise _Red(
+            "add column on an existing table (a new column can shadow an unqualified function parameter; "
+            "only a table created in the same file may grow)"
+        )
     actions = _split_tokens(reader.tokens[reader.index :])
     for action in actions:
         step = _Reader(action)
@@ -1139,20 +1165,28 @@ def check_manifest_floor(manifest):
     problems = []
     for entry in manifest.get("frozen") or []:
         app = str(entry.get("app"))
-        total = sum(len(names) for names in (entry.get("used_types") or {}).values())
-        if app in MIN_USED_TYPES and total < MIN_USED_TYPES[app]:
+        distinct = set()
+        for package, names in (entry.get("used_types") or {}).items():
+            if len(names) != len(set(names)):
+                problems.append(f"manifest floor: frozen app '{app}' lists a name twice in {package}")
+            distinct |= {(package, name) for name in names}
+        # DISTINCT names count: one name repeated up to the floor must not satisfy it
+        if app in MIN_USED_TYPES and len(distinct) < MIN_USED_TYPES[app]:
             problems.append(
-                f"manifest floor: frozen app '{app}' lists {total} used names, the floor is {MIN_USED_TYPES[app]} "
-                f"(a shrinking manifest is an {K1_DECISION})"
+                f"manifest floor: frozen app '{app}' lists {len(distinct)} distinct used names, the floor is "
+                f"{MIN_USED_TYPES[app]} (a shrinking manifest is an {K1_DECISION})"
             )
     count = len(manifest.get("baseline_migrations") or {})
     if count < MIN_BASELINE_MIGRATIONS:
         problems.append(f"manifest floor: baseline lists {count} migrations, the floor is {MIN_BASELINE_MIGRATIONS}")
     contract = manifest.get("server_contract") or {}
     for key, floor in MIN_SERVER_CONTRACT.items():
-        if len(contract.get(key) or []) < floor:
+        listed = contract.get(key) or []
+        if len(listed) != len(set(listed)):
+            problems.append(f"manifest floor: server_contract.{key} lists a name twice")
+        if len(set(listed)) < floor:
             problems.append(
-                f"manifest floor: server_contract.{key} lists {len(contract.get(key) or [])}, the floor is {floor}"
+                f"manifest floor: server_contract.{key} lists {len(set(listed))} distinct names, the floor is {floor}"
             )
     return problems
 
