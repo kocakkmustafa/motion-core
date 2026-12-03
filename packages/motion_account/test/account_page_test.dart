@@ -413,7 +413,6 @@ void main() {
       VoidCallback? inDialog,
       VoidCallback? onPage,
       Future<void> Function(String)? clear,
-      double textScale = 1,
     }) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -424,12 +423,6 @@ void main() {
             GlobalWidgetsLocalizations.delegate,
             GlobalCupertinoLocalizations.delegate,
           ],
-          builder: (context, child) => MediaQuery(
-            data: MediaQuery.of(
-              context,
-            ).copyWith(textScaler: TextScaler.linear(textScale)),
-            child: child!,
-          ),
           home: MotionAccountPage(
             account: account,
             clearLocalData: clear ?? (_) async {},
@@ -539,8 +532,9 @@ void main() {
         tester,
         account: _SignedInAccount(),
         inDialog: () => calls++,
-        textScale: 2,
       );
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
       tester.view.physicalSize = const Size(320, 420);
       tester.view.devicePixelRatio = 1;
       await tester.pumpAndSettle();
