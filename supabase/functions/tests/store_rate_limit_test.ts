@@ -925,3 +925,50 @@ Deno.test("OST-199: parental-consent refuses a body over 8 KiB with 413 for ever
     await drain(exact);
   }
 });
+
+// Review finding (independent review of this PR): a body stream that breaks
+// (dropped connection, bad chunk) answered 400 invalid_request before the
+// bounded read existed (request.json() threw inside the try). It must still.
+function brokenBody(): ReadableStream<Uint8Array> {
+  let sent = false;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (!sent) {
+        sent = true;
+        controller.enqueue(new TextEncoder().encode('{"confirmation":'));
+      } else {
+        controller.error(new Error("connection reset"));
+      }
+    },
+  });
+}
+
+Deno.test("OST-199: a body stream that breaks answers 400 invalid_request on delete-account and parental-consent (as before)", async () => {
+  reset();
+  const del = await deleteHandler(
+    new Request("http://127.0.0.1/motion-delete-account", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-a" },
+      body: brokenBody(),
+      // deno-lint-ignore no-explicit-any
+      duplex: "half",
+    } as any),
+  );
+  assert(del.status === 400, `delete-account: ${del.status}`);
+  same(await del.json(), { error: "invalid_request" }, "delete-account body");
+  assert(adminDeletes === 0 && slotCount() === 0, "nothing happened");
+  const parental = await consentHandler(
+    new Request("http://127.0.0.1/motion-parental-consent", {
+      method: "POST",
+      body: brokenBody(),
+      // deno-lint-ignore no-explicit-any
+      duplex: "half",
+    } as any),
+  );
+  assert(parental.status === 400, `parental-consent: ${parental.status}`);
+  same(
+    await parental.json(),
+    { error: "invalid_request" },
+    "parental-consent body",
+  );
+});
