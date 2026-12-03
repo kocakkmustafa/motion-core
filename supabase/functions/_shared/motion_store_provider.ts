@@ -104,9 +104,39 @@ export async function appleStatusWithFallback<T>(
   };
 }
 
+// OST-118: what a store lookup answered. `absent` is the store itself saying
+// the purchase does not exist (or the evidence cannot name one); only that may
+// revoke a stored row. `unknown` is an answer this server does not recognise
+// (odd shape, unexpected state, nothing usable left after the scope filter):
+// the caller keeps the row and reports the lookup as unavailable.
+export type StoreLookup =
+  | { kind: "claims"; claims: ProviderVerifiedPurchase[] }
+  | { kind: "absent" }
+  | { kind: "unknown" };
+
+const LOOKUP_UNKNOWN: StoreLookup = { kind: "unknown" };
+const LOOKUP_ABSENT: StoreLookup = { kind: "absent" };
+
+function lookupFromClaims(claims: ProviderVerifiedPurchase[]): StoreLookup {
+  return claims.length > 0 ? { kind: "claims", claims } : LOOKUP_UNKNOWN;
+}
+
+/** Apple "transaction id not found" (HTTP 404, error 4040010) only. */
+export function isAppleTransactionNotFound(error: unknown): boolean {
+  return error instanceof APIException && error.httpStatusCode === 404 &&
+    error.apiError === 4040010;
+}
+
 export async function verifyApplePurchase(
   evidence: StoreEvidence,
 ): Promise<ProviderVerifiedPurchase[]> {
+  const found = await lookupApplePurchase(evidence);
+  return found.kind === "claims" ? found.claims : [];
+}
+
+export async function lookupApplePurchase(
+  evidence: StoreEvidence,
+): Promise<StoreLookup> {
   const app = appleApps[evidence.originatingAppId];
   let transactionId = evidence.transactionId;
   if (!transactionId && evidence.verificationData) {
@@ -115,22 +145,30 @@ export async function verifyApplePurchase(
         evidence.verificationData,
       ) ?? undefined;
     } catch {
-      return [];
+      return LOOKUP_ABSENT;
     }
   }
-  if (!transactionId || !/^\d{1,32}$/.test(transactionId)) return [];
+  if (!transactionId || !/^\d{1,32}$/.test(transactionId)) return LOOKUP_ABSENT;
 
-  const { environment, status } = await appleStatusWithFallback(
-    (target) =>
-      appleClient(evidence.originatingAppId, target)
-        .getAllSubscriptionStatuses(transactionId),
-  );
+  let looked;
+  try {
+    looked = await appleStatusWithFallback(
+      (target) =>
+        appleClient(evidence.originatingAppId, target)
+          .getAllSubscriptionStatuses(transactionId),
+    );
+  } catch (error) {
+    // Neither environment holds the transaction: the store says it is gone.
+    if (isAppleTransactionNotFound(error)) return LOOKUP_ABSENT;
+    throw error;
+  }
+  const { environment, status } = looked;
   if (
     status.bundleId !== app.bundleId ||
     status.environment !== environment ||
     (environment === Environment.PRODUCTION &&
       status.appAppleId !== app.appAppleId)
-  ) return [];
+  ) return LOOKUP_UNKNOWN;
 
   const verifier = new SignedDataVerifier(
     appleRootCertificates(),
@@ -186,7 +224,7 @@ export async function verifyApplePurchase(
       });
     }
   }
-  return claims;
+  return lookupFromClaims(claims);
 }
 
 interface GoogleServiceAccount {
@@ -356,8 +394,15 @@ export function googleFreeTrial(
 export async function verifyGooglePurchase(
   evidence: StoreEvidence,
 ): Promise<ProviderVerifiedPurchase[]> {
+  const found = await lookupGooglePurchase(evidence);
+  return found.kind === "claims" ? found.claims : [];
+}
+
+export async function lookupGooglePurchase(
+  evidence: StoreEvidence,
+): Promise<StoreLookup> {
   const token = evidence.verificationData;
-  if (!token || token.length > 4096) return [];
+  if (!token || token.length > 4096) return LOOKUP_ABSENT;
   const packageName = `com.yulalab.${evidence.originatingAppId}`;
   const accessToken = await googleAccessToken();
   const url =
@@ -367,20 +412,20 @@ export async function verifyGooglePurchase(
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   });
-  if (response.status === 404) return [];
+  if (response.status === 404) return LOOKUP_ABSENT;
   if (!response.ok) throw new Error("Google purchase lookup failed");
   const data: unknown = await response.json();
-  if (typeof data !== "object" || data === null) return [];
+  if (typeof data !== "object" || data === null) return LOOKUP_UNKNOWN;
   const record = data as Record<string, unknown>;
   const state = googleState(record.subscriptionState);
   const external = record.externalAccountIdentifiers;
   if (
     !state || typeof external !== "object" || external === null ||
     !Array.isArray(record.lineItems)
-  ) return [];
+  ) return LOOKUP_UNKNOWN;
   const accountMarker = (external as Record<string, unknown>)
     .obfuscatedExternalAccountId;
-  if (typeof accountMarker !== "string") return [];
+  if (typeof accountMarker !== "string") return LOOKUP_UNKNOWN;
   const claims: ProviderVerifiedPurchase[] = [];
   for (const raw of record.lineItems) {
     if (typeof raw !== "object" || raw === null) continue;
@@ -411,5 +456,5 @@ export async function verifyGooglePurchase(
       freeTrial: googleFreeTrial(record, line),
     });
   }
-  return claims;
+  return lookupFromClaims(claims);
 }

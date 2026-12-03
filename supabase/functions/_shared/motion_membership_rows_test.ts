@@ -5,8 +5,8 @@
 import {
   evaluateMembership,
   MAX_MEMBERSHIP_ROWS,
-  REVOKED_RETRY_SECONDS,
   type MembershipRow,
+  REVOKED_RETRY_SECONDS,
 } from "./motion_membership_rows.ts";
 import type { RefreshResult } from "./motion_entitlement_refresh.ts";
 
@@ -51,7 +51,10 @@ const denied: RefreshResult = {
   trialRecorded: true,
 };
 const failed = (
-  error: "membership_unavailable" | "store_unavailable" | "store_response_unknown",
+  error:
+    | "membership_unavailable"
+    | "store_unavailable"
+    | "store_response_unknown",
 ): RefreshResult => ({ ok: false, error });
 
 function byApp(
@@ -224,8 +227,7 @@ Deno.test("OST-118: rows are refreshed in parallel, independent of how many ther
     rows,
     "ostinato",
     now,
-    () =>
-      new Promise((resolve) => setTimeout(() => resolve(denied), delayMs)),
+    () => new Promise((resolve) => setTimeout(() => resolve(denied), delayMs)),
   );
   const elapsed = performance.now() - started;
   assert(answer.ok, "answered");
@@ -277,7 +279,7 @@ Deno.test("OST-118: an unverifiable unrelated row still counts for anyActive by 
   assert(stored.ok && stored.anyActive, "known subscription not denied");
   assert(stored.ok && !stored.active, "active stays fresh-verification only");
   const grace = await evaluateMembership(
-    [row("gravita", "grace")],
+    [row("gravita", "grace"), row("ostinato", "expired")],
     "ostinato",
     now,
     byApp({ "gravita:grace": failed("store_response_unknown") }),
@@ -297,7 +299,10 @@ Deno.test("OST-118: an unverifiable unrelated row still counts for anyActive by 
     assert(none.ok && !none.anyActive, `${state} is not counted`);
   }
   const lapsed = await evaluateMembership(
-    [row("gravita", "active", { expires_at: "2026-12-01T00:00:00Z" })],
+    [
+      row("gravita", "active", { expires_at: "2026-12-01T00:00:00Z" }),
+      row("ostinato", "expired"),
+    ],
     "ostinato",
     now,
     byApp({ "gravita:active": failed("store_unavailable") }),
@@ -361,7 +366,11 @@ Deno.test("OST-118: a failed revoked retry stamps verified_at, so the next call 
     "ostinato",
     now,
     byApp({ "ostinato:revoked": failed("store_response_unknown") }),
-    { touch: (r) => (stamped.push(r.original_transaction_id), Promise.resolve()) },
+    {
+      touch: (
+        r,
+      ) => (stamped.push(r.original_transaction_id), Promise.resolve()),
+    },
   );
   assert(first.ok && !first.active, "plain no");
   assert(stamped.length === 1, "verified_at written after the failed retry");

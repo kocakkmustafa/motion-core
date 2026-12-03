@@ -322,7 +322,10 @@ Deno.test("OST-118: an unrecognised Play answer is 'unknown', never 'absent'", a
     [
       "no account identifiers",
       () =>
-        Response.json({ ...goodPlayAnswer(), externalAccountIdentifiers: null }),
+        Response.json({
+          ...goodPlayAnswer(),
+          externalAccountIdentifiers: null,
+        }),
     ],
     [
       "no obfuscated id",
@@ -344,7 +347,10 @@ Deno.test("OST-118: an unrecognised Play answer is 'unknown', never 'absent'", a
           }],
         }),
     ],
-    ["empty line items", () => Response.json({ ...goodPlayAnswer(), lineItems: [] })],
+    [
+      "empty line items",
+      () => Response.json({ ...goodPlayAnswer(), lineItems: [] }),
+    ],
   ];
   for (const [label, answer] of answers) {
     const outcome = await googleLookupWith(answer);
@@ -365,7 +371,9 @@ Deno.test("OST-118: a Play server error still throws (never 'absent')", async ()
 Deno.test("OST-118: verifyGooglePurchase keeps its array contract", async () => {
   // The purchase endpoint and the old callers still read claims; every
   // non-claims outcome is the empty array there, as before.
-  if ((await verifyGooglePurchase({ ...evidence, verificationData: "" })).length) {
+  if (
+    (await verifyGooglePurchase({ ...evidence, verificationData: "" })).length
+  ) {
     throw Error("empty token");
   }
 });

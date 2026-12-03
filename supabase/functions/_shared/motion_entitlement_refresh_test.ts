@@ -200,7 +200,9 @@ Deno.test("OST-118: an unrecognised store answer leaves the row unchanged and ra
   );
   assert(admin.updates.length === 0, "no write: the row is not revoked");
   assert(
-    logged.some((l) => l.includes("motion_membership_unknown_provider_response")),
+    logged.some((l) =>
+      l.includes("motion_membership_unknown_provider_response")
+    ),
     "alarm",
   );
   assert(
@@ -239,7 +241,9 @@ Deno.test("OST-118: a claims lookup behaves exactly like the legacy claim array"
     now,
     lookupVerifiers({
       kind: "claims",
-      claims: [claim({ accountMarker: "22222222-2222-4222-8222-222222222222" })],
+      claims: [
+        claim({ accountMarker: "22222222-2222-4222-8222-222222222222" }),
+      ],
     }),
   );
   assert(denied.ok && !denied.granting, "a foreign account marker is denied");
