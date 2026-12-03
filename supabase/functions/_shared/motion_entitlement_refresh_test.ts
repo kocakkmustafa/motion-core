@@ -510,3 +510,47 @@ Deno.test("OST-056: the frozen four and Motion+ rows behave exactly as before (r
     );
   }
 });
+
+Deno.test("OST-056: the same holds for Google rows of the frozen four and Motion+", async () => {
+  const rows: [string, string, string][] = [
+    ["gravita", "gravita_individual", "gravita"],
+    ["choreia", "choreia_individual", "choreia"],
+    ["jablab", "jablab_individual", "jablab"],
+    ["lissom", "lissom_individual", "lissom"],
+    ["motion_plus", "ostinato_motion_plus", "ostinato"],
+  ];
+  for (const [appId, productId, origin] of rows) {
+    const stored: StoredEntitlement = {
+      user_id: userId,
+      app_id: appId,
+      store: "google",
+      product_id: productId,
+      original_transaction_id: `play-token-${appId}`,
+    };
+    const admin = rpcAdmin({ data: true, error: null });
+    const result = await refreshStoredEntitlement(admin, stored, now, {
+      apple: () => Promise.reject(new Error("wrong store")),
+      google: () =>
+        Promise.resolve([
+          claim({
+            store: "google",
+            originatingAppId: origin as ProviderVerifiedPurchase[
+              "originatingAppId"
+            ],
+            productId,
+            basePlanId: "monthly",
+            reference: stored.original_transaction_id,
+            accountMarker: "f".repeat(64),
+          }),
+        ]),
+    });
+    assert(
+      result.ok && !result.granting && result.appId === null,
+      `${productId}: denied as before`,
+    );
+    assert(
+      admin.updates[0].values.state === "revoked" && admin.calls.length === 0,
+      `${productId}: revoked, receipt never asked`,
+    );
+  }
+});

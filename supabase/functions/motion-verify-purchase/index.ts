@@ -14,13 +14,7 @@ import {
   verifyGooglePurchase,
 } from "../_shared/motion_store_provider.ts";
 import { recordMotionPlusTrial } from "../_shared/motion_trial_ledger.ts";
-import {
-  accountMarkerMismatch,
-  decideOstinatoRestore,
-  isOstinatoRestoreScope,
-  markerAccountDeleted,
-  restoreWrite,
-} from "../_shared/motion_ostinato_restore.ts";
+import { resolveOstinatoRestore } from "../_shared/motion_ostinato_restore.ts";
 
 type PurchaseRequest = StoreEvidence & { store: "apple" | "google" };
 
@@ -124,44 +118,26 @@ Deno.serve(async (request: Request) => {
   // any other account) still owns it, it is "bound to another account".
   // Ostinato scope only: Motion+ and the frozen four apps keep the 403 below.
   let restored = false;
-  if (
-    !row && isOstinatoRestoreScope(matching[0]) &&
-    await accountMarkerMismatch(matching[0], data.user.id)
-  ) {
-    const { data: owner, error: ownerError } = await admin
-      .from("motion_entitlements")
-      .select("user_id")
-      .eq("store", matching[0].store)
-      .eq("original_transaction_id", matching[0].reference)
-      .maybeSingle();
-    const ownerId: string | null | "error" = ownerError
-      ? "error"
-      : (owner?.user_id ?? null);
-    const deleted = ownerId === null
-      ? await markerAccountDeleted(
-        admin,
-        matching[0].store,
-        matching[0].accountMarker,
-      )
-      : null;
-    const decision = decideOstinatoRestore({
-      owner: ownerId,
-      userId: data.user.id,
-      deleted,
-    });
-    if (decision === "conflict") {
+  if (!row) {
+    const outcome = await resolveOstinatoRestore(
+      admin,
+      matching[0],
+      data.user.id,
+      new Date(),
+    );
+    if (outcome.kind === "conflict") {
       return Response.json({ error: "purchase_account_conflict" }, {
         status: 409,
       });
     }
-    if (decision === "unavailable") {
+    if (outcome.kind === "unavailable") {
       return Response.json({ error: "verification_write_failed" }, {
         status: 503,
       });
     }
-    if (decision === "restore") {
-      row = await restoreWrite(matching[0], data.user.id, new Date());
-      restored = row !== null;
+    if (outcome.kind === "row") {
+      row = outcome.row;
+      restored = true;
     }
   }
   if (!row) {

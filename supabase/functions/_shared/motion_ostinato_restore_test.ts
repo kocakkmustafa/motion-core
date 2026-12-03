@@ -8,6 +8,7 @@ import {
   decideOstinatoRestore,
   isOstinatoRestoreScope,
   markerAccountDeleted,
+  resolveOstinatoRestore,
   restoreWrite,
 } from "./motion_ostinato_restore.ts";
 import type { ProviderVerifiedPurchase } from "./motion_purchase_claim.ts";
@@ -263,4 +264,115 @@ Deno.test("OST-056: one subscription, one account (the decision)", () => {
       "unavailable",
     "owner lookup failure",
   );
+});
+
+// The whole restore step of verify-purchase, with a fake admin client.
+function flowAdmin(
+  owner: { data: { user_id: string } | null; error: unknown },
+  receipt: { data: unknown; error: unknown } | "throw" = {
+    data: true,
+    error: null,
+  },
+) {
+  const log: string[] = [];
+  return {
+    log,
+    from(table: string) {
+      log.push(`from:${table}`);
+      const chain = {
+        select: () => chain,
+        eq: () => chain,
+        maybeSingle: () => Promise.resolve(owner),
+      };
+      return chain;
+    },
+    rpc() {
+      log.push("rpc");
+      return receipt === "throw"
+        ? Promise.reject(new Error("net"))
+        : Promise.resolve(receipt);
+    },
+  };
+}
+
+Deno.test("OST-056: the restore step - restore, conflict, no receipt, trouble", async () => {
+  const restoreCase = flowAdmin({ data: null, error: null });
+  const restored = await resolveOstinatoRestore(
+    restoreCase,
+    apple(),
+    bob,
+    now,
+  );
+  assert(
+    restored.kind === "row" && restored.row.user_id === bob,
+    "no owner + deleted receipt → the new account's row",
+  );
+  assert(restoreCase.log.includes("rpc"), "the receipt was asked");
+
+  const owned = flowAdmin({ data: { user_id: alice }, error: null });
+  const conflict = await resolveOstinatoRestore(owned, apple(), bob, now);
+  assert(conflict.kind === "conflict", "another owner → conflict");
+  assert(
+    !owned.log.includes("rpc"),
+    "an owner found: the receipt is not asked",
+  );
+
+  const ours = flowAdmin({ data: { user_id: bob }, error: null });
+  assert(
+    (await resolveOstinatoRestore(ours, apple(), bob, now)).kind === "row",
+    "an earlier restore of our own",
+  );
+
+  const none = flowAdmin(
+    { data: null, error: null },
+    { data: false, error: null },
+  );
+  assert(
+    (await resolveOstinatoRestore(none, apple(), bob, now)).kind ===
+      "not_verified",
+    "no receipt → not verified (403 as today)",
+  );
+  for (
+    const trouble of [
+      { data: null, error: { message: "db" } },
+      "throw",
+    ] as const
+  ) {
+    const broken = flowAdmin({ data: null, error: null }, trouble);
+    assert(
+      (await resolveOstinatoRestore(broken, apple(), bob, now)).kind ===
+        "unavailable",
+      "receipt trouble is retryable",
+    );
+  }
+  const ownerError = flowAdmin({ data: null, error: { message: "db" } });
+  assert(
+    (await resolveOstinatoRestore(ownerError, apple(), bob, now)).kind ===
+      "unavailable",
+    "owner lookup trouble",
+  );
+});
+
+Deno.test("OST-056: the restore step leaves every other purchase alone (no query at all)", async () => {
+  const cases = [
+    apple({ productId: "com.yulalab.ostinato.motionplus.monthly" }),
+    google({ productId: "ostinato_motion_plus" }),
+    ...(["gravita", "choreia", "jablab", "lissom"] as const).flatMap((app) => [
+      apple({
+        originatingAppId: app,
+        productId: `com.yulalab.${app}.individual.monthly`,
+      }),
+      google({ originatingAppId: app, productId: `${app}_individual` }),
+    ]),
+    // The purchase's own account: nothing to restore.
+    apple({ accountMarker: bob }),
+  ];
+  for (const purchase of cases) {
+    const admin = flowAdmin({ data: { user_id: alice }, error: null });
+    const outcome = await resolveOstinatoRestore(admin, purchase, bob, now);
+    assert(
+      outcome.kind === "not_applicable" && admin.log.length === 0,
+      `${purchase.originatingAppId}/${purchase.productId}: untouched`,
+    );
+  }
 });
