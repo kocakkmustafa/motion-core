@@ -8,6 +8,12 @@ An auth/callback error no longer closes a verified session. No new public API, n
 - Now, when a session exists and the error is an `AuthException` that is not an `AuthRetryableFetchException`, the runtime goes `verifying` and re-checks the session with the server (`getUser`): a sound session ends `verified`, an unreachable or contradicting server ends honestly `unavailable`. The gate shows its neutral "checking" state meanwhile, not the Retry / guest screen.
 - Unchanged: non-auth stream errors, `AuthRetryableFetchException` (network) and a signed-out device keep the old behaviour exactly.
 
+## Unreleased (OST-229)
+
+Additive, opt-in store subscription shortcut in the account deletion dialog. Defaults keep today's dialog exactly.
+
+- `MotionAccountPage(onManageSubscriptionInDeleteDialog: null)`: when set, the deletion confirmation dialog also shows the existing translated "Manage store subscription" label as a button that calls it. The dialog stays open; cancel and confirm are unchanged. Without it nothing is shown, so hosts that do not pass it are unaffected. Independent of `onManageSubscription`. No new strings, no new dependency, no pricing or subscription behavior change.
+
 ## Unreleased (OST-058)
 
 Additive, opt-in session storage. Defaults keep Supabase's own storage exactly.
