@@ -14,17 +14,16 @@
 -- privileges can grant more (e.g. EXECUTE on motion_account_restricted to
 -- anon); that is a live read, not something this file can show.
 --
--- Known, accepted pure helpers: four functions of the age/consent migrations
--- were created without a REVOKE, so PostgreSQL's default PUBLIC EXECUTE
--- reaches anon and authenticated. They read no table, take plain arguments and
--- are only called from SECURITY DEFINER functions or triggers (the clients
--- never call them). Closing them needs a migration (REVOKE ... FROM PUBLIC /
--- anon), which H-22 did not ask for; they are listed here, separately and with
--- this reason, so that any OTHER function still fails the test. The lists are
--- checked in both directions: a listed function must exist and hold the listed
--- grant (step 0), so the migration that closes the helpers (OST-191) fails
--- this test until it removes their names from the helper list in the same
--- change; a rename or a lost grant is caught the same way.
+-- Temporary helper list (`helper_sigs`): EMPTY since OST-191. Four pure
+-- functions of the age/consent migrations (motion_consent_age,
+-- motion_age_years, motion_age_band, motion_consent_no_revive) had been created
+-- without a REVOKE, so PostgreSQL's default PUBLIC EXECUTE reached anon and
+-- authenticated; they were listed here, separately, until migration
+-- 20261204110000_motion_revoke_pure_helpers.sql closed them. The list stays as
+-- the place for any future, reasoned exception: a name in it must exist and
+-- hold the grant (step 0), and anything executable that is on no list fails.
+-- The lists are checked in both directions: a listed function must exist and
+-- hold the listed grant, so a rename or a lost grant is caught as well.
 --
 -- Run against a disposable local Supabase only (psql -v ON_ERROR_STOP=1;
 -- everything rolls back).
@@ -41,12 +40,7 @@ declare
   anon_sigs text[] := array[
     'public.motion_was_account_deleted(uuid)'
   ];
-  helper_sigs text[] := array[
-    'public.motion_consent_age(text)',
-    'public.motion_age_years(text, date)',
-    'public.motion_age_band(text, text, date)',
-    'public.motion_consent_no_revive()'
-  ];
+  helper_sigs text[] := array[]::text[];
   authenticated_sigs text[] := array[
     'public.motion_was_account_deleted(uuid)',
     'public.motion_has_active_membership(text)',

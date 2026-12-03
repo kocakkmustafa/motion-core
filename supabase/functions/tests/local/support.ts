@@ -92,7 +92,11 @@ export async function loadHandler(
 
 // ---------------------------------------------------------------- fetch guard
 
-export type StoreResponder = (url: URL, init?: RequestInit) => Response;
+// A responder may answer later (a Promise), so a scenario can model store latency.
+export type StoreResponder = (
+  url: URL,
+  init?: RequestInit,
+) => Response | Promise<Response>;
 
 export type FetchGuard = {
   /** Calls answered by a store stub, per host. */
