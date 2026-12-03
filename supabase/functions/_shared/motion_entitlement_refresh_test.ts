@@ -311,3 +311,246 @@ Deno.test("a verified Motion+ free trial is recorded for the account", async () 
   assert(admin.updates.length === 2, "entitlement + ledger");
   assert(admin.updates[1].filters[0] === `ledger:${userId}`, "ledger write");
 });
+
+// ---------------------------------------------------------------- OST-056
+// A stored Ostinato row whose store purchase is bound to a DELETED account
+// keeps working for its owner (the restored account). Only app_id
+// "ostinato" gets this; the frozen four and Motion+ rows behave exactly as
+// before (a marker mismatch revokes and the receipt is never asked).
+
+const oldAccount = "99999999-9999-4999-8999-999999999999";
+
+function rpcAdmin(
+  answer: { data: unknown; error: unknown } | "throw",
+) {
+  const admin = fakeAdmin();
+  const calls: { fn: string; args: Record<string, unknown> }[] = [];
+  return Object.assign(admin, {
+    calls,
+    rpc(fn: string, args: Record<string, unknown>) {
+      calls.push({ fn, args });
+      if (answer === "throw") return Promise.reject(new Error("network"));
+      return Promise.resolve(answer);
+    },
+  });
+}
+
+const ostinatoRow: StoredEntitlement = {
+  user_id: userId,
+  app_id: "ostinato",
+  store: "apple",
+  product_id: "com.yulalab.ostinato.individual.monthly",
+  original_transaction_id: "2000000000000777",
+};
+
+function ostinatoClaim(overrides: Partial<ProviderVerifiedPurchase> = {}) {
+  return claim({
+    originatingAppId: "ostinato",
+    productId: ostinatoRow.product_id,
+    reference: ostinatoRow.original_transaction_id,
+    accountMarker: oldAccount,
+    ...overrides,
+  });
+}
+
+Deno.test("OST-056: an Ostinato row bound to a deleted account keeps granting for its owner", async () => {
+  const admin = rpcAdmin({ data: true, error: null });
+  const result = await refreshStoredEntitlement(
+    admin,
+    ostinatoRow,
+    now,
+    verifiers([ostinatoClaim()]),
+  );
+  assert(result.ok && result.granting, "granting");
+  assert(result.ok && result.appId === "ostinato", "Ostinato scope");
+  assert(admin.updates[0].values.state === "active", "active write");
+  assert(admin.updates[0].values.user_id === userId, "the owner's row");
+  assert(
+    admin.calls.length === 1 &&
+      admin.calls[0].fn === "motion_marker_account_deleted" &&
+      admin.calls[0].args.p_marker === oldAccount,
+    "the receipt was asked once",
+  );
+});
+
+Deno.test("OST-056: when the receipt is gone the row is NOT revoked (unchanged + alarm)", async () => {
+  const originalError = console.error;
+  const logged: string[] = [];
+  console.error = (...args: unknown[]) => logged.push(String(args[0]));
+  const admin = rpcAdmin({ data: false, error: null });
+  let outcome;
+  try {
+    outcome = await refreshStoredEntitlement(
+      admin,
+      ostinatoRow,
+      now,
+      verifiers([ostinatoClaim()]),
+    );
+  } finally {
+    console.error = originalError;
+  }
+  assert(
+    !outcome.ok && outcome.error === "store_response_unknown",
+    "unknown, not a denial",
+  );
+  assert(admin.updates.length === 0, "no write at all");
+  assert(
+    logged.some((l) =>
+      l.includes("motion_membership_unknown_provider_response")
+    ),
+    "alarm",
+  );
+});
+
+Deno.test("OST-056: a database failure on the receipt never revokes either", async () => {
+  for (
+    const answer of [
+      { data: null, error: { message: "db" } },
+      "throw",
+    ] as const
+  ) {
+    const admin = rpcAdmin(answer);
+    const outcome = await refreshStoredEntitlement(
+      admin,
+      ostinatoRow,
+      now,
+      verifiers([ostinatoClaim()]),
+    );
+    assert(
+      !outcome.ok && outcome.error === "membership_unavailable",
+      "retryable failure",
+    );
+    assert(admin.updates.length === 0, "no write");
+  }
+});
+
+Deno.test("OST-056: an explicit store denial still revokes an Ostinato row", async () => {
+  const admin = rpcAdmin({ data: true, error: null });
+  const result = await refreshStoredEntitlement(
+    admin,
+    ostinatoRow,
+    now,
+    lookupVerifiers({ kind: "absent" }),
+  );
+  assert(result.ok && !result.granting, "denied");
+  assert(admin.updates[0].values.state === "revoked", "revoked");
+  assert(
+    admin.calls.length === 0,
+    "the receipt is not needed for a store denial",
+  );
+});
+
+Deno.test("OST-056: an Ostinato row with its own marker never asks the receipt", async () => {
+  const admin = rpcAdmin({ data: true, error: null });
+  const result = await refreshStoredEntitlement(
+    admin,
+    ostinatoRow,
+    now,
+    verifiers([ostinatoClaim({ accountMarker: userId })]),
+  );
+  assert(result.ok && result.granting, "granting");
+  assert(admin.calls.length === 0, "no receipt lookup");
+});
+
+Deno.test("OST-056: the frozen four and Motion+ rows behave exactly as before (revoke, no receipt lookup)", async () => {
+  const cases: StoredEntitlement[] = [
+    ...(["gravita", "choreia", "jablab", "lissom"] as const).flatMap((app) => [
+      {
+        user_id: userId,
+        app_id: app,
+        store: "apple" as const,
+        product_id: `com.yulalab.${app}.individual.monthly`,
+        original_transaction_id: `2000000000000${app.length}`,
+      },
+      {
+        user_id: userId,
+        app_id: app,
+        store: "apple" as const,
+        product_id: `com.yulalab.${app}.motionplus.monthly`,
+        original_transaction_id: `2000000001000${app.length}`,
+      },
+    ]),
+    // Motion+ bought inside Ostinato.
+    {
+      user_id: userId,
+      app_id: "motion_plus",
+      store: "apple" as const,
+      product_id: "com.yulalab.ostinato.motionplus.monthly",
+      original_transaction_id: "2000000002000001",
+    },
+  ];
+  for (const stored of cases) {
+    const origin = stored.product_id.split(".")[2];
+    const admin = rpcAdmin({ data: true, error: null });
+    const result = await refreshStoredEntitlement(
+      admin,
+      stored,
+      now,
+      verifiers([
+        claim({
+          originatingAppId:
+            origin as ProviderVerifiedPurchase["originatingAppId"],
+          productId: stored.product_id,
+          reference: stored.original_transaction_id,
+          accountMarker: oldAccount,
+        }),
+      ]),
+    );
+    assert(
+      result.ok && !result.granting && result.appId === null,
+      `${stored.app_id}/${stored.product_id}: denied as before`,
+    );
+    assert(
+      admin.updates[0].values.state === "revoked",
+      `${stored.product_id}: revoked as before`,
+    );
+    assert(
+      admin.calls.length === 0,
+      `${stored.product_id}: receipt never asked`,
+    );
+  }
+});
+
+Deno.test("OST-056: the same holds for Google rows of the frozen four and Motion+", async () => {
+  const rows: [string, string, string][] = [
+    ["gravita", "gravita_individual", "gravita"],
+    ["choreia", "choreia_individual", "choreia"],
+    ["jablab", "jablab_individual", "jablab"],
+    ["lissom", "lissom_individual", "lissom"],
+    ["motion_plus", "ostinato_motion_plus", "ostinato"],
+  ];
+  for (const [appId, productId, origin] of rows) {
+    const stored: StoredEntitlement = {
+      user_id: userId,
+      app_id: appId,
+      store: "google",
+      product_id: productId,
+      original_transaction_id: `play-token-${appId}`,
+    };
+    const admin = rpcAdmin({ data: true, error: null });
+    const result = await refreshStoredEntitlement(admin, stored, now, {
+      apple: () => Promise.reject(new Error("wrong store")),
+      google: () =>
+        Promise.resolve([
+          claim({
+            store: "google",
+            originatingAppId: origin as ProviderVerifiedPurchase[
+              "originatingAppId"
+            ],
+            productId,
+            basePlanId: "monthly",
+            reference: stored.original_transaction_id,
+            accountMarker: "f".repeat(64),
+          }),
+        ]),
+    });
+    assert(
+      result.ok && !result.granting && result.appId === null,
+      `${productId}: denied as before`,
+    );
+    assert(
+      admin.updates[0].values.state === "revoked" && admin.calls.length === 0,
+      `${productId}: revoked, receipt never asked`,
+    );
+  }
+});

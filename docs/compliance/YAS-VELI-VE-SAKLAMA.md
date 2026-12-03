@@ -50,7 +50,9 @@ politikada da onaya kadar kapalıdır; 13 yaş altı bandı hiç satın alamaz; 
 doğrulaması değişmez. **Kurucu K-2 (2026-10-27):** beş app de
 `storeFamilyControls` seçer; Core varsayılanı (`parentalConsentRequired`) API
 için aynen kalır, hiçbir app'te kullanılmaz. **Dikkat:** onaylanmayan hesap 30 gün sonra silinir
-(madde 5); mağaza aboneliği bununla iptal olmaz ve yeni hesapta geri yüklenir —
+(madde 5); mağaza aboneliği bununla iptal olmaz; Ostinato'da yeni hesapta geri
+yüklenir (aşağıda "Silinen hesabın aboneliği"), diğer app'lerde şimdilik
+geri yüklenmez —
 K-2 ile bu durum beş app'te de oluşabilir (veli onayı almadan mağaza
 denetimiyle satın alan genç); etkileşim hukuk/ürün kararına açıktır.
 
@@ -119,6 +121,34 @@ geçersiz kılar (canlı değer operatör işidir).
 noktasından sonraki makbuzları da geri alır. Önerilen: her gün yeni makbuz
 özetlerinin (yalnız özet, kişisel veri yok) ayrı, şifreli, ≥ 30 gün saklanan bir
 konuma dışa aktarımı. Konum ve iş zamanlaması ayrı servis kararıdır.
+
+## Silinen hesabın aboneliği: Ostinato'da geri yükleme (OST-056, karar H-2)
+
+Mağaza aboneliği mağaza hesabınındır, Motion hesabının değil. Ostinato'da:
+- Abonelik, **silinmiş** bir eski Motion hesabına bağlıysa (mağaza izi eski
+  hesabı gösterir ve sunucudaki silme makbuzu o hesabın silindiğini doğrular)
+  yeni hesaba geri yüklenir (`motion-verify-purchase`; sonraki yenilemeler de
+  bunu korur).
+- Abonelik hâlâ başka bir hesapta duruyorsa (sunucuda o işlemin satırı var) ya da
+  eski hesap duruyorsa aktarım yoktur: `409 purchase_account_conflict` ("bu
+  abonelik başka bir hesaba bağlı"). **Tek abonelik tek hesap:** ilk yeni hesap
+  aktardıysa ikinci bir yeni hesap aynı aboneliği alamaz; eşzamanlı iki talepte
+  biri kazanır (`unique (store, original_transaction_id)`).
+- Silinme bilgisi **sunucu kaydından** gelir (`motion_marker_account_deleted`,
+  yalnız `service_role`; makbuz özetinin birincil anahtar araması, `auth.users`
+  taraması yok), istemci beyanından değil.
+- Yol yalnız `originatingAppId = ostinato` ve Ostinato kapsamında vardır;
+  Motion+ ve Gravita/Choreia/JabLab/Lissom için davranış değişmedi (iz
+  uyuşmazlığı eskisi gibi reddedilir).
+- Aktarılmış satırın sonraki yenilemesinde makbuz düşmüşse (3 yıl) ya da
+  okunamıyorsa satır iptal EDİLMEZ (değişmez, alarm); yalnız mağazanın açık
+  reddi iptal eder.
+
+**Riskler:** makbuz 3 yıl sonra düşer; o zaman yeni bir geri yükleme `403`
+olur (aktarılmış satır korunur). Mağaza jetonunu/işlem kimliğini bilen kişi,
+sahibi silinmiş bir aboneliği kendi hesabına alabilir: Apple'da işlem kimliği ve
+Google'da satın alma jetonu sahibe özeldir ama bir sır değildir (H-2 kuralının
+doğası; kayıt sunucuda tutulur).
 
 ## Silme makbuzu okuması: bilinçli anon erişim (OST-060)
 
