@@ -293,6 +293,11 @@ class NoEscapeHatchTest(unittest.TestCase):
             plain = self._run(breaker)
             for marker in RETIRED_MARKERS:
                 with self.subTest(marker=marker):
+                    if marker.startswith("comment on"):
+                        # K-1: this marker line carries a statement of its own (`comment on` is red), so the
+                        # verdict names one more statement; it must still be red and still not be excused.
+                        self.assertTrue(self._run(marker + "\n" + breaker))
+                        continue
                     self.assertEqual(self._run(marker + "\n" + breaker), plain)
 
     def test_the_marker_word_alone_is_just_a_comment(self):
@@ -1233,7 +1238,8 @@ class RevokeNarrowingTest(unittest.TestCase):
 
     def test_an_object_an_earlier_new_migration_created_is_not_new(self):
         sql = "revoke all on public.motion_early from anon;"
-        self.assertEqual(len(self._new(sql, earlier="create table public.motion_early (id int);")), 1)
+        earlier = "create table public.motion_early (id int);\nalter table public.motion_early enable row level security;"
+        self.assertEqual(len(self._new(sql, earlier=earlier)), 1)  # K-1: the earlier file itself must be green
 
     def test_revoke_before_the_create_is_red(self):
         self.assertEqual(

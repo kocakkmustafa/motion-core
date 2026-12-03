@@ -10,9 +10,19 @@ Core change that lands on main. This gate fails a Core PR when:
   2. the server contract the client packages depend on shrinks: a table is
      dropped / renamed / loses a column, an RPC is dropped and not recreated,
      an edge function directory is gone;
-  3. a NEW migration (newer than the manifest baseline) contains a destructive
-     statement. There is NO in-file escape: a deliberate break is a ticket, an
-     Orchestration decision and a separate PR that moves the gate baseline.
+  3. a NEW migration (newer than the manifest baseline) is anything but a few
+     coarse, file-level forms (Orchestration K-1, 2026-12-03). EVERY statement
+     must be one of: (i) CREATE TABLE <new name> with plain columns and literal
+     defaults; (ii) ALTER TABLE ... ADD COLUMN, nullable, no default, no
+     reference; (iii) CREATE INDEX on plain column names, not unique; (iv) on a
+     table created in the same file: ENABLE ROW LEVEL SECURITY and REVOKE ALL
+     FROM anon, authenticated. Every created table must enable row level
+     security. Everything else, and everything not understood, is red; the
+     gate never reads a function body. A deliberate break or a wider rule is
+     an Orchestration decision and a separate PR that carries the baseline.
+     There is NO in-file escape;
+  4. the manifest shrinks: floors for the used names, the baseline listing and
+     the server contract live in this file (MIN_*), like EXPECTED_APPS.
 
 What it does NOT prove (stays with tools/consumer_matrix.sh, run locally on a
 pin bump and attached as evidence): method signatures, constructor parameters,
@@ -34,6 +44,15 @@ MANIFEST_RELATIVE = Path("tools/consumer_contract/frozen_consumers.v1.json")
 # The frozen apps are fixed HERE, not only in the manifest: shrinking the manifest to
 # fewer apps cannot make the gate green. Changing this list is a governance decision (docs/85).
 EXPECTED_APPS = ("choreia", "gravita", "jablab", "lissom")
+# Floors (K-1 add-on): the manifest may grow, never shrink. Numbers are what the generator
+# (extract_used_types.py) extracts at each app's pin; raising them is a normal edit, lowering
+# them is an Orchestration decision. `MIN_BASELINE_MIGRATIONS` = migration files on main at the
+# moment the baseline was last moved.
+MIN_USED_TYPES = {"choreia": 58, "gravita": 88, "jablab": 102, "lissom": 71}
+MIN_BASELINE_MIGRATIONS = 20
+MIN_SERVER_CONTRACT = {"tables": 5, "rpcs": 1, "edge_functions": 5}
+
+K1_DECISION = "Orchestration kararı + tabanı taşıyan ayrı PR"
 
 _DECL = re.compile(
     r"^[ \t]*(?:(?:abstract|sealed|base|final|interface|mixin)[ \t]+)*"
@@ -54,9 +73,87 @@ _EXPORT = re.compile(r"^[ \t]*export[ \t]+'([^']+)'([^;]*);", re.M)
 _PART = re.compile(r"^[ \t]*part[ \t]+'([^']+)'[ \t]*;", re.M)
 
 
+def _dart_scan(text, i, out, keep_strings, in_interpolation):
+    """Copy Dart code from `i` into `out` without comments (block comments nest, `//` runs to the line end).
+
+    Strings are opaque: a comment opener inside a string opens nothing. `keep_strings`: single-line
+    strings are copied (export/part targets are strings), triple-quoted ones always become `''`.
+    With `in_interpolation` the scan stops after the `}` that closes a `${...}`. Returns the next index.
+    """
+    n, depth = len(text), 0
+    while i < n:
+        char = text[i]
+        if text.startswith("//", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif text.startswith("/*", i):
+            level, i = 1, i + 2
+            while i < n and level:
+                if text.startswith("/*", i):
+                    level, i = level + 1, i + 2
+                elif text.startswith("*/", i):
+                    level, i = level - 1, i + 2
+                else:
+                    i += 1
+            out.append(" ")
+        elif char in "'\"":
+            raw = bool(out) and out[-1] == "r" and (len(out) < 2 or not (out[-2].isalnum() or out[-2] in "_$"))
+            i = _dart_string(text, i, out, keep_strings, raw)
+        elif in_interpolation and char == "{":
+            depth += 1
+            out.append(char)
+            i += 1
+        elif in_interpolation and char == "}":
+            if depth == 0:
+                return i + 1
+            depth -= 1
+            out.append(char)
+            i += 1
+        else:
+            out.append(char)
+            i += 1
+    return i
+
+
+def _dart_string(text, i, out, keep_strings, raw):
+    quote = text[i]
+    triple = text.startswith(quote * 3, i)
+    delimiter = quote * 3 if triple else quote
+    n, i, body = len(text), i + len(delimiter), [delimiter]
+    while i < n:
+        if text.startswith(delimiter, i):
+            body.append(delimiter)
+            i += len(delimiter)
+            break
+        char = text[i]
+        if char == "\n" and not triple:
+            break  # an unterminated single-line string must not swallow the rest of the file
+        if not raw and char == "\\":
+            body.append(text[i : i + 2])
+            i += 2
+        elif not raw and char == "$" and text.startswith("${", i):
+            inner = []
+            i = _dart_scan(text, i + 2, inner, keep_strings, True)
+            body.append("${" + "".join(inner) + "}")
+        else:
+            body.append(char)
+            i += 1
+    out.append("".join(body) if keep_strings and not triple else quote * 2)
+    return i
+
+
 def _strip_dart_comments(text):
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"(?m)^[ \t]*//.*$", "", text)
+    """Dart source without comments (nested block comments too); single-line strings stay, triple-quoted ones blank."""
+    out = []
+    _dart_scan(text, 0, out, True, False)
+    return "".join(out)
+
+
+def _dart_code(text):
+    """Dart source with comments AND every string blanked: nothing a string says is a declaration."""
+    out = []
+    _dart_scan(text, 0, out, False, False)
+    return "".join(out)
 
 
 # NARROW grammar (Orchestration H-27 add-on 3, "unreadable or ambiguous is red"): ASCII only
@@ -167,14 +264,10 @@ def _lex(text):
     return tokens
 
 
-def mask_sql(text):
-    """The migration as one lower-case string where nothing executable hides in comments or quotes.
-
-    Tokens are joined by single spaces (none around `.` or before `;`), so `public.motion_profiles`
-    stays whole. Raises ValueError for an unterminated string, comment or quote.
-    """
+def _join_tokens(tokens):
+    """Tokens joined by single spaces (none around `.` or before `;`), so `public.motion_profiles` stays whole."""
     out, previous = [], None
-    for _, value in _lex(text):
+    for _, value in tokens:
         if out and value not in (".", ";") and previous != ".":
             out.append(" ")
         out.append(value)
@@ -182,12 +275,20 @@ def mask_sql(text):
     return "".join(out)
 
 
+def mask_sql(text):
+    """The migration as one lower-case string where nothing executable hides in comments or quotes.
+
+    Raises ValueError for an unterminated string, comment or quote.
+    """
+    return _join_tokens(_lex(text))
+
+
 def _statements(text):
     return [s.strip() for s in mask_sql(text).split(";") if s.strip()]
 
 
 def _declared_in_file(path):
-    code = _strip_dart_comments(path.read_text(encoding="utf-8"))
+    code = _dart_code(path.read_text(encoding="utf-8"))
     return (
         set(_DECL.findall(code))
         | set(_DECL_EXTENSION.findall(code))
@@ -311,13 +412,11 @@ def check_server_contract(root, manifest):
     return problems
 
 
-# Statement-level (masked SQL, split on top-level `;`). Every `drop` is a break,
-# including policy/index/trigger: the contract only grows.
+# Names only: what a red statement does, for the message (the verdict comes from the coarse rule below).
 _DESTRUCTIVE = (
     ("drop", r"drop\b"),
     ("rename", r"alter\b.*\brename\b"),
     ("alter table drop", r"alter\s+table\b.*\bdrop\b"),
-    # `alter [column] c type t` / `alter c set data type t`, also after `if exists` and next to other actions.
     ("column type change", r"alter\s+table\b.*\balter\s+(?:column\s+)?\S+\s+(?:set\s+data\s+)?type\b"),
     ("set not null", r"alter\s+table\b.*\bset\s+not\s+null\b"),
     ("disable row level security", r"alter\s+table\b.*\b(?:disable|no\s+force)\s+row\s+level\s+security\b"),
@@ -327,7 +426,6 @@ _DESTRUCTIVE = (
     ("merge", r"merge\b"),
     ("truncate", r"truncate\b"),
     ("dynamic sql (do/execute)", r"(?:do|execute)\b"),
-    # Tightening that drops nothing but breaks a client: always red, on any object.
     ("policy change", r"alter\s+policy\b"),
     ("owner change", r"alter\b.*\bowner\s+to\b"),
     ("security mode change", r"alter\s+(?:function|procedure|routine)\b.*\bsecurity\s+(?:invoker|definer)\b"),
@@ -426,197 +524,476 @@ def _created_names(statements):
     return found
 
 
-_REVOKE = re.compile(r"revoke\b(.*?)\bon\s+(.*?)\s+from\b", re.S)
-_REVOKE_KIND = re.compile(r"^(?:table|function|procedure|routine|sequence|type|domain)\b\s*")
+# ---------------------------------------------------------------------------------------------
+# K-1 coarse rule, on tokens (see the module docstring). Everything not recognised is red.
+# ---------------------------------------------------------------------------------------------
+class _Red(Exception):
+    """A statement outside the four permitted forms; the text says why."""
 
 
-def _revoke_hits_existing(stmt, created):
-    """True when a revoke touches anything this migration did not itself create."""
-    match = _REVOKE.match(stmt)
-    if not match:
-        return True  # role revoke / unparsable: not provably on a new object
-    target = match.group(2).strip()
-    if re.match(r"all\s+\w+\s+in\s+schema\b", target):
-        return True
-    if re.match(r"(?:schema|database|language|foreign|large|tablespace|parameter)\b", target):
-        return True
-    target = _REVOKE_KIND.sub("", target)
-    names = _split_top_level(target)
-    return not names or any(_norm_name(n) not in created for n in names)
-
-
-_CONSTRAINT_ACTION = re.compile(r"add\s+(?:constraint\b|check\b|unique\b|primary\s+key\b|foreign\s+key\b|exclude\b)")
-_ADD_COLUMN = re.compile(
-    r"add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?(\"[A-Za-z0-9_]+\"|[A-Za-z_][A-Za-z0-9_$]*)\s*(.*)", re.S
+# Built-in column types only: a user-defined type, domain or extension type may run code (input
+# function, domain check) and the migrations cannot see what the platform created.
+_TYPE_WORDS = frozenset(
+    "smallint integer int int2 int4 int8 bigint numeric decimal real double precision float float4 float8 "
+    "boolean bool text varchar character char varying uuid date time timetz timestamp timestamptz with without "
+    "zone interval json jsonb bytea".split()
 )
+# Words that cannot be an unquoted column name (a column of this name would not even parse).
+_RESERVED = frozenset(
+    "not and or in is null true false default check constraint primary unique references foreign key select "
+    "from where on as user current_user session_user current_role current_date current_time current_timestamp "
+    "localtime localtimestamp current_catalog current_schema table create alter all any array case cast "
+    "collate column grant group having into limit offset order returning then to union using when".split()
+)
+_NUMBER_LITERAL = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_COMPARISONS = ("=", "<>", "!=", "<", "<=", ">", ">=")
+_INDEX_METHODS = ("btree", "hash", "gin", "gist", "brin")
+_ACTIONS = (("cascade",), ("restrict",), ("no", "action"), ("set", "null"))
 
 
-def _column_gets_a_value(rest):
-    """A NOT NULL column is safe for old rows and old writers only with a non-null default or a generated value."""
-    return bool(
-        re.search(r"\bdefault\s+(?!null\b|\()", rest)
-        or re.match(r"(?:small|big)?serial\b", rest)
-        or re.search(r"\bgenerated\s+always\s+as\b.*\bstored\b", rest, re.S)
-        or re.search(r"\bgenerated\s+(?:always|by\s+default)\s+as\s+identity\b", rest)
-    )
+class _Reader:
+    """A cursor over the tokens of ONE statement."""
+
+    def __init__(self, tokens):
+        self.tokens = tokens
+        self.index = 0
+
+    def peek(self, offset=0):
+        position = self.index + offset
+        return self.tokens[position] if position < len(self.tokens) else (None, None)
+
+    def is_word(self, *values):
+        kind, value = self.peek()
+        return kind == "word" and (not values or value in values)
+
+    def is_op(self, *values):
+        kind, value = self.peek()
+        return kind == "op" and (not values or value in values)
+
+    def accept(self, *values):
+        if self.is_word(*values):
+            self.index += 1
+            return True
+        return False
+
+    def accept_words(self, *words):
+        """All the given words in a row, or nothing consumed."""
+        for offset, word in enumerate(words):
+            if self.peek(offset) != ("word", word):
+                return False
+        self.index += len(words)
+        return True
+
+    def need(self, *values):
+        if not self.accept(*values):
+            raise _Red(f"expected `{'` or `'.join(values)}`")
+
+    def need_op(self, value):
+        if not self.is_op(value):
+            raise _Red(f"expected `{value}`")
+        self.index += 1
+
+    def accept_op(self, value):
+        if self.is_op(value):
+            self.index += 1
+            return True
+        return False
+
+    @property
+    def done(self):
+        return self.index >= len(self.tokens)
+
+    def end(self):
+        if not self.done:
+            raise _Red("unexpected text after the permitted form")
+
+    def group(self):
+        """After a `(`: the tokens up to the matching `)` (consumed), without the outer pair."""
+        depth, start = 1, self.index
+        while self.index < len(self.tokens):
+            kind, value = self.tokens[self.index]
+            if kind == "op" and value == "(":
+                depth += 1
+            elif kind == "op" and value == ")":
+                depth -= 1
+                if depth == 0:
+                    inner = self.tokens[start : self.index]
+                    self.index += 1
+                    return inner
+            self.index += 1
+        raise _Red("unbalanced brackets")
 
 
-def _alter_table_problem(table, body, created):
-    """Why an ALTER TABLE is not additive, or None. A table this migration created may grow freely.
+def _key(token):
+    """The identity of a name token: an unquoted word is lower-case, a quoted name keeps its case."""
+    kind, value = token
+    if kind == "ident":
+        return value[1:-1]
+    if kind == "word" and not _NUMBER_LITERAL.fullmatch(value) and _WORD.fullmatch(value):
+        return value
+    raise _Red("a name was expected")
 
-    Keywords are read on the text with quoted names blanked, so a column called "default" is a name.
-    """
-    mine = table in created
-    for action in _split_top_level(_plain(body)):
-        if mine and re.match(r"(?:enable|force)\s+row\s+level\s+security$", action):
+
+def _split_tokens(tokens, separator=","):
+    """Split a token list on a top-level separator."""
+    parts, current, depth = [], [], 0
+    for token in tokens:
+        if token == ("op", "("):
+            depth += 1
+        elif token == ("op", ")"):
+            depth -= 1
+        if token == ("op", separator) and depth == 0:
+            parts.append(current)
+            current = []
+        else:
+            current.append(token)
+    parts.append(current)
+    return parts
+
+
+def _table_name(reader):
+    """`x`, `public.x`, `"public"."x"` -> `x`. Another schema is red: the migrations cannot see it."""
+    parts = [_key(reader.peek())]
+    reader.index += 1
+    if reader.accept_op("."):
+        parts.append(_key(reader.peek()))
+        reader.index += 1
+    if len(parts) == 2:
+        if parts[0] != "public":
+            raise _Red("a table outside the public schema")
+        return parts[1]
+    return parts[0]
+
+
+def _literal(reader):
+    """A NARROW constant: number, plain single-quoted string, true, false, null."""
+    kind, value = reader.peek()
+    if kind == "str":
+        if value != "''":
+            raise _Red("a dollar-quoted string is not a plain constant")
+        reader.index += 1
+        return
+    negative = reader.accept_op("-")
+    kind, value = reader.peek()
+    if kind == "word" and _NUMBER_LITERAL.fullmatch(value):
+        reader.index += 1
+        return
+    if not negative and kind == "word" and value in ("true", "false", "null"):
+        reader.index += 1
+        return
+    raise _Red("only a number, a plain string, true, false or null is a constant")
+
+
+def _column_type(reader):
+    """A built-in type, optional `(n[, m])` and `[]` parts."""
+    words = 0
+    while True:
+        if reader.is_word(*_TYPE_WORDS):
+            reader.index += 1
+            words += 1
+        elif words and reader.is_op("("):
+            reader.index += 1
+            inner = reader.group()
+            numbers = [t for t in _split_tokens(inner)]
+            if not 1 <= len(numbers) <= 2 or any(
+                len(part) != 1 or part[0][0] != "word" or not part[0][1].isdigit() for part in numbers
+            ):
+                raise _Red("a type modifier must be one or two plain numbers")
+        elif words and reader.is_op("["):
+            reader.index += 1
+            if reader.peek()[0] == "word" and reader.peek()[1].isdigit():
+                reader.index += 1
+            reader.need_op("]")
+        else:
+            break
+    if not words:
+        raise _Red("a column type outside the built-in list (serial, a custom type or an extension type)")
+
+
+class _Check:
+    """CHECK (…): this table's column compared with a constant, joined by AND/OR/NOT and brackets."""
+
+    def __init__(self, tokens, columns):
+        self.reader = _Reader(tokens)
+        self.columns = columns
+
+    def parse(self):
+        self.expression()
+        self.reader.end()
+
+    def expression(self):
+        self.conjunction()
+        while self.reader.accept("or"):
+            self.conjunction()
+
+    def conjunction(self):
+        self.negation()
+        while self.reader.accept("and"):
+            self.negation()
+
+    def negation(self):
+        if self.reader.accept("not"):
+            self.negation()
+        elif self.reader.accept_op("("):
+            inner = _Check(self.reader.group(), self.columns)
+            inner.parse()
+        else:
+            self.comparison()
+
+    def comparison(self):
+        reader = self.reader
+        if _key(reader.peek()) not in self.columns:
+            raise _Red("a check may only name columns of the table being created")
+        if reader.peek()[0] == "word" and reader.peek()[1] in _RESERVED:
+            raise _Red("a keyword is not a column")
+        reader.index += 1
+        if reader.accept("is"):
+            reader.accept("not")
+            reader.need("null")
+        elif reader.is_word("in", "not"):
+            reader.accept("not")
+            reader.need("in")
+            reader.need_op("(")
+            for part in _split_tokens(reader.group()):
+                item = _Reader(part)
+                _literal(item)
+                item.end()
+        else:
+            operator = ""
+            while reader.peek()[0] == "op" and reader.peek()[1] in "<>=!" and len(operator) < 2:
+                operator += reader.peek()[1]
+                reader.index += 1
+            if operator not in _COMPARISONS:
+                raise _Red("only a built-in comparison with a constant is allowed in a check")
+            _literal(reader)
+
+
+def _references(reader, created):
+    """`references <table of this file> [(column)] [on delete|update <action>]...`."""
+    target = _table_name(reader)
+    if target not in created:
+        raise _Red("a reference to a table this file did not create")
+    if reader.accept_op("("):
+        inner = reader.group()
+        if len(inner) != 1:
+            raise _Red("a reference names one plain column")
+        _key(inner[0])
+    while reader.accept("on"):
+        reader.need("delete", "update")
+        if not any(reader.accept_words(*action) for action in _ACTIONS):
+            raise _Red("a reference action outside cascade/restrict/no action/set null")
+
+
+def _column_constraints(reader, created, columns):
+    while not reader.done:
+        if reader.accept_words("not", "null") or reader.accept("null"):
             continue
-        if not re.match(r"add\s", action):
-            return f"alter table action `{action[:30]}` is not an addition"
-        if mine:
+        if reader.accept("default"):
+            _literal(reader)
+        elif reader.accept_words("primary", "key") or reader.accept("unique"):
             continue
-        if _CONSTRAINT_ACTION.match(action):
-            return "constraint on an existing table"
-        column = _ADD_COLUMN.match(action)
-        if not column:
-            return f"alter table action `{action[:30]}` is not an added column"
-        rest = column.group(2)
-        if re.search(r"\b(?:check|unique|primary\s+key|exclude)\b", rest):
-            return "inline constraint on a column added to an existing table"
-        if re.search(r"\bnot\s+null\b", rest) and not _column_gets_a_value(rest):
-            return "NOT NULL column without a value on an existing table"
+        elif reader.accept("check"):
+            reader.need_op("(")
+            _Check(reader.group(), columns).parse()
+        elif reader.accept("references"):
+            _references(reader, created)
+        else:
+            raise _Red("a column constraint outside not null / default constant / primary key / unique / check / references")
+
+
+def _table_constraint(reader, created, columns):
+    if reader.accept("constraint"):
+        _key(reader.peek())
+        reader.index += 1
+    if reader.accept_words("primary", "key") or reader.accept("unique"):
+        reader.need_op("(")
+        for part in _split_tokens(reader.group()):
+            if len(part) != 1 or _key(part[0]) not in columns:
+                raise _Red("a key names plain columns of the table")
+    elif reader.accept("check"):
+        reader.need_op("(")
+        _Check(reader.group(), columns).parse()
+    elif reader.accept_words("foreign", "key"):
+        reader.need_op("(")
+        for part in _split_tokens(reader.group()):
+            if len(part) != 1 or _key(part[0]) not in columns:
+                raise _Red("a foreign key names plain columns of the table")
+        reader.need("references")
+        _references(reader, created)
+    else:
+        raise _Red("a table constraint outside primary key / unique / check / foreign key")
+    reader.end()
+
+
+def _create_table(reader, created, earlier):
+    if reader.is_word("if"):
+        raise _Red("create table if not exists")
+    name = _table_name(reader)
+    if name in earlier or name in created:
+        raise _Red("create table on a name that already exists")
+    reader.need_op("(")
+    body = reader.group()
+    reader.end()
+    elements = [part for part in _split_tokens(body) if part]
+    if not elements:
+        raise _Red("a table without columns")
+    created[name] = False  # visible to its own references; row level security still missing
+    is_constraint = lambda part: part[0][0] == "word" and part[0][1] in ("constraint", "primary", "unique", "check", "foreign")  # noqa: E731
+    columns = set()
+    definitions = []
+    for part in elements:
+        if is_constraint(part):
+            continue
+        column_reader = _Reader(part)
+        kind, value = column_reader.peek()
+        if kind == "word" and value in _RESERVED:
+            raise _Red("a keyword used as a column name")
+        key = _key((kind, value))
+        if key in columns:
+            raise _Red("the same column twice")
+        columns.add(key)
+        definitions.append(column_reader)
+        column_reader.index += 1
+    for column_reader in definitions:
+        _column_type(column_reader)
+        _column_constraints(column_reader, created, columns)
+    for part in elements:
+        if is_constraint(part):
+            _table_constraint(_Reader(part), created, columns)
+
+
+def _alter_table(reader, created):
+    if reader.is_word("if", "only"):
+        raise _Red("alter table with if exists / only")
+    name = _table_name(reader)
+    if reader.accept_words("enable", "row", "level", "security"):
+        reader.end()
+        if name not in created:
+            raise _Red("row level security on a table this file did not create")
+        created[name] = True
+        return
+    actions = _split_tokens(reader.tokens[reader.index :])
+    for action in actions:
+        step = _Reader(action)
+        if not step.accept("add"):
+            raise _Red("an alter table action other than add column")
+        step.accept("column")
+        if step.is_word("if"):
+            raise _Red("add column if not exists")
+        kind, value = step.peek()
+        if kind == "word" and value in _RESERVED:
+            raise _Red("a keyword used as a column name")
+        _key((kind, value))
+        step.index += 1
+        _column_type(step)
+        step.accept("null")
+        step.end()
+
+
+def _create_index(reader):
+    if reader.is_word("unique"):
+        raise _Red("a unique index is a hidden constraint")
+    reader.need("index")
+    if reader.is_word("concurrently", "if"):
+        raise _Red("create index concurrently / if not exists")
+    if not reader.is_word("on"):
+        _key(reader.peek())  # an optional plain index name
+        reader.index += 1
+    reader.need("on")
+    if reader.is_word("only"):
+        raise _Red("create index on only")
+    _table_name(reader)
+    if reader.accept("using"):
+        if not reader.is_word(*_INDEX_METHODS):
+            raise _Red("an index method outside btree/hash/gin/gist/brin")
+        reader.index += 1
+    reader.need_op("(")
+    elements = _split_tokens(reader.group())
+    reader.end()
+    if not elements or any(len(part) != 1 for part in elements):
+        raise _Red("an index on anything but plain column names (expression, order, operator class)")
+    for part in elements:
+        _key(part[0])
+
+
+def _revoke(reader, created):
+    reader.need("all")
+    reader.accept("privileges")
+    reader.need("on")
+    reader.accept("table")
+    name = _table_name(reader)
+    reader.need("from")
+    roles = []
+    while True:
+        kind, value = reader.peek()
+        if kind != "word":
+            raise _Red("a role name was expected")
+        roles.append(value)
+        reader.index += 1
+        if not reader.accept_op(","):
+            break
+    reader.end()
+    if sorted(roles) != ["anon", "authenticated"]:
+        raise _Red("revoke from anything but exactly anon, authenticated")
+    if name not in created:
+        raise _Red("revoke on a table this file did not create")
+
+
+def _judge(tokens, created, earlier):
+    """None when the statement is one of the four permitted forms, else why not."""
+    reader = _Reader(tokens)
+    try:
+        if reader.accept("create"):
+            if reader.accept("table"):
+                _create_table(reader, created, earlier)
+            elif reader.is_word("index", "unique"):
+                _create_index(reader)
+            else:
+                raise _Red("a create statement other than table / index")
+        elif reader.accept("alter"):
+            if not reader.accept("table"):
+                raise _Red("an alter statement other than alter table")
+            _alter_table(reader, created)
+        elif reader.accept("revoke"):
+            _revoke(reader, created)
+        else:
+            raise _Red("statement is not one of the four permitted forms")
+    except _Red as red:
+        return str(red)
     return None
 
 
-def _not_allowed(stmt, created, earlier):
-    """None when the statement is on the allow-list, else why not (H-27 add-on 3).
-
-    The list is SHORT on purpose and fail-closed: anything not recognised here
-    is red, whatever it does. Widening it is a gate change (ticket, Orchestration
-    decision, separate PR). `created`: objects this migration created so far;
-    `earlier`: objects older migrations created.
-    """
-    new = lambda name: name not in earlier and name not in created  # noqa: E731
-    plain = _plain(stmt)  # keywords are read here, names above
-    # `if not exists` is red everywhere: when the name is already there it silently does nothing and
-    # whatever follows (a trigger, an insert, a revoke) lands on an object the gate never saw.
-    match = re.match(r"create\s+table\s+(?!if\s+not\s+exists\b)(" + _NAME + r")\s*\(", stmt)
-    if match:
-        if re.search(r"\binherits\b|\bpartition\s+of\b", plain):
-            return "table inheritance: the child rows show up in the parent's selects"
-        return None if new(_norm_name(match.group(1))) else "create table on an existing name"
-    match = re.match(r"alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(" + _NAME + r")\s+(.*)", stmt, re.S)
-    if match:
-        return _alter_table_problem(_norm_name(match.group(1)), match.group(2), created)
-    match = re.match(
-        r"create\s+(unique\s+)?index\s+(?:concurrently\s+)?(?:" + _NAME + r"\s+)?on\s+(?:only\s+)?("
-        + _NAME + r")",
-        stmt,
-    )
-    if match:
-        if match.group(1) and _norm_name(match.group(2)) not in created:
-            return "unique index on an existing table"
-        return None
-    if re.match(r"create\s+or\s+replace\b", stmt):
-        # Not even for a new name: the migrations cannot see what the platform or the dashboard
-        # created (auth.uid, public.handle_new_user), so `or replace` could overwrite it.
-        return "create or replace is not allowed (use plain create with a new name)"
-    match = re.match(r"create\s+(?:function|procedure)\s+(" + _NAME + r")\s*\(", stmt)
-    if match:
-        if re.search(r"\bbegin\s+atomic\b", plain):
-            return "SQL-standard function body (begin atomic) is runtime logic the gate cannot read"
-        return None if new(_norm_name(match.group(1))) else "create function on an existing name"
-    match = re.match(r"create\s+(?:constraint\s+)?trigger\s+" + _NAME + r"\s+.*?\bon\s+(" + _NAME + r")", stmt, re.S)
-    if match:
-        return None if _norm_name(match.group(1)) in created else "trigger on an existing table"
-    if re.match(r"create\s+policy\s+" + _NAME + r"\s+on\s+" + _NAME, stmt):
-        return "restrictive policy" if re.search(r"\bas\s+restrictive\b", plain) else None
-    if re.match(r"grant\b", stmt) or re.match(r"comment\s+on\b", stmt):
-        return None
-    if stmt.startswith("revoke"):
-        return "revoke on an object this migration did not create" if _revoke_hits_existing(stmt, created) else None
-    match = re.match(r"insert\s+into\s+(?:only\s+)?(" + _NAME + r")", stmt)
-    if match:
-        return None if _norm_name(match.group(1)) in created else "insert into an existing table"
-    match = re.match(r"create\s+(?:sequence|type)\s+(?!if\s+not\s+exists\b)(" + _NAME + r")", stmt)
-    if match:
-        return None if new(_norm_name(match.group(1))) else "create on an existing name"
-    match = re.match(r"alter\s+sequence\s+(?!if\s+exists\b)(" + _NAME + r")\s+(.*)", stmt, re.S)
-    if match:
-        if re.search(r"\b(?:rename|owner|set\s+schema)\b", plain):
-            return "alter sequence rename/owner/set schema"
-        return None if _norm_name(match.group(1)) in created else "alter sequence on an existing sequence"
-    return "statement is not on the allow-list"
-
-
-def _call_pattern(name):
-    """Regex for `name(` as a call: bare, `public.`-qualified or quoted; never a longer name."""
-    parts = [r"\"?" + re.escape(part) + r"\"?" for part in name.split(".")]
-    pattern = r"\s*\.\s*".join(parts)
-    if len(parts) == 1:
-        pattern = r"(?:\"?public\"?\s*\.\s*)?" + pattern
-    return re.compile(r"(?<![\w$.\"])" + pattern + r"\s*\(")
-
-
-def _runs_at_migration_time(stmt, functions, triggered):
-    """Why an otherwise allowed statement would run logic during the migration, or None.
-
-    A function this migration created must not appear in any other expression (default, check,
-    generated, index, policy, insert values): those evaluate it now or on the first client write.
-    Only create/grant/revoke/comment statements may name it, and a trigger may `execute function` it.
-    An insert into a table that already has a trigger from this migration fires that trigger now.
-    """
-    if re.match(r"(?:create\s+(?:function|procedure)\b|grant\b|revoke\b|comment\s+on\b)", stmt):
-        return None
-    body = stmt
-    if re.match(r"create\s+(?:constraint\s+)?trigger\b", stmt):
-        body = re.sub(r"\bexecute\s+(?:function|procedure)\s+" + _NAME + r"\s*\([^)]*\)", " ", stmt)
-    for name in sorted(functions):
-        if _call_pattern(name).search(body):
-            return f"uses the function {name} that this migration creates (it would run now or on the first write)"
-    insert = re.match(r"insert\s+into\s+(?:only\s+)?(" + _NAME + r")", stmt)
-    if insert and _norm_name(insert.group(1)) in triggered:
-        return "insert into a table whose trigger this migration creates (the trigger would fire now)"
-    return None
-
-
-def _destructive_labels(root, manifest, statements, earlier_created=frozenset()):
-    """Labels of what a NEW migration breaks. `earlier_created`: objects earlier migrations created."""
+def _coarse_labels(text, earlier):
+    """Labels of what a NEW migration does that the K-1 rule does not permit. ValueError: unreadable."""
+    tokens = _lex(text)
+    statements, current = [], []
+    for token in tokens:
+        if token == ("op", ";"):
+            if current:
+                statements.append(current)
+            current = []
+        else:
+            current.append(token)
+    if current:
+        statements.append(current)
     labels = []
 
     def add(label):
         if label not in labels:
             labels.append(label)
 
-    created = set()  # objects this migration creates for the first time, as of the current statement
-    functions = set()  # functions/procedures this migration creates: they must not run during it
-    triggered = set()  # tables of this migration that already have a trigger: an insert would run it
-    creations = {}
-    for index, name in _created_names(statements):
-        creations.setdefault(index, []).append(name)
-    for index, stmt in enumerate(statements):
-        try:
-            reason = _not_allowed(stmt, created, earlier_created)
-            if reason is None:
-                reason = _runs_at_migration_time(stmt, functions, triggered)
-        except ValueError as error:
-            reason = f"unreadable statement ({error})"
+    created = {}  # table -> row level security enabled in this file
+    for statement in statements:
+        reason = _judge(statement, created, earlier)
         if reason:
-            # The old deny-list names what a statement does; the allow-list decides.
-            named = [label for label, pattern in _DESTRUCTIVE if re.match(pattern, stmt, re.S)]
-            for label in named or [reason]:
+            masked = _join_tokens(statement)
+            named = [label for label, pattern in _DESTRUCTIVE if re.match(pattern, masked, re.S)]
+            for label in named:
                 add(label)
-            if named and reason != "statement is not on the allow-list":
-                add(reason)
-        # Created for the first time HERE only if no earlier migration created it too
-        # (`create or replace` of an old contract function does not make it new).
-        for name in creations.get(index, []):
-            if name not in earlier_created:
-                created.add(name)
-        if re.match(r"create\s+(?:function|procedure)\b", stmt):
-            functions.update(name for name in creations.get(index, []) if name not in earlier_created)
-        trigger = re.match(r"create\s+(?:constraint\s+)?trigger\s+" + _NAME + r"\s+.*?\bon\s+(" + _NAME + r")", stmt, re.S)
-        if trigger:
-            triggered.add(_norm_name(trigger.group(1)))
+            add(reason)
+    for table, enabled in created.items():
+        if not enabled:
+            add(f"create table {table} without enable row level security")
     return labels
 
 
@@ -661,22 +1038,21 @@ def check_baseline_migrations(root, manifest):
 
 
 def check_new_migrations(root, manifest):
-    """No in-file escape: a comment cannot excuse a destructive statement."""
+    """No in-file escape: a comment cannot excuse a statement outside the four permitted forms."""
     problems = []
     baseline = manifest["migration_baseline"]
     earlier = set()  # names every older migration (baseline included) created
     for migration in _migrations(root):
+        text = migration.read_text(encoding="utf-8")
         try:
-            statements = _statements(migration.read_text(encoding="utf-8"))
+            statements = _statements(text)
+            labels = [] if _stamp(migration) <= baseline else _coarse_labels(text, frozenset(earlier))
         except ValueError as error:
             if _stamp(migration) > baseline:
-                labels = [f"unreadable under the narrow SQL grammar ({error})"]
-                problems.append(_new_migration_problem(migration.name, labels))
+                problems.append(
+                    _new_migration_problem(migration.name, [f"unreadable under the narrow SQL grammar ({error})"])
+                )
             continue
-        if _stamp(migration) <= baseline:
-            earlier |= {name for _, name in _created_names(statements)}
-            continue
-        labels = _destructive_labels(root, manifest, statements, frozenset(earlier))
         earlier |= {name for _, name in _created_names(statements)}
         if labels:
             problems.append(_new_migration_problem(migration.name, labels))
@@ -685,10 +1061,11 @@ def check_new_migrations(root, manifest):
 
 def _new_migration_problem(name, labels):
     return (
-        f"new migration {name} is destructive or not on the allow-list ({', '.join(labels)}); "
-        "only the listed additive forms pass (fail-closed). An unrecognised or ambiguous statement, a "
-        "deliberate break or a wider list needs a ticket, an Orchestration decision and a separate PR "
-        "(docs/85-GERIYE-UYUM-KAPISI.md)"
+        f"new migration {name} is destructive or not on the allow-list ({'; '.join(labels)}); "
+        "only the four K-1 forms pass (create table with RLS / add nullable column / plain index / "
+        "RLS+revoke on a new table; fail-closed). An unrecognised or ambiguous statement, a "
+        "deliberate break or a wider list needs an Orchestration decision and a separate PR that "
+        f"carries the baseline ({K1_DECISION}; docs/85-GERIYE-UYUM-KAPISI.md)"
     )
 
 
@@ -757,6 +1134,29 @@ def check_expected_apps(manifest):
     return []
 
 
+def check_manifest_floor(manifest):
+    """The manifest may grow, never shrink (MIN_* above): a smaller manifest checks less and looks green."""
+    problems = []
+    for entry in manifest.get("frozen") or []:
+        app = str(entry.get("app"))
+        total = sum(len(names) for names in (entry.get("used_types") or {}).values())
+        if app in MIN_USED_TYPES and total < MIN_USED_TYPES[app]:
+            problems.append(
+                f"manifest floor: frozen app '{app}' lists {total} used names, the floor is {MIN_USED_TYPES[app]} "
+                f"(a shrinking manifest is an {K1_DECISION})"
+            )
+    count = len(manifest.get("baseline_migrations") or {})
+    if count < MIN_BASELINE_MIGRATIONS:
+        problems.append(f"manifest floor: baseline lists {count} migrations, the floor is {MIN_BASELINE_MIGRATIONS}")
+    contract = manifest.get("server_contract") or {}
+    for key, floor in MIN_SERVER_CONTRACT.items():
+        if len(contract.get(key) or []) < floor:
+            problems.append(
+                f"manifest floor: server_contract.{key} lists {len(contract.get(key) or [])}, the floor is {floor}"
+            )
+    return problems
+
+
 def summary(root, manifest):
     types = {(p, n) for e in manifest["frozen"] for p, v in e["used_types"].items() for n in v}
     contract = manifest["server_contract"]
@@ -789,7 +1189,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         manifest = load_manifest(args.root, args.manifest)
-        problems = check_expected_apps(manifest) + run_all(Path(args.root), manifest, pins=args.check_pins)
+        problems = check_expected_apps(manifest) + check_manifest_floor(manifest)
+        problems += run_all(Path(args.root), manifest, pins=args.check_pins)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"FAIL: manifest or tree unreadable ({type(error).__name__}: {error})")
         return 1
