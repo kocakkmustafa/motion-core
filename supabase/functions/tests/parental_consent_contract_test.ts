@@ -69,7 +69,7 @@ function badV2Keys(body: Record<string, unknown>): boolean {
   const address = body.p_address_key;
   const global = body.p_global_key;
   return (address !== null && address !== undefined &&
-      !/^i:[0-9a-f]{64}$/.test(String(address))) ||
+    !/^i:[0-9a-f]{64}$/.test(String(address))) ||
     global !== `g:${body.p_day}`;
 }
 
@@ -2359,7 +2359,9 @@ Deno.test("address rules of the device path: IPv4 /32, IPv6 /64, public addresse
       `${a} and ${b} are one address`,
     );
   }
-  const base = await deviceAddressKeyFor({ "cf-connecting-ip": "198.51.100.9" });
+  const base = await deviceAddressKeyFor({
+    "cf-connecting-ip": "198.51.100.9",
+  });
   assert(
     base !== await deviceAddressKeyFor({ "cf-connecting-ip": "198.51.100.10" }),
     "IPv4 is counted per address, not per /24",
