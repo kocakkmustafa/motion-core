@@ -123,6 +123,134 @@ Deno.test("GET never deletes", async () => {
   const r = await call(null, { method: "GET" });
   assert(r.status === 405 && deleted.length === 0, "method guard");
 });
+// OST-044 characterization: the endpoint deletes exactly the caller named by
+// the verified token, only after the literal confirmation, and says nothing
+// else on any refusal.
+function reset() {
+  deleted = [];
+  denyAuth = false;
+  failDelete = false;
+}
+for (
+  const confirmation of [
+    "delete",
+    "DELETE ",
+    " DELETE",
+    "yes",
+    "",
+    true,
+    1,
+    ["DELETE"],
+    null,
+  ]
+) {
+  Deno.test(
+    "confirmation " + JSON.stringify(confirmation) + " never deletes",
+    async () => {
+      reset();
+      const r = await call({ confirmation, expectedUserId: alice });
+      const data = await r.json();
+      assert(r.status === 400, "status");
+      assert(data.error === "confirmation_required", "error code");
+      assert(deleted.length === 0, "delete count");
+    },
+  );
+}
+Deno.test("non-JSON body never deletes", async () => {
+  reset();
+  const r = await handler(
+    new Request("http://127.0.0.1/delete", {
+      method: "POST",
+      headers: { "Authorization": "Bearer fixture-token" },
+      body: "{ not json",
+    }),
+  );
+  const data = await r.json();
+  assert(r.status === 400 && data.error === "invalid_request", "status");
+  assert(deleted.length === 0, "delete count");
+});
+Deno.test("a user or app id in the body never redirects the deletion", async () => {
+  reset();
+  const r = await call({
+    confirmation: "DELETE",
+    userId: bob,
+    user_id: bob,
+    appId: "someapp",
+    id: bob,
+  });
+  const data = await r.json();
+  assert(r.status === 200 && data.userId === alice, "token is the authority");
+  assert(
+    deleted.length === 1 && deleted[0] === alice,
+    "only the token's user is deleted",
+  );
+});
+for (const expectedUserId of [null, 0, "", false, [alice], { id: alice }]) {
+  Deno.test(
+    "unusable expectedUserId " + JSON.stringify(expectedUserId) +
+      " is a refusal, not a pass",
+    async () => {
+      reset();
+      const r = await call({ confirmation: "DELETE", expectedUserId });
+      const data = await r.json();
+      assert(r.status === 409 && data.error === "account_changed", "status");
+      assert(deleted.length === 0, "delete count");
+    },
+  );
+}
+for (const method of ["PUT", "DELETE", "PATCH", "OPTIONS"]) {
+  Deno.test(method + " never deletes", async () => {
+    reset();
+    const r = await call(null, { method });
+    const data = await r.json();
+    assert(r.status === 405 && data.error === "method_not_allowed", "guard");
+    assert(deleted.length === 0, "delete count");
+  });
+}
+for (const authorization of ["Basic fixture", "bearer fixture-token", ""]) {
+  Deno.test(
+    "authorization " + JSON.stringify(authorization) + " never deletes",
+    async () => {
+      reset();
+      const r = await call({ confirmation: "DELETE" }, { authorization });
+      assert(r.status === 401, "status");
+      assert(deleted.length === 0, "delete count");
+    },
+  );
+}
+for (
+  const name of [
+    "SUPABASE_URL",
+    "SUPABASE_ANON_KEY",
+    "SUPABASE_SERVICE_ROLE_KEY",
+  ]
+) {
+  Deno.test(
+    "missing " + name + " is unavailable and never deletes",
+    async () => {
+      reset();
+      const saved = Deno.env.get(name)!;
+      Deno.env.delete(name);
+      try {
+        const r = await call({ confirmation: "DELETE" });
+        const data = await r.json();
+        assert(r.status === 503 && data.error === "server_unavailable", "503");
+        assert(deleted.length === 0, "delete count");
+      } finally {
+        Deno.env.set(name, saved);
+      }
+    },
+  );
+}
+Deno.test("a refusal and a failure leak no user id", async () => {
+  reset();
+  failDelete = true;
+  const failure = await call({ confirmation: "DELETE", expectedUserId: alice });
+  assert(!JSON.stringify(await failure.json()).includes(alice), "failure body");
+  reset();
+  const mismatch = await call({ confirmation: "DELETE", expectedUserId: bob });
+  assert(!JSON.stringify(await mismatch.json()).includes(alice), "409 body");
+});
 Deno.test("fixture transport closed", () => {
   globalThis.fetch = originalFetch;
 });

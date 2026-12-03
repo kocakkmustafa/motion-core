@@ -1,4 +1,5 @@
-// Per-user rate limit of the store verification endpoints (OST-054).
+// Per-user rate limit of the store verification endpoints (OST-054) and of
+// offer-eligibility and delete-account (OST-199).
 //
 // The limit is checked right after authentication and BEFORE any table read
 // or store call, so a refused call costs the stores and the database nothing.
@@ -30,6 +31,24 @@ export const CHECK_MEMBERSHIP_RATE: RateLimit = {
 export const VERIFY_PURCHASE_RATE: RateLimit = {
   endpoint: "verify-purchase",
   limit: 30,
+  windowSeconds: 600,
+};
+
+// OST-199: the two endpoints that had no limit (same slot function and window).
+// ESTIMATES, not measured in production, like the two above. One offer check
+// precedes each Motion+ purchase attempt, so the busiest legitimate flow is a
+// handful of taps in 10 minutes; the limit equals verify-purchase (30), which
+// is that flow times several apps and devices. Deleting an account is a single
+// tap that is retried only after a failure: 5 in 10 minutes. Watch the 429 rate
+// in production and tighten.
+export const OFFER_ELIGIBILITY_RATE: RateLimit = {
+  endpoint: "offer-eligibility",
+  limit: 30,
+  windowSeconds: 600,
+};
+export const DELETE_ACCOUNT_RATE: RateLimit = {
+  endpoint: "delete-account",
+  limit: 5,
   windowSeconds: 600,
 };
 
@@ -67,7 +86,12 @@ export async function rateLimitRefusal(
   if (
     typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 0
   ) {
-    console.error(JSON.stringify({ event: "motion_rate_limit_unavailable" }));
+    // The endpoint name is a fixed constant, never user data: it tells the
+    // operator which limiter is down (OST-201).
+    console.error(JSON.stringify({
+      event: "motion_rate_limit_unavailable",
+      endpoint: rate.endpoint,
+    }));
     return null;
   }
   if (seconds === 0) return null;
