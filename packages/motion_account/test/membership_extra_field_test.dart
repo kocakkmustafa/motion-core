@@ -115,6 +115,20 @@ void main() {
       {
         'recommendedMinVersion': {'ios': '2.0.0+5'},
       },
+      // Same set as the server's check: no leading zero, at most four digits,
+      // no line break (Dart's `$` matches only at the end of the input).
+      {
+        'recommendedMinVersion': {'ios': '01.0.0'},
+      },
+      {
+        'recommendedMinVersion': {'ios': '12345.0.0'},
+      },
+      {
+        'recommendedMinVersion': {'ios': '2.0.0\n'},
+      },
+      {
+        'recommendedMinVersion': {'ios': ' 2.0.0'},
+      },
       {
         'recommendedMinVersion': {'ios': 2},
       },
