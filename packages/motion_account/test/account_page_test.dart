@@ -405,6 +405,122 @@ void main() {
     expect(cleared, isNull);
     await account.dispose();
   });
+
+  group('deletion dialog store subscription shortcut (OST-229)', () {
+    Future<void> openDialog(
+      WidgetTester tester, {
+      required _SignedInAccount account,
+      VoidCallback? inDialog,
+      VoidCallback? onPage,
+      Future<void> Function(String)? clear,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('en'),
+          supportedLocales: const [Locale('tr'), Locale('en')],
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          home: MotionAccountPage(
+            account: account,
+            clearLocalData: clear ?? (_) async {},
+            onManageSubscription: onPage,
+            onManageSubscriptionInDeleteDialog: inDialog,
+          ),
+        ),
+      );
+      await tester.ensureVisible(find.text('Delete Motion account'));
+      await tester.tap(find.text('Delete Motion account'));
+      await tester.pumpAndSettle();
+    }
+
+    final shortcut = find.descendant(
+      of: find.byType(AlertDialog),
+      matching: find.text('Manage store subscription'),
+    );
+
+    testWidgets('callback given: shortcut is shown and calls the callback', (
+      tester,
+    ) async {
+      final account = _SignedInAccount();
+      var calls = 0;
+      await openDialog(tester, account: account, inDialog: () => calls++);
+      expect(shortcut, findsOneWidget);
+      await tester.tap(shortcut);
+      await tester.pumpAndSettle();
+      expect(calls, 1);
+      // The dialog stays open and nothing was deleted by the shortcut.
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(account.deleted, isFalse);
+    });
+
+    testWidgets('callback not given: no shortcut in the dialog', (
+      tester,
+    ) async {
+      await openDialog(tester, account: _SignedInAccount());
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(shortcut, findsNothing);
+    });
+
+    testWidgets('the page-level callback alone adds nothing to the dialog', (
+      tester,
+    ) async {
+      var pageCalls = 0;
+      await openDialog(
+        tester,
+        account: _SignedInAccount(),
+        onPage: () => pageCalls++,
+      );
+      expect(shortcut, findsNothing);
+      expect(pageCalls, 0);
+    });
+
+    testWidgets('shortcut is a button with a readable label', (tester) async {
+      final handle = tester.ensureSemantics();
+      await openDialog(tester, account: _SignedInAccount(), inDialog: () {});
+      expect(
+        tester.getSemantics(shortcut),
+        containsSemantics(
+          label: 'Manage store subscription',
+          isButton: true,
+          hasTapAction: true,
+        ),
+      );
+      handle.dispose();
+    });
+
+    testWidgets('cancel still closes the dialog without deleting', (
+      tester,
+    ) async {
+      final account = _SignedInAccount();
+      var cleared = false;
+      await openDialog(
+        tester,
+        account: account,
+        inDialog: () {},
+        clear: (_) async => cleared = true,
+      );
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(account.deleted, isFalse);
+      expect(cleared, isFalse);
+    });
+
+    testWidgets('confirm still deletes when the shortcut is present', (
+      tester,
+    ) async {
+      final account = _SignedInAccount();
+      var calls = 0;
+      await openDialog(tester, account: account, inDialog: () => calls++);
+      await tester.tap(find.text('Delete account'));
+      await tester.pumpAndSettle();
+      expect(account.deleted, isTrue);
+      expect(calls, 0);
+    });
+  });
 }
 
 class _SignedOutAccount implements MotionAccountClient {
