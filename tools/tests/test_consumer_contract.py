@@ -2246,12 +2246,15 @@ class ReviewSixRegressionTest(unittest.TestCase):
 # ---------------------------------------------------------------------------------------------
 import extract_used_types as gen  # noqa: E402
 
+# Review #7 named four public extensions; the generator shows that frozen apps call members of two of
+# them (jablab/gravita/choreia/lissom: `.mirrored()`, BeatGrid queries). TimingVerdictInfo and
+# MotionTeenPurchaseStatus are public but no frozen app calls any of their members, so they correctly
+# stay out of the manifest (a frozen app cannot break on what it never calls).
 EXTENSIONS = (
     ("motion_core", "src/scoring/reference_builder.dart", "MirrorAngles"),
-    ("motion_core", "src/rhythm/timing.dart", "TimingVerdictInfo"),
     ("motion_core", "src/rhythm/beat_grid.dart", "BeatGridQueries"),
-    ("motion_account", "src/motion_release_policy.dart", "MotionTeenPurchaseStatus"),
 )
+UNUSED_EXTENSIONS = ("TimingVerdictInfo", "MotionTeenPurchaseStatus")
 
 
 class ExtensionUseTest(unittest.TestCase):
@@ -2291,12 +2294,15 @@ class ExtensionUseTest(unittest.TestCase):
             used = gen.used_types(core, self._app(tmp, "void f() { 1.0.half; }"))
             self.assertIn("MirrorAngles", used.get("motion_core", []), used)
 
-    def test_the_real_manifest_lists_the_four_public_extensions(self):
+    def test_the_real_manifest_lists_the_extensions_the_frozen_apps_call(self):
         manifest = gate.load_manifest(REPO)
         listed = {name for entry in manifest["frozen"] for names in entry["used_types"].values() for name in names}
         for _, _, name in EXTENSIONS:
             with self.subTest(extension=name):
                 self.assertIn(name, listed)
+        for name in UNUSED_EXTENSIONS:
+            with self.subTest(unused=name):
+                self.assertNotIn(name, listed)
 
     def test_making_a_used_extension_private_is_red_on_the_real_tree(self):
         import shutil
@@ -2315,6 +2321,29 @@ class ExtensionUseTest(unittest.TestCase):
                     target.write_text(text.replace("extension " + name, "extension _" + name), encoding="utf-8")
                     found = gate.check_surface(Path(tmp), manifest)
                     self.assertTrue(any(name in line for line in found), found)
+
+
+class CombinatorOrderTest(unittest.TestCase):
+    """K2: `show A show B` applies the combinators in turn (intersection), it must not union A and B."""
+
+    def _names(self, combinators):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "packages/p/lib/p.dart", f"library;\nexport 'src/x.dart' {combinators};\n")
+            _write(tmp, "packages/p/lib/src/x.dart", "class A {}\nclass B {}\nclass C {}\n")
+            return gate.declared_types(Path(tmp))["p"]
+
+    def test_two_shows_intersect(self):
+        self.assertEqual(self._names("show A show B"), set())
+
+    def test_show_then_hide(self):
+        self.assertEqual(self._names("show A, B hide A"), {"B"})
+
+    def test_hide_then_show(self):
+        self.assertEqual(self._names("hide A show A, B"), {"B"})
+
+    def test_single_combinators_still_work(self):
+        self.assertEqual(self._names("show A, C"), {"A", "C"})
+        self.assertEqual(self._names("hide B"), {"A", "C"})
 
 
 class ShadowingTest(unittest.TestCase):

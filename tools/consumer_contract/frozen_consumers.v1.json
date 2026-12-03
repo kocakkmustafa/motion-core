@@ -71,6 +71,7 @@
           "currentMotionContentContract"
         ],
         "motion_core": [
+          "BeatGridQueries",
           "BodyOrientation",
           "ConfidenceGate",
           "CyclePeriodEstimate",
@@ -79,6 +80,7 @@
           "JointAngleExtractor",
           "JointAngleVector",
           "JsonlSessionStore",
+          "MirrorAngles",
           "PoseFrame",
           "PoseLandmark",
           "PoseModelVariant",
@@ -145,6 +147,7 @@
         "motion_core": [
           "AngleKind",
           "AngularSimilarity",
+          "BeatGridQueries",
           "BodyOrientation",
           "CanonicalReference",
           "ConfidenceGate",
@@ -254,6 +257,7 @@
         "motion_core": [
           "AttemptOutcome",
           "AttemptRun",
+          "BeatGridQueries",
           "BodyOrientation",
           "CanonicalReference",
           "CueGate",
@@ -268,6 +272,7 @@
           "JsonlSessionStore",
           "Lm",
           "LmMirror",
+          "MirrorAngles",
           "MotionCapability",
           "MotionCapabilityState",
           "MotionClock",
@@ -364,6 +369,7 @@
           "currentMotionContentContract"
         ],
         "motion_core": [
+          "BeatGridQueries",
           "BodyOrientation",
           "ConfidenceGate",
           "FeedbackCandidate",

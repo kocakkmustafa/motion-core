@@ -48,7 +48,7 @@ EXPECTED_APPS = ("choreia", "gravita", "jablab", "lissom")
 # (extract_used_types.py) extracts at each app's pin; raising them is a normal edit, lowering
 # them is an Orchestration decision. `MIN_BASELINE_MIGRATIONS` = migration files on main at the
 # moment the baseline was last moved.
-MIN_USED_TYPES = {"choreia": 58, "gravita": 88, "jablab": 102, "lissom": 71}
+MIN_USED_TYPES = {"choreia": 60, "gravita": 89, "jablab": 104, "lissom": 72}
 MIN_BASELINE_MIGRATIONS = 20
 MIN_SERVER_CONTRACT = {"tables": 5, "rpcs": 1, "edge_functions": 5}
 
@@ -330,12 +330,11 @@ def _library_names(path, seen):
         if target.startswith("package:") or target.startswith("dart:"):
             continue
         exported = _library_names(path.parent / target, seen)
-        show = re.search(r"\bshow\b([^;]*?)(?:\bhide\b|$)", combinators)
-        hide = re.search(r"\bhide\b([^;]*?)(?:\bshow\b|$)", combinators)
-        if show:
-            exported &= set(re.findall(r"\w+", show.group(1)))
-        if hide:
-            exported -= set(re.findall(r"\w+", hide.group(1)))
+        # Combinators apply left to right, each one to what the previous left (`show A show B` is the
+        # intersection, empty; review #7 K2).
+        for kind, listed in re.findall(r"\b(show|hide)\b(.*?)(?=\b(?:show|hide)\b|$)", combinators, re.S):
+            wanted = set(re.findall(r"\w+", listed))
+            exported = exported & wanted if kind == "show" else exported - wanted
         names |= exported
     return names
 
@@ -1191,6 +1190,94 @@ def check_manifest_floor(manifest):
     return problems
 
 
+SHADOW_FOLDERS = ("tools/tests", "tools/consumer_contract")
+
+
+def check_shadowing(root):
+    """A file or folder named like a standard-library module, in a folder Python puts on sys.path.
+
+    `unittest discover -s tools/tests` makes that folder sys.path[0]: a `hashlib.py` there replaces the
+    standard module for the gate's own test (review #7 A1). The gate itself runs with `python3 -I`.
+    """
+    names = getattr(sys, "stdlib_module_names", None)
+    if names is None:
+        return ["shadowing check: this Python has no sys.stdlib_module_names (needs 3.10 or newer)"]
+    problems = []
+    for relative in SHADOW_FOLDERS:
+        folder = Path(root) / relative
+        if not folder.is_dir():
+            continue
+        for entry in sorted(folder.iterdir()):
+            stem = entry.name.split(".")[0]
+            if stem in names and (entry.is_dir() or entry.suffix in (".py", ".pyc", ".pyw", ".pyd", ".so")):
+                problems.append(
+                    f"shadowing: {relative}/{entry.name} is named like the standard-library module '{stem}' "
+                    f"and would replace it when this folder is on sys.path"
+                )
+    return problems
+
+
+CI_JOB_HEADER = "  consumer-contract:"
+CI_ON_BLOCK = ["on:", "  push:", '    branches: ["**"]', "  pull_request:"]
+CI_RUNS = (
+    "python3 -I -m unittest discover -s tools/tests -p test_consumer_contract.py -v",
+    "python3 -I tools/consumer_contract/contract_check.py --check-pins",
+)
+CI_ALLOWED_ACTIONS = ("actions/checkout@", "actions/setup-python@")
+# Keys that can make a red step pass, move it or change the interpreter it runs.
+CI_FORBIDDEN_KEYS = ("if", "continue-on-error", "defaults", "shell", "env", "working-directory", "container", "services")
+
+
+def _yaml_code_lines(lines):
+    return [line for line in lines if line.strip() and not line.strip().startswith("#")]
+
+
+def _yaml_block(lines, header):
+    """Lines under the single top-level line `header` (until the next line indented no deeper), or None."""
+    starts = [i for i, line in enumerate(lines) if line.rstrip() == header]
+    if len(starts) != 1:
+        return None
+    indent = len(header) - len(header.lstrip())
+    block = []
+    for line in lines[starts[0] + 1 :]:
+        if line.strip() and not line.strip().startswith("#") and len(line) - len(line.lstrip()) <= indent:
+            break
+        block.append(line)
+    return block
+
+
+def check_ci_workflow(text):
+    """The consumer-contract job runs exactly the two gate commands and nothing can let them pass red.
+
+    A line-based reading (the gate is stdlib-only, there is no YAML parser): the job is one block, its
+    `run:` lines are exactly CI_RUNS in order (`run: |`, `|| true`, an extra step all differ), no key of
+    CI_FORBIDDEN_KEYS appears in it, only checkout/setup-python are used, and the workflow still runs on
+    every push and pull request (review #7 A2).
+    """
+    lines = text.splitlines()
+    problems = []
+    on_block = _yaml_block(lines, "on:")
+    if on_block is None or ["on:"] + _yaml_code_lines(on_block) != CI_ON_BLOCK:
+        problems.append("ci.yml: the `on:` block is not exactly push on every branch plus pull_request")
+    job = _yaml_block(lines, CI_JOB_HEADER)
+    if job is None:
+        return problems + [f"ci.yml: the job `{CI_JOB_HEADER.strip()}` is missing or defined twice"]
+    code = [line.strip() for line in _yaml_code_lines(job)]
+    runs = []
+    for stripped in code:
+        item = stripped[2:].strip() if stripped.startswith("- ") else stripped
+        key = item.split(":", 1)[0].strip()
+        if key in CI_FORBIDDEN_KEYS:
+            problems.append(f"ci.yml: `{key}:` in the consumer-contract job can make a red step pass or change it")
+        if key == "run":
+            runs.append(item.split(":", 1)[1].strip())
+        if key == "uses" and not item.split(":", 1)[1].strip().startswith(CI_ALLOWED_ACTIONS):
+            problems.append(f"ci.yml: unexpected action in the consumer-contract job: {item}")
+    if tuple(runs) != CI_RUNS:
+        problems.append(f"ci.yml: the consumer-contract job runs {runs}, it must run exactly {list(CI_RUNS)}")
+    return problems
+
+
 def summary(root, manifest):
     types = {(p, n) for e in manifest["frozen"] for p, v in e["used_types"].items() for n in v}
     contract = manifest["server_contract"]
@@ -1225,6 +1312,15 @@ def main(argv=None):
         manifest = load_manifest(args.root, args.manifest)
         problems = check_expected_apps(manifest) + check_manifest_floor(manifest)
         problems += run_all(Path(args.root), manifest, pins=args.check_pins)
+        # The tree THIS gate file lives in (not --root, which tests point at scratch trees): its own
+        # folders must not shadow the standard library and its CI job must run the two commands.
+        own = Path(__file__).resolve().parents[2]
+        problems += check_shadowing(own)
+        workflow = own / ".github" / "workflows" / "ci.yml"
+        if workflow.is_file():
+            problems += check_ci_workflow(workflow.read_text(encoding="utf-8"))
+        else:
+            problems.append("ci.yml: .github/workflows/ci.yml is missing, nothing runs the gate")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"FAIL: manifest or tree unreadable ({type(error).__name__}: {error})")
         return 1
