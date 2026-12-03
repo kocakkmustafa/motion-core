@@ -203,10 +203,11 @@ class NewMigrationTest(unittest.TestCase):
             _write(
                 tmp,
                 "supabase/migrations/20260301000000_add.sql",
-                "alter table public.motion_profiles add column nickname text;\n"
                 "create table public.motion_extra (id uuid);\n"
                 # K-1: every created table must enable row level security in the same file
-                "alter table public.motion_extra enable row level security;\n",
+                "alter table public.motion_extra enable row level security;\n"
+                # H-27 add-on 6: a column is added only to a table created in the same file
+                "alter table public.motion_extra add column nickname text;\n",
             )
             self.assertEqual(gate.check_new_migrations(Path(tmp), _manifest()), [])
 
@@ -516,13 +517,16 @@ BYPASS_ATTEMPTS = [
     "drop type t;",
 ]
 ADDITIVE_STATEMENTS = [
-    "alter table public.motion_profiles add column nickname text;",
     "create index i on public.motion_profiles (id);",
     "create table public.motion_extra (id uuid);\nalter table public.motion_extra enable row level security;",
+    "create table public.motion_extra2 (id uuid);\nalter table public.motion_extra2 enable row level security;\n"
+    "alter table public.motion_extra2 add column nickname text;",
 ]
 # K-1 (Orchestration 2026-12-03 12:20): these were additive under the allow-list of 97eae3b and are now
 # RED on purpose. The direction of their test changed (green -> red); nothing was deleted.
 FORMER_ADDITIVE_NOW_RED = [
+    # H-27 add-on 6 (review #6 E2): a column on an EXISTING table can shadow a function parameter
+    "alter table public.motion_profiles add column nickname text;",
     "create policy p on public.motion_profiles for select using (true);",
     "grant select on public.motion_extra to authenticated;",
     "create table public.motion_extra (id uuid);\n"
@@ -690,13 +694,15 @@ REVIEW2_RED = [
     "revoke all on function public.motion_was_account_deleted(uuid) from anon;",
 ]
 REVIEW2_GREEN = [
-    "alter table public.motion_profiles add column nickname text;",
     "create index i on public.motion_profiles (id);",
+    "create table public.motion_nick (id int);\nalter table public.motion_nick enable row level security;\n"
+    "alter table public.motion_nick add column nickname text;",  # H-27 add-on 6: same-file table only
     # masking: a name with `$` hides nothing and shows nothing (K-1: the table also enables RLS)
     "create table public.motion_t (foo$bar$ int);\nalter table public.motion_t enable row level security;",
 ]
 # K-1: green under the allow-list of 97eae3b, RED under the coarse file-level rule (direction changed).
 REVIEW2_GREEN_NOW_RED = [
+    "alter table public.motion_profiles add column nickname text;",  # H-27 add-on 6: existing table
     "alter table public.motion_profiles add column z int not null default 0;",  # default + NOT NULL
     "comment on table public.motion_profiles is $bar$ drop table public.motion_profiles; $bar$;",  # comment on
     "create table public.motion_extra (id uuid);\nrevoke all on public.motion_extra from public, anon;",  # no RLS
@@ -864,8 +870,11 @@ class ReviewThreeRegressionTest(unittest.TestCase):
 ALLOW_LIST_GREEN = [
     # K-1 (Orchestration 12:20): the four permitted statement forms, each one checked on its own.
     "create table public.motion_new (id uuid, n int);\nalter table public.motion_new enable row level security;",
-    "alter table public.motion_profiles add column a text;",
-    "alter table public.motion_profiles add column a int, add column b text null;",
+    # (ii) only on a table created in the same file (H-27 add-on 6)
+    "create table public.motion_new (id int);\nalter table public.motion_new enable row level security;\n"
+    "alter table public.motion_new add column a text;",
+    "create table public.motion_new (id int);\nalter table public.motion_new enable row level security;\n"
+    "alter table public.motion_new add column a int, add column b text null;",
     "create index i on public.motion_profiles (id);",
     "create table public.motion_new (id int);\nalter table public.motion_new enable row level security;\n"
     "revoke all on public.motion_new from anon, authenticated;",
@@ -1112,10 +1121,8 @@ class AllowListTest(unittest.TestCase):
 
     def test_former_allow_list_forms_outside_k1_are_red(self):
         # Of the old list only forms that are also K-1 forms stay green; every other one must be red.
-        k1_forms = (
-            "alter table public.motion_profiles add column a text;",
-            "create index i on public.motion_profiles (id);",
-        )
+        # H-27 add-on 6: `add column a text` on an EXISTING table is red now, so it is no longer in this tuple
+        k1_forms = ("create index i on public.motion_profiles (id);",)
         for sql in ALLOW_LIST_FORMER_GREEN:
             if sql in k1_forms:
                 continue  # also a K-1 form: stays green (checked in AllowListTest/K-1 tests)
@@ -1470,8 +1477,11 @@ K1_GREEN = [
     # (iv) with the optional revoke, either role order, either spelling
     "create table public.motion_x (id int);\nalter table public.motion_x enable row level security;\n"
     "revoke all on table public.motion_x from authenticated, anon;",
-    # (ii) ADD COLUMN: nullable, no default, no reference; several actions are fine
-    "alter table public.motion_profiles add column a int, add b text null, add column c numeric(8, 2),\n"
+    # (ii) ADD COLUMN: nullable, no default, no reference; several actions are fine. ONLY on a table
+    # created in the same file (Orchestration H-27 add-on 6: a new column on an EXISTING table can shadow an
+    # unqualified parameter of an existing function).
+    "create table public.motion_ac (id int);\nalter table public.motion_ac enable row level security;\n"
+    "alter table public.motion_ac add column a int, add b text null, add column c numeric(8, 2),\n"
     "  add column d timestamp with time zone, add column e text[];",
     # (iii) CREATE INDEX on plain column names only (an old table or one created in this file)
     "create index on public.motion_profiles (id, birth_year);",
@@ -1480,7 +1490,7 @@ K1_GREEN = [
     "alter table public.motion_y enable row level security;",
     # several statements, each one checked on its own
     "create table public.motion_p (id int);\nalter table public.motion_p enable row level security;\n"
-    "alter table public.motion_profiles add column p_id int;\ncreate index on public.motion_profiles (p_id);",
+    "alter table public.motion_p add column p_id int;\ncreate index on public.motion_profiles (id);",
     "",
     "-- only a comment, and /* a /* nested */ one */",
 ]
@@ -1537,6 +1547,12 @@ K1_RED = {
         "create table public.motion_b (id int references public.motion_b (id) on delete set default);",
     ],
     "add column": [
+        # H-27 add-on 6 (review #6 E2): any ADD COLUMN on an EXISTING table is red, a nullable plain one too
+        "alter table public.motion_profiles add column a int;",
+        "alter table public.motion_profiles add column a int, add b text null;",
+        "alter table public.motion_deleted_account_receipts add column p_user_id uuid;",
+        "alter table public.motion_age_declarations add column p_user_id uuid;",
+        "alter table public.motion_profiles add column nickname text;",
         "alter table public.motion_profiles add column a int not null;",
         "alter table public.motion_profiles add column a int default 0;",
         "alter table public.motion_profiles add column a int default null;",
@@ -2074,6 +2090,154 @@ class ManifestFloorTest(unittest.TestCase):
     def test_a_floor_on_a_synthetic_manifest_does_not_break_the_unit_fixtures(self):
         # the floors guard the real manifest (main()); the synthetic fixtures of the other tests stay valid
         self.assertEqual(gate.check_not_vacuous(REPO, gate.load_manifest(REPO)), [])
+
+
+class ReviewSixRegressionTest(unittest.TestCase):
+    """Independent review #6 of 1b3f458: BLOCKER 2, MAJOR 2, MINOR 3. RED first, on purpose.
+
+    Orchestration still has to decide E2 (does K-1 narrow ADD COLUMN?); the E2 tests below assert only what
+    holds under every option: the two shapes the review ran must be red."""
+
+    def _tree_with_real_migrations(self, tmp, sql):
+        import shutil
+
+        _core_tree(tmp)
+        shutil.rmtree(Path(tmp) / "supabase" / "migrations")
+        shutil.copytree(REPO / "supabase" / "migrations", Path(tmp) / "supabase" / "migrations")
+        _write(tmp, "supabase/migrations/20261205000000_new.sql", sql + "\n")
+        return gate.check_new_migrations(Path(tmp), gate.load_manifest(REPO))
+
+    # E1: apps import lib/<package>.dart only; a second file in lib/ must not hide a dropped export.
+    def test_a_second_file_in_lib_does_not_keep_a_dropped_export_alive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "packages/motion_core/lib/motion_core.dart", "library;\nexport 'src/phase.dart';\n")
+            _write(tmp, "packages/motion_core/lib/motion_core_legacy.dart", "library;\nexport 'src/pose.dart';\n")
+            found = gate.check_surface(Path(tmp), _manifest())
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("PoseFrame", found[0])
+
+    def test_only_the_main_barrel_of_a_package_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "packages/motion_core/lib/other_barrel.dart", "class OnlyInTheOtherBarrel {}\n")
+            self.assertNotIn("OnlyInTheOtherBarrel", gate.declared_types(Path(tmp))["motion_core"])
+            self.assertIn("PoseFrame", gate.declared_types(Path(tmp))["motion_core"])
+
+    # E2: the two receipts shapes of the review (a new column named like a parameter of an existing function)
+    def test_add_column_that_shadows_a_parameter_of_an_existing_function_is_red(self):
+        for sql in (
+            "alter table public.motion_deleted_account_receipts add column p_user_id uuid;",
+            "alter table public.motion_age_declarations add column p_user_id uuid;",
+        ):
+            with self.subTest(sql=sql):
+                with tempfile.TemporaryDirectory() as tmp:
+                    found = self._tree_with_real_migrations(tmp, sql)
+                    self.assertEqual(len(found), 1, sql)
+                    self.assertIn(K1_PHRASE, found[0])
+
+    # Orchestration H-27 add-on 6 (E2 decision (i)): ADD COLUMN only on a table created in the SAME file.
+    def test_add_column_is_allowed_only_on_a_table_created_in_the_same_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            same_file = (
+                "create table public.motion_new (id int);\nalter table public.motion_new enable row level security;\n"
+                "alter table public.motion_new add column nickname text;\n"
+            )
+            _write(tmp, "supabase/migrations/20260201000000_a.sql", same_file)
+            self.assertEqual(gate.check_new_migrations(Path(tmp), _manifest()), [])
+            # a table an EARLIER new migration created is an existing table for the next file
+            _write(tmp, "supabase/migrations/20260301000000_b.sql", "alter table public.motion_new add column more text;\n")
+            found = gate.check_new_migrations(Path(tmp), _manifest())
+            self.assertEqual(len(found), 1)
+            self.assertIn("20260301000000_b.sql", found[0])
+            self.assertIn(K1_PHRASE, found[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "supabase/migrations/20260201000000_a.sql", "alter table public.motion_profiles add column nickname text;\n")
+            found = gate.check_new_migrations(Path(tmp), _manifest())
+            self.assertEqual(len(found), 1)
+            self.assertIn("existing table", found[0])
+
+    def test_the_docs_state_the_reason_and_the_widened_protected_list(self):
+        text = (REPO / "docs" / "85-GERIYE-UYUM-KAPISI.md").read_text(encoding="utf-8")
+        self.assertIn("nitelenmemiş parametre", text)  # why ADD COLUMN on an existing table is red
+        self.assertIn("`tools/consumer_contract/` klasörünün TAMAMI", text)  # protected: the whole folder
+        self.assertIn("yeni dosya eklemek dâhil", text)
+        self.assertIn(".github/workflows/ci.yml", text)
+
+    # ANA 3: CI must run Python isolated (-I); a stray tools/consumer_contract/hashlib.py must not take over.
+    def test_every_python_step_of_the_ci_job_runs_isolated(self):
+        text = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        lines = text.splitlines()
+        start = next(i for i, line in enumerate(lines) if line.startswith("  consumer-contract:"))
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("  ") and not lines[i].startswith("   ")), len(lines))
+        runs = [line for line in lines[start:end] if line.strip().startswith("run:") and "python" in line]
+        self.assertTrue(runs)
+        for line in runs:
+            with self.subTest(line=line.strip()):
+                self.assertIn("python3 -I ", line)
+
+    # ANA 4: the floors count DISTINCT names; a repeated name is red.
+    def test_repeated_names_do_not_satisfy_the_manifest_floors(self):
+        manifest = gate.load_manifest(REPO)
+        for index in range(4):
+            with self.subTest(app=manifest["frozen"][index]["app"]):
+                shrunk = json.loads(json.dumps(manifest))
+                entry = shrunk["frozen"][index]
+                package, names = next(iter(entry["used_types"].items()))
+                floor = gate.MIN_USED_TYPES[entry["app"]]
+                entry["used_types"] = {package: [names[0]] * floor}
+                self.assertTrue(gate.check_manifest_floor(shrunk))
+        shrunk = json.loads(json.dumps(manifest))
+        shrunk["server_contract"]["tables"] = [shrunk["server_contract"]["tables"][0]] * 5
+        self.assertTrue(gate.check_manifest_floor(shrunk))
+        shrunk = json.loads(json.dumps(manifest))
+        shrunk["server_contract"]["edge_functions"] = [shrunk["server_contract"]["edge_functions"][0]] * 5
+        self.assertTrue(gate.check_manifest_floor(shrunk))
+
+    def test_a_duplicate_entry_in_the_manifest_is_red_even_above_the_floor(self):
+        manifest = gate.load_manifest(REPO)
+        package = sorted(manifest["frozen"][0]["used_types"])[0]
+        manifest["frozen"][0]["used_types"][package].append(manifest["frozen"][0]["used_types"][package][0])
+        self.assertTrue(gate.check_manifest_floor(manifest) or gate.check_not_vacuous(REPO, manifest))
+
+    # MINOR: whitespace is the ASCII set PostgreSQL uses (space, tab, newline, carriage return, form feed).
+    def test_unicode_and_control_whitespace_is_not_whitespace(self):
+        for space in (" ", " ", "\x0b", "\x85", "　"):
+            with self.subTest(space=repr(space)):
+                with tempfile.TemporaryDirectory() as tmp:
+                    _core_tree(tmp)
+                    _write(
+                        tmp,
+                        "supabase/migrations/20260301000000_m.sql",
+                        "create table public.t3 (id int);\nalter table public.t3" + space + "enable row level security;\n",
+                    )
+                    self.assertEqual(len(gate.check_new_migrations(Path(tmp), _manifest())), 1)
+
+    def test_system_user_is_not_a_plain_column_in_a_check(self):
+        for sql in (
+            'create table public.t4 ("system_user" text, check (system_user = \'x\'));',
+            'create table public.t4 ("session_user" text, check (session_user = \'x\'));',
+        ):
+            with self.subTest(sql=sql):
+                with tempfile.TemporaryDirectory() as tmp:
+                    _core_tree(tmp)
+                    _write(
+                        tmp,
+                        "supabase/migrations/20260301000000_m.sql",
+                        sql + "\nalter table public.t4 enable row level security;\n",
+                    )
+                    self.assertEqual(len(gate.check_new_migrations(Path(tmp), _manifest())), 1)
+
+    def test_a_call_at_column_zero_is_not_a_declaration(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "packages/motion_core/lib/src/extra.dart", "ghost(1);\nclass Real {}\n")
+            _write(tmp, "packages/motion_core/lib/motion_core.dart", BARREL + "export 'src/extra.dart';\n")
+            names = gate.declared_types(Path(tmp))["motion_core"]
+            self.assertIn("Real", names)
+            self.assertNotIn("ghost", names)
 
 
 if __name__ == "__main__":
