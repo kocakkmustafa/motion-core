@@ -81,7 +81,7 @@ jobs:
 
       - name: Donuk uygulamaların tip yüzeyi, sunucu sözleşmesi ve yeni migration'lar
         # docs/85-GERIYE-UYUM-KAPISI.md: yalnız ekleyici değişiklik geçer; kırıcı
-        # migration yalnız `-- compat-break-ok: <BİLET>` işaretiyle.
+        # migration dosya içinden geçirilemez (kaçış işareti yok).
         run: python3 tools/consumer_contract/contract_check.py --check-pins
 
   dart-package:

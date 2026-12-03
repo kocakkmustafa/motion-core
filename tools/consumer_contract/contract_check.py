@@ -11,7 +11,8 @@ Core change that lands on main. This gate fails a Core PR when:
      dropped / renamed / loses a column, an RPC is dropped and not recreated,
      an edge function directory is gone;
   3. a NEW migration (newer than the manifest baseline) contains a destructive
-     statement without a `-- compat-break-ok: <TICKET>` marker.
+     statement. There is NO in-file escape: a deliberate break is a ticket, an
+     Orchestration decision and a separate PR that moves the gate baseline.
 
 What it does NOT prove (stays with tools/consumer_matrix.sh, run locally on a
 pin bump and attached as evidence): method signatures, constructor parameters,
@@ -29,15 +30,6 @@ import sys
 from pathlib import Path
 
 MANIFEST_RELATIVE = Path("tools/consumer_contract/frozen_consumers.v1.json")
-# Escape marker: only a whole-line `--` comment inside a migration file, with a
-# real ticket id (OST-123 or OST-CORE-004; leading zeros fine, an all-zero
-# number or a placeholder is not). Anything
-# else that mentions compat-break-ok is a malformed marker and fails the gate.
-MARKER_WORD = "compat-break-ok"
-MARKER_LINE = re.compile(
-    r"^[ \t]*--[ \t]*compat-break-ok:[ \t]*(OST-(?:CORE-)?(?!0+(?![0-9]))[0-9]{1,4})(?![0-9A-Za-z-])(?:[ \t].*)?$",
-    re.M,
-)
 
 _DECL = re.compile(
     r"^[ \t]*(?:(?:abstract|sealed|base|final|interface|mixin)[ \t]+)*"
@@ -183,34 +175,18 @@ def _new_migrations(root, manifest):
     return [m for m in _migrations(root) if m.name[: len(baseline)] > baseline]
 
 
-def acknowledged_breaks(root, manifest):
-    """(migration name, ticket) for every valid escape marker in a new migration."""
-    found = []
-    for migration in _new_migrations(root, manifest):
-        for ticket in MARKER_LINE.findall(migration.read_text(encoding="utf-8")):
-            found.append((migration.name, ticket))
-    return found
-
-
 def check_new_migrations(root, manifest):
+    """No in-file escape: a comment cannot excuse a destructive statement."""
     problems = []
     for migration in _new_migrations(root, manifest):
         raw = migration.read_text(encoding="utf-8")
-        valid = len(MARKER_LINE.findall(raw))
-        if raw.count(MARKER_WORD) != valid:
-            problems.append(
-                f"new migration {migration.name} has a malformed '{MARKER_WORD}' marker; "
-                f"use a whole-line '-- {MARKER_WORD}: OST-<n>' or 'OST-CORE-<n>' comment with a real ticket"
-            )
-            continue
-        if valid:
-            continue
         text = _strip_sql_comments(raw).lower()
         hits = [label for label, pattern in _DESTRUCTIVE if re.search(pattern, text, re.S)]
         if hits:
             problems.append(
                 f"new migration {migration.name} is destructive ({', '.join(hits)}); "
-                f"make it additive or add '-- {MARKER_WORD}: <TICKET>' with the reason"
+                "make it additive; a deliberate break needs a ticket, an Orchestration decision and a "
+                "separate PR that moves migration_baseline (docs/85-GERIYE-UYUM-KAPISI.md)"
             )
     return problems
 
@@ -299,13 +275,9 @@ def main(argv=None):
     try:
         manifest = load_manifest(args.root, args.manifest)
         problems = run_all(Path(args.root), manifest, pins=args.check_pins)
-        acks = acknowledged_breaks(Path(args.root), manifest) if not check_not_vacuous(Path(args.root), manifest) else []
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"FAIL: manifest or tree unreadable ({type(error).__name__}: {error})")
         return 1
-    # Every escape marker in use is visible in the CI log, even when it passes.
-    for name, ticket in acks:
-        print(f"ACK: {name} carries {MARKER_WORD}: {ticket} (a reviewed break of the frozen-app contract)")
     for problem in problems:
         print(f"FAIL: {problem}")
     if problems:
