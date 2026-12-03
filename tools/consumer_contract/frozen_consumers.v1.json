@@ -16,7 +16,8 @@
     "20261202150000_motion_edge_rate_limit.sql": "949e82ab38678741761547b169c506c72607791602e11d975aa4b17e9baa1352",
     "20261203010000_motion_deleted_receipts_retention.sql": "1610119d709bb414ff9830875b69d9eb549741b763af2a36928de704b1b49f9e",
     "20261203100000_motion_consent_device_caps.sql": "d2f2f32ada73b297cff12cb7127f23997239d7297a772f6a0e4d2e1d20ccb48a",
-    "20261203130000_motion_marker_account_deleted.sql": "ced75d7c8c819aa8a952fbb7f5afa538c8f4b7090fdec61108dc24dcbead9068"
+    "20261203130000_motion_marker_account_deleted.sql": "ced75d7c8c819aa8a952fbb7f5afa538c8f4b7090fdec61108dc24dcbead9068",
+    "20261204110000_motion_revoke_pure_helpers.sql": "7ee8b761c6ea19ebb1939cc7e666f17618a033a7dfe6be90fa6a0b270f6c15d6"
   },
   "frozen": [
     {
@@ -399,7 +400,7 @@
       }
     }
   ],
-  "migration_baseline": "20261203130000",
+  "migration_baseline": "20261204110000",
   "schema": 1,
   "server_contract": {
     "edge_functions": [
