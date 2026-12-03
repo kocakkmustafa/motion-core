@@ -14,6 +14,7 @@ import {
   verifyGooglePurchase,
 } from "../_shared/motion_store_provider.ts";
 import { recordMotionPlusTrial } from "../_shared/motion_trial_ledger.ts";
+import { resolveOstinatoRestore } from "../_shared/motion_ostinato_restore.ts";
 
 type PurchaseRequest = StoreEvidence & { store: "apple" | "google" };
 
@@ -107,11 +108,38 @@ Deno.serve(async (request: Request) => {
   if (matching.length !== 1) {
     return Response.json({ error: "purchase_not_verified" }, { status: 403 });
   }
-  const row = await entitlementWriteFromProvider(
+  let row = await entitlementWriteFromProvider(
     matching[0],
     data.user.id,
     new Date(),
   );
+  // OST-056 (H-2): an Ostinato subscription bought by an account that has
+  // since been deleted is restored on the new account; while that account (or
+  // any other account) still owns it, it is "bound to another account".
+  // Ostinato scope only: Motion+ and the frozen four apps keep the 403 below.
+  let restored = false;
+  if (!row) {
+    const outcome = await resolveOstinatoRestore(
+      admin,
+      matching[0],
+      data.user.id,
+      new Date(),
+    );
+    if (outcome.kind === "conflict") {
+      return Response.json({ error: "purchase_account_conflict" }, {
+        status: 409,
+      });
+    }
+    if (outcome.kind === "unavailable") {
+      return Response.json({ error: "verification_write_failed" }, {
+        status: 503,
+      });
+    }
+    if (outcome.kind === "row") {
+      row = outcome.row;
+      restored = true;
+    }
+  }
   if (!row) {
     return Response.json({ error: "purchase_not_verified" }, { status: 403 });
   }
@@ -141,6 +169,15 @@ Deno.serve(async (request: Request) => {
     : admin.from("motion_entitlements")
       .upsert(row, { onConflict: "user_id,app_id,store,product_id" });
   const { error: writeError } = await write;
+  // A second account restoring the same subscription at the same moment loses
+  // on the unique (store, original_transaction_id) key: "bound to another
+  // account", not a server fault. Restore path only; every other path keeps
+  // its 503.
+  if (restored && writeError?.code === "23505") {
+    return Response.json({ error: "purchase_account_conflict" }, {
+      status: 409,
+    });
+  }
   // A Motion+ purchase that started a free trial is recorded once per
   // account; a failed record keeps the verification retryable.
   if (
