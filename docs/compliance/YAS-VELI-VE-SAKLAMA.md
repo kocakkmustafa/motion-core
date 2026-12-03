@@ -174,10 +174,12 @@ yığının durumunu kanıtlar; barındırılan projede Supabase varsayılan ayr
 daha fazlasını açabilir (o canlı okumadır, bu dosyayla gösterilemez). Yaş/onay
 migration'larındaki dört saf yardımcı (`motion_consent_age`, `motion_age_years`,
 `motion_age_band`, `motion_consent_no_revive`) `REVOKE`'suz oluşturulduğundan
-PostgreSQL'in varsayılan PUBLIC hakkıyla anon ve authenticated'a açıktır; tablo
+PostgreSQL'in varsayılan PUBLIC hakkıyla anon ve authenticated'a açıktı; tablo
 okumazlar, istemci çağırmaz (yalnız `security definer` fonksiyonlar ve tetikleyici
-çağırır) ve testte ayrı, gerekçeli listede durur; kapatmak migration ister
-(H-22 istemedi, ayrı iş olarak önerilir). Oturumlu ya da
+çağırır). OST-191 bu dördünü kapattı (migration
+`20261204110000_motion_revoke_pure_helpers.sql`: `REVOKE ... FROM PUBLIC, anon,
+authenticated`; çağıranlar sahip yetkisiyle çalıştığı için etkilenmez) ve testteki
+geçici liste boşaldı. Canlıya uygulama H1 / OST-CORE-002 sırası. Oturumlu ya da
 anon'suz bir okuma yolu ancak yeni istemci sürümünde mümkündür (ayrı bilet;
 donuk uygulamalar bu yüzden bu fonksiyonu kullanmaya devam eder). **Hata
 metni:** geçersiz UUID ya da null girdide hata gövdesi iç ayrıntı (tablo,
