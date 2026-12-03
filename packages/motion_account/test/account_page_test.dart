@@ -413,6 +413,7 @@ void main() {
       VoidCallback? inDialog,
       VoidCallback? onPage,
       Future<void> Function(String)? clear,
+      double textScale = 1,
     }) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -423,6 +424,12 @@ void main() {
             GlobalWidgetsLocalizations.delegate,
             GlobalCupertinoLocalizations.delegate,
           ],
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(textScale)),
+            child: child!,
+          ),
           home: MotionAccountPage(
             account: account,
             clearLocalData: clear ?? (_) async {},
@@ -479,6 +486,7 @@ void main() {
 
     testWidgets('shortcut is a button with a readable label', (tester) async {
       final handle = tester.ensureSemantics();
+      addTearDown(handle.dispose);
       await openDialog(tester, account: _SignedInAccount(), inDialog: () {});
       expect(
         tester.getSemantics(shortcut),
@@ -488,7 +496,54 @@ void main() {
           hasTapAction: true,
         ),
       );
-      handle.dispose();
+    });
+
+    testWidgets('both callbacks given: each fires only from its own place', (
+      tester,
+    ) async {
+      var dialogCalls = 0;
+      var pageCalls = 0;
+      await openDialog(
+        tester,
+        account: _SignedInAccount(),
+        inDialog: () => dialogCalls++,
+        onPage: () => pageCalls++,
+      );
+      await tester.tap(shortcut);
+      await tester.pumpAndSettle();
+      expect(dialogCalls, 1);
+      expect(pageCalls, 0);
+    });
+
+    testWidgets('shortcut tap target is at least 48 dp high', (tester) async {
+      await openDialog(tester, account: _SignedInAccount(), inDialog: () {});
+      final button = find.ancestor(
+        of: shortcut,
+        matching: find.byType(TextButton),
+      );
+      expect(tester.getSize(button).height, greaterThanOrEqualTo(48));
+    });
+
+    testWidgets('2x text on a small screen: no overflow, shortcut reachable', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 420);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      var calls = 0;
+      await openDialog(
+        tester,
+        account: _SignedInAccount(),
+        inDialog: () => calls++,
+        textScale: 2,
+      );
+      expect(tester.takeException(), isNull);
+      await tester.ensureVisible(shortcut);
+      await tester.pumpAndSettle();
+      await tester.tap(shortcut);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(calls, 1);
     });
 
     testWidgets('cancel still closes the dialog without deleting', (
