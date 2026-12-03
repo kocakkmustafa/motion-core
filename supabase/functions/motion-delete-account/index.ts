@@ -1,4 +1,15 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
+import {
+  payloadTooLarge,
+  readBoundedText,
+} from "../_shared/motion_body_limit.ts";
+import {
+  DELETE_ACCOUNT_RATE,
+  rateLimitRefusal,
+} from "../_shared/motion_edge_rate_limit.ts";
+
+// The real body is {confirmation, expectedUserId}: well under 1 KiB (OST-199).
+const MAX_BODY_BYTES = 1024;
 
 // A common Motion account belongs to the caller, never to an app ID supplied
 // in the request body. The service key remains on the Edge Function only.
@@ -10,9 +21,17 @@ Deno.serve(async (request: Request) => {
   if (!authorization?.startsWith("Bearer ")) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
+  let raw: string | null;
+  try {
+    raw = await readBoundedText(request, MAX_BODY_BYTES);
+  } catch {
+    // A broken stream (dropped connection) answers as an unreadable body.
+    return Response.json({ error: "invalid_request" }, { status: 400 });
+  }
+  if (raw === null) return payloadTooLarge();
   let body: unknown;
   try {
-    body = await request.json();
+    body = JSON.parse(raw);
   } catch {
     return Response.json({ error: "invalid_request" }, { status: 400 });
   }
@@ -49,6 +68,13 @@ Deno.serve(async (request: Request) => {
   const admin = createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  // Per-user limit (OST-199): before the deletion, after the cheap checks.
+  const refused = await rateLimitRefusal(
+    admin,
+    data.user.id,
+    DELETE_ACCOUNT_RATE,
+  );
+  if (refused) return refused;
   const { error: deleteError } = await admin.auth.admin.deleteUser(
     data.user.id,
   );
