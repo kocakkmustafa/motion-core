@@ -4,11 +4,12 @@ The gate (tools/consumer_contract/contract_check.py) must stay green on the
 real tree and must turn red on a deliberately breaking change: a public type
 a frozen app uses disappears, a table / RPC / edge function of the server
 contract disappears, or a new migration drops or renames something without an
-explicit acknowledgement marker.
+in-file escape (there is none, H-27).
 
 Run: python3 -m unittest tools/tests/test_consumer_contract.py -v
 (stdlib-only, offline; no Flutter, Docker or Supabase stack needed.)
 """
+import hashlib
 import json
 import os
 import subprocess
@@ -32,6 +33,16 @@ def _write(root, relative_path, content):
 BARREL = "library;\nexport 'src/pose.dart';\nexport 'src/phase.dart';\n"
 POSE = "class PoseFrame {}\nenum PoseKind { a, b }\nclass _Hidden {}\n"
 PHASE = "abstract class PhaseMachine {}\ntypedef PhaseCallback = void Function();\n"
+BASE_SQL = (
+    "create table public.motion_profiles (id uuid, birth_year int);\n"
+    "create or replace function public.motion_was_account_deleted(uuid)\n"
+    "returns boolean language sql as $$ select false $$;\n"
+)
+BASE_NAME = "20260101000000_base.sql"
+
+
+def _sha(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def _core_tree(root):
@@ -41,19 +52,14 @@ def _core_tree(root):
     _write(root, "packages/motion_core/lib/src/unexported.dart", "class Orphan {}\n")
     for name in ("motion-check-membership", "motion-delete-account"):
         _write(root, f"supabase/functions/{name}/index.ts", "// handler\n")
-    _write(
-        root,
-        "supabase/migrations/20260101000000_base.sql",
-        "create table public.motion_profiles (id uuid, birth_year int);\n"
-        "create or replace function public.motion_was_account_deleted(uuid)\n"
-        "returns boolean language sql as $$ select false $$;\n",
-    )
+    _write(root, "supabase/migrations/20260101000000_base.sql", BASE_SQL)
 
 
 def _manifest(**over):
     manifest = {
         "schema": 1,
         "migration_baseline": "20260101000000",
+        "baseline_migrations": {BASE_NAME: _sha(BASE_SQL)},
         "frozen": [
             {
                 "app": "app_one",
@@ -375,6 +381,265 @@ class VacuousGateTest(unittest.TestCase):
         run = subprocess.run([sys.executable, "-I", str(script), "--root", str(REPO)], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertRegex(run.stdout, r"4 frozen apps, \d+ used types, 5 tables, 1 rpcs, 5 edge functions, \d+ migrations")
+
+
+class BaselineIntegrityTest(unittest.TestCase):
+    """Independent review BLOCKER 1: a date check alone can be walked around."""
+
+    def _problems(self, mutate):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            mutate(Path(tmp))
+            return gate.run_all(Path(tmp), _manifest())
+
+    def test_untouched_baseline_is_green(self):
+        self.assertEqual(self._problems(lambda root: None), [])
+
+    def test_editing_a_baseline_migration_in_place_is_red(self):
+        found = self._problems(
+            lambda root: _write(root, f"supabase/migrations/{BASE_NAME}", BASE_SQL + "drop table public.foo;\n")
+        )
+        self.assertTrue(any("changed" in p and BASE_NAME in p for p in found), found)
+
+    def test_deleting_a_baseline_migration_is_red(self):
+        found = self._problems(lambda root: os.remove(root / f"supabase/migrations/{BASE_NAME}"))
+        self.assertTrue(any("missing" in p and BASE_NAME in p for p in found), found)
+
+    def test_backdated_or_equal_stamp_new_migration_is_red_even_if_harmless(self):
+        harmless = "create table public.motion_extra (id uuid);\n"
+        for name in ("20200101000000_x.sql", "20260101000000_x.sql"):
+            with self.subTest(name=name):
+                found = self._problems(lambda root: _write(root, f"supabase/migrations/{name}", harmless))
+                self.assertTrue(any("not in the baseline" in p for p in found), found)
+
+    def test_harmless_later_migration_is_green(self):
+        harmless = "create table public.motion_extra (id uuid);\n"
+        found = self._problems(lambda root: _write(root, "supabase/migrations/20260101000001_ok.sql", harmless))
+        self.assertEqual(found, [])
+
+    def test_backdated_destructive_migration_is_red(self):
+        found = self._problems(
+            lambda root: _write(root, "supabase/migrations/20200101000000_x.sql", "drop table public.foo;\n")
+        )
+        self.assertTrue(found)
+
+    def test_baseline_listing_must_match_the_baseline_stamp(self):
+        manifest = _manifest()
+        manifest["baseline_migrations"]["20300101000000_future.sql"] = "0" * 64
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            self.assertTrue(gate.run_all(Path(tmp), manifest))
+
+    def test_empty_baseline_listing_is_not_a_green_gate(self):
+        manifest = _manifest(baseline_migrations={})
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            self.assertTrue(gate.run_all(Path(tmp), manifest))
+
+
+class SqlMaskingTest(unittest.TestCase):
+    """Independent review BLOCKER 2: the comment stripper must know quotes."""
+
+    def test_string_literals_hide_comment_openers_and_semicolons(self):
+        masked = gate.mask_sql("select '--'; drop table public.motion_profiles;")
+        self.assertIn("drop table public.motion_profiles", masked)
+        masked = gate.mask_sql("select '/*'; drop table public.foo; select '*/';")
+        self.assertIn("drop table public.foo", masked)
+        self.assertNotIn(";'", gate.mask_sql("select 'a;b' ;"))
+
+    def test_doubled_quote_and_e_string_escapes(self):
+        self.assertIn("drop table x", gate.mask_sql("select 'it''s -- fine'; drop table x;"))
+        self.assertIn("drop table x", gate.mask_sql("select E'a\\' -- b'; drop table x;"))
+
+    def test_comments_are_removed_and_block_comments_nest(self):
+        masked = gate.mask_sql("-- drop table a;\n/* x /* drop table b */ drop table c */ select 1;")
+        self.assertNotIn("drop table", masked)
+
+    def test_dollar_quoted_bodies_are_masked(self):
+        masked = gate.mask_sql("create function f() returns void language plpgsql as $b$ begin delete from t; end $b$;")
+        self.assertNotIn("delete from", masked)
+        self.assertIn("create function", masked)
+
+    def test_text_inside_strings_is_not_executable_sql(self):
+        masked = gate.mask_sql("comment on column public.t.c is 'does not truncate; drop table x';")
+        self.assertNotIn("truncate", masked)
+        self.assertNotIn("drop table", masked)
+
+
+NEW_NAME = "20260301000000_m.sql"
+BYPASS_ATTEMPTS = [
+    "select '--'; drop table public.motion_profiles;",
+    "select '/*'; drop table public.foo; select '*/';",
+    "alter table public.motion_profiles drop age_band;",
+    "alter table public.motion_profiles alter column birth_year set default ';', drop column birth_year;",
+    "alter function public.motion_was_account_deleted(uuid) rename to zzz;",
+    "revoke select on public.motion_profiles from anon;",
+    "delete from public.motion_profiles;",
+    "update public.motion_profiles set birth_year = null;",
+    "drop policy p on public.motion_profiles;",
+    "drop index i;",
+    "drop trigger t on public.motion_profiles;",
+    "drop procedure p();",
+    "drop aggregate a(int);",
+    "drop domain d;",
+    "drop sequence s;",
+    "drop extension e;",
+    "alter view v rename to w;",
+    "alter index i rename to j;",
+    "alter table public.motion_profiles disable row level security;",
+    "alter table public.motion_profiles detach partition p;",
+    'alter table "public"."motion_profiles" drop column "birth_year";',
+    'drop table "public"."motion_profiles";',
+    "do $$ begin execute 'dr' || 'op table public.motion_profiles'; end $$;",
+    "DROP TABLE IF EXISTS PUBLIC.MOTION_PROFILES;",
+    "drop schema public cascade;",
+    "drop materialized view mv;",
+    "drop type t;",
+]
+ADDITIVE_STATEMENTS = [
+    "create table public.motion_extra (id uuid);",
+    "alter table public.motion_profiles add column nickname text;",
+    "alter table public.motion_profiles add constraint c check (birth_year > 0);",
+    "create index i on public.motion_profiles (id);",
+    "create policy p on public.motion_profiles for select using (true);",
+    "grant select on public.motion_extra to authenticated;",
+    "insert into public.motion_extra (id) values (gen_random_uuid()) on conflict do nothing;",
+    "comment on column public.motion_profiles.id is 'does not truncate; drop table x';",
+    "create or replace function public.motion_helper() returns void language plpgsql as $$ begin delete from public.motion_extra; end $$;",
+]
+
+
+class BypassRegressionTest(unittest.TestCase):
+    """Every shape the independent review found must be red; additive stays green."""
+
+    def _new(self, sql):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, f"supabase/migrations/{NEW_NAME}", sql + "\n")
+            return gate.check_new_migrations(Path(tmp), _manifest())
+
+    def test_each_bypass_attempt_is_red(self):
+        for sql in BYPASS_ATTEMPTS:
+            with self.subTest(sql=sql):
+                self.assertEqual(len(self._new(sql)), 1)
+
+    def test_additive_statements_stay_green(self):
+        for sql in ADDITIVE_STATEMENTS:
+            with self.subTest(sql=sql):
+                self.assertEqual(self._new(sql), [])
+
+    def test_all_additive_statements_together_stay_green(self):
+        self.assertEqual(self._new("\n".join(ADDITIVE_STATEMENTS)), [])
+
+    def test_server_contract_sees_quoted_schema_names_and_hidden_statements(self):
+        cases = [
+            'drop table "public"."motion_profiles";',
+            "select '--'; drop table public.motion_profiles;",
+            'alter table "public"."motion_profiles" rename to "motion_people";',
+            "alter table public.motion_profiles drop birth_year;",
+            'alter table public.motion_profiles drop column "birth_year";',
+            "alter function public.motion_was_account_deleted(uuid) rename to zzz;",
+            'drop function "public"."motion_was_account_deleted"(uuid);',
+        ]
+        for sql in cases:
+            with self.subTest(sql=sql):
+                with tempfile.TemporaryDirectory() as tmp:
+                    _core_tree(tmp)
+                    _write(tmp, "supabase/migrations/20260201000000_x.sql", sql + "\n")
+                    self.assertTrue(gate.check_server_contract(Path(tmp), _manifest()))
+
+    def test_unknown_statement_kinds_are_not_silently_green_for_do_blocks(self):
+        self.assertEqual(len(self._new("do $$ begin null; end $$;")), 1)
+
+
+class SymbolSurfaceTest(unittest.TestCase):
+    """Review MAJOR: top-level functions and constants are API too."""
+
+    FUNCS = (
+        "bool isLessonUnlocked(int n) => n < 3;\n"
+        "const int motionFreeLessonLimit = 3;\n"
+        "final String motionBrand = 'x';\n"
+        "Future<String> computeSha256Hex(List<int> bytes) async => '';\n"
+        "bool _private() => true;\n"
+    )
+
+    def _tree(self, tmp, funcs=None):
+        _core_tree(tmp)
+        _write(tmp, "packages/motion_core/lib/src/funcs.dart", funcs or self.FUNCS)
+        _write(
+            tmp,
+            "packages/motion_core/lib/motion_core.dart",
+            BARREL + "export 'src/funcs.dart';\n",
+        )
+
+    def _manifest_with(self, names):
+        entry = {"app": "app_one", "pin": "0" * 40, "used_types": {"motion_core": ["PoseFrame", *names]}}
+        return _manifest(frozen=[entry])
+
+    def test_top_level_functions_and_constants_are_declared(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._tree(tmp)
+            names = gate.declared_types(Path(tmp))["motion_core"]
+            for name in ("isLessonUnlocked", "motionFreeLessonLimit", "motionBrand", "computeSha256Hex"):
+                self.assertIn(name, names)
+            self.assertNotIn("_private", names)
+
+    def test_red_when_a_used_function_is_renamed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._tree(tmp, self.FUNCS.replace("isLessonUnlocked", "isLessonOpen"))
+            found = gate.check_surface(Path(tmp), self._manifest_with(["isLessonUnlocked"]))
+            self.assertEqual(len(found), 1)
+            self.assertIn("isLessonUnlocked", found[0])
+
+    def test_green_when_used_symbols_remain(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._tree(tmp)
+            names = ["isLessonUnlocked", "motionFreeLessonLimit", "computeSha256Hex"]
+            self.assertEqual(gate.check_surface(Path(tmp), self._manifest_with(names)), [])
+
+    def test_local_variables_and_members_are_not_declarations(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(
+                tmp,
+                "packages/motion_core/lib/src/pose.dart",
+                POSE + "class Holder {\n  int count = 0;\n  void run() {\n    final inner = 1;\n  }\n}\n",
+            )
+            names = gate.declared_types(Path(tmp))["motion_core"]
+            self.assertNotIn("count", names)
+            self.assertNotIn("inner", names)
+            self.assertNotIn("run", names)
+
+
+class ExportCombinatorTest(unittest.TestCase):
+    def _names(self, barrel):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "packages/motion_core/lib/motion_core.dart", barrel)
+            return gate.declared_types(Path(tmp))["motion_core"]
+
+    def test_show_limits_the_exported_names(self):
+        self.assertEqual(self._names("library;\nexport 'src/pose.dart' show PoseFrame;\n"), {"PoseFrame"})
+
+    def test_hide_removes_names(self):
+        self.assertEqual(self._names("library;\nexport 'src/pose.dart' hide PoseKind;\n"), {"PoseFrame"})
+
+
+class PinCliTest(unittest.TestCase):
+    def test_check_pins_is_red_for_a_pin_that_is_not_an_ancestor(self):
+        script = REPO / "tools" / "consumer_contract" / "contract_check.py"
+        manifest = gate.load_manifest(REPO)
+        manifest["frozen"][0]["pin"] = "f" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "manifest.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            run = subprocess.run(
+                [sys.executable, "-I", str(script), "--root", str(REPO), "--manifest", str(path), "--check-pins"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            self.assertIn("not an ancestor", run.stdout)
 
 
 class PinHistoryTest(unittest.TestCase):
