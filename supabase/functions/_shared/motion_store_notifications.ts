@@ -380,6 +380,22 @@ export async function verifyAppleNotification(
   }
 }
 
+function hasRsaKey(keys: unknown): boolean {
+  return Array.isArray(keys) &&
+    keys.some((key) =>
+      typeof key === "object" && key !== null && key.kty === "RSA" &&
+      typeof key.n === "string" && typeof key.e === "string"
+    );
+}
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("timed out")), ms);
+  });
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
+
 /**
  * Cache of Google's OIDC signing keys (OST-200). Fresh for an hour; callers
  * that arrive while a fetch is running share it; after a failed fetch the next
@@ -393,7 +409,10 @@ export function createGoogleKeyCache(options: {
   ttlMs?: number;
   staleMs?: number;
   retryAfterFailureMs?: number;
+  /** A fetch that has not answered by then fails (default 5 s). */
+  fetchTimeoutMs?: number;
 }): () => Promise<JsonWebKey[]> {
+  const timeout = options.fetchTimeoutMs ?? 5000;
   const ttl = options.ttlMs ?? 60 * 60 * 1000;
   const stale = options.staleMs ?? 24 * 60 * 60 * 1000;
   const backoff = options.retryAfterFailureMs ?? 30 * 1000;
@@ -413,7 +432,13 @@ export function createGoogleKeyCache(options: {
         ? Promise.resolve(keys)
         : Promise.reject(new Error("Google certificates unavailable"));
     }
-    inFlight = options.fetchKeys().then(
+    inFlight = withTimeout(options.fetchKeys(), timeout).then((keys) => {
+      // An empty list, or one without a usable RSA key, is a failed fetch: it
+      // must neither fail every notification for an hour nor replace keys that
+      // work. Checked in its own step so the failure handler below sees it.
+      if (!hasRsaKey(keys)) throw new Error("Google certificates invalid");
+      return keys;
+    }).then(
       (keys) => {
         cached = { keys, fetchedAt: options.now() };
         return keys;
@@ -432,7 +457,9 @@ export function createGoogleKeyCache(options: {
 }
 
 async function fetchGoogleKeysOnce(): Promise<JsonWebKey[]> {
-  const response = await fetch("https://www.googleapis.com/oauth2/v3/certs");
+  const response = await fetch("https://www.googleapis.com/oauth2/v3/certs", {
+    signal: AbortSignal.timeout(5000),
+  });
   if (!response.ok) throw new Error("Google certificates unavailable");
   const body = await response.json() as { keys?: JsonWebKey[] };
   if (!Array.isArray(body.keys)) throw new Error("Google certificates invalid");

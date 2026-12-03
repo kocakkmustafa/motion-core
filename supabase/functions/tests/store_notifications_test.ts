@@ -605,3 +605,62 @@ Deno.test("OST-200: Google key cache: the last keys serve while a refresh fails,
   await keys().catch(() => failed = true);
   assert(failed, "after a day the stale keys are dropped");
 });
+
+// Review findings (independent review of this PR): an empty or non-RSA key
+// list is a failed fetch, and a hanging fetch must not pin every later caller.
+type TimeoutKeyCacheFactory = (options: {
+  fetchKeys: () => Promise<JsonWebKey[]>;
+  now: () => number;
+  fetchTimeoutMs?: number;
+}) => () => Promise<JsonWebKey[]>;
+const createTimeoutKeyCache = (notifications as unknown as {
+  createGoogleKeyCache: TimeoutKeyCacheFactory;
+}).createGoogleKeyCache;
+
+Deno.test("OST-200: Google key cache: an empty or key-less list counts as a failed fetch and never replaces good keys", async () => {
+  for (const bad of [[], [{ kty: "EC" }], [{ kty: "RSA" }]] as JsonWebKey[][]) {
+    let clock = 0;
+    let answer: JsonWebKey[] = [publicJwk];
+    const keys = createKeyCache({
+      fetchKeys: () => Promise.resolve(answer),
+      now: () => clock,
+    });
+    await keys();
+    answer = bad;
+    clock = 2 * HOUR;
+    const served = await keys();
+    assert(
+      served[0] === publicJwk,
+      `the good keys keep serving after ${JSON.stringify(bad)}`,
+    );
+    // And as the very first answer it is an error, not an empty cache.
+    const first = createKeyCache({
+      fetchKeys: () => Promise.resolve(bad),
+      now: () => 0,
+    });
+    let failed = false;
+    await first().catch(() => failed = true);
+    assert(failed, `first answer ${JSON.stringify(bad)} is a failure`);
+  }
+});
+
+Deno.test("OST-200: Google key cache: a hanging fetch times out and does not pin later callers", async () => {
+  let clock = 0;
+  let fetches = 0;
+  const keys = createTimeoutKeyCache({
+    fetchKeys: () => {
+      fetches++;
+      return fetches === 1
+        ? new Promise(() => {})
+        : Promise.resolve([publicJwk]);
+    },
+    now: () => clock,
+    fetchTimeoutMs: 20,
+  });
+  let failed = false;
+  await keys().catch(() => failed = true);
+  assert(failed, "the hanging fetch fails after its timeout");
+  clock = 31_000;
+  const next = await keys();
+  assert(next[0] === publicJwk && fetches === 2, "the next attempt is free");
+});
