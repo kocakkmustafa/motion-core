@@ -104,6 +104,68 @@ function loadAverage(): string {
   }
 }
 
+/**
+ * Diagnostics only (OST-217): they print where a stall sits, they never feed
+ * an assertion, a threshold, a tolerance or the sample count. While the timed
+ * calls run, (1) a 10 ms timer measures how late the test process's event loop
+ * fires, and (2) a light local REST read (one row, every 200 ms) measures the
+ * local stack on its own. A stall that shows in both is the machine or the VM;
+ * one that shows only in the timed calls is in the membership read; one that
+ * shows only in the lag is the test process. The probes add one single-row
+ * read per 200 ms to the stack, small next to the timed calls.
+ */
+function startProbes(origin: number) {
+  const events: string[] = [];
+  const LAG_MS = 100;
+  const PING_MS = 150;
+  let lagMax = 0;
+  let lagOver = 0;
+  let last = performance.now();
+  const timer = setInterval(() => {
+    const now = performance.now();
+    const lag = now - last - 10;
+    last = now;
+    if (lag > lagMax) lagMax = lag;
+    if (lag > LAG_MS) {
+      lagOver++;
+      events.push(`${(now - origin).toFixed(0)}ms lag ${lag.toFixed(0)}ms`);
+    }
+  }, 10);
+  const pings: number[] = [];
+  let running = true;
+  const pingLoop = (async () => {
+    while (running) {
+      const t0 = performance.now();
+      try {
+        await rest(env, "GET", "motion_entitlements?select=user_id&limit=1");
+        const ms = performance.now() - t0;
+        pings.push(ms);
+        if (ms > PING_MS) {
+          events.push(
+            `${(t0 - origin).toFixed(0)}ms ping ${ms.toFixed(0)}ms`,
+          );
+        }
+      } catch (error) {
+        events.push(`${(t0 - origin).toFixed(0)}ms ping error ${error}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  })();
+  return async () => {
+    running = false;
+    clearInterval(timer);
+    await pingLoop;
+    const sorted = [...pings].sort((a, b) => a - b);
+    return `probes: event-loop lag max ${
+      lagMax.toFixed(0)
+    } ms, ${lagOver} over ${LAG_MS} ms; local REST ping ${pings.length} reads, p50 ${
+      percentile(sorted, 0.5).toFixed(0)
+    } ms, p95 ${percentile(sorted, 0.95).toFixed(0)} ms, max ${
+      (sorted[sorted.length - 1] ?? 0).toFixed(0)
+    } ms${events.length > 0 ? `\n  events: ${events.join(" | ")}` : ""}`;
+  };
+}
+
 type StoredToken = { productId: string; marker: string };
 const byToken = new Map<string, StoredToken>();
 guard.stub(PLAY, (url) => {
@@ -196,17 +258,22 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
       for (let i = 0; i < USERS; i++) await seedUser(rowCount, users);
       guard.calls.clear();
       const latencies: number[] = [];
-      const samples: { ms: number; user: number; call: number }[] = [];
+      const samples: { ms: number; user: number; call: number; at: number }[] =
+        [];
+      const roundStart = performance.now();
+      const stopProbes = startProbes(roundStart);
       // allSettled, not all: every worker finishes before the users are deleted
       // (no call against a deleted user), and the first real error is rethrown.
       const outcomes = await Promise.allSettled(users.map(async (user, u) => {
         for (let n = 0; n < CALLS_PER_USER; n++) {
           await makeStale(user); // outside the timing
+          const at = performance.now() - roundStart;
           const ms = await timedCall(user);
           latencies.push(ms);
-          samples.push({ ms, user: u, call: n });
+          samples.push({ ms, user: u, call: n, at });
         }
       }));
+      console.log(`rows ${rowCount} ${await stopProbes()}`);
       for (const outcome of outcomes) {
         if (outcome.status === "rejected") throw outcome.reason;
       }
@@ -217,7 +284,7 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
       console.log(
         `rows ${rowCount} slowest: ${
           samples.slice(0, 6).map((s) =>
-            `${s.ms.toFixed(0)}ms(u${s.user}#${s.call})`
+            `${s.ms.toFixed(0)}ms(u${s.user}#${s.call}@${s.at.toFixed(0)})`
           ).join(" ")
         }`,
       );
