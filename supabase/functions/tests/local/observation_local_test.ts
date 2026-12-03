@@ -113,8 +113,13 @@ Deno.test("a counter and a crash are stored with the closed fields only; the mar
     assertEquals(c.frames, null, "no frames on a counter");
     const [k] = await rowsOf("9.1.1");
     assertEquals(k.error_class, "StateError", "class");
+    // jsonb does not keep key order: compare field by field, not as text.
     assertEquals(
-      k.frames,
+      (k.frames as { file: string; line: number; fn: string }[]).map((f) => ({
+        file: f.file,
+        line: f.line,
+        fn: f.fn,
+      })),
       [{
         file: "package:ostinato/audio/pitch.dart",
         line: 120,
