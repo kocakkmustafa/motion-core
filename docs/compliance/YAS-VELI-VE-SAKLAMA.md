@@ -120,6 +120,43 @@ noktasından sonraki makbuzları da geri alır. Önerilen: her gün yeni makbuz
 özetlerinin (yalnız özet, kişisel veri yok) ayrı, şifreli, ≥ 30 gün saklanan bir
 konuma dışa aktarımı. Konum ve iş zamanlaması ayrı servis kararıdır.
 
+## Silme makbuzu okuması: bilinçli anon erişim (OST-060)
+
+`motion_was_account_deleted(uuid)` → `boolean`, `anon` rolüne BİLİNÇLİ olarak
+açıktır. **Gerekçe:** beş app'in ortak istemcisi makbuzu oturum taşımayan ayrı
+bir istemciyle okur (`motion_account_runtime.dart`, `receiptClient`): Auth
+süresi dolmuş oturumu atmış olsa bile cihazdaki hesap dosyaları silme
+makbuzuyla temizlenebilsin. Donuk dört app (Core `5b15308`'e pinli) aynı yolu
+kullanır; `anon` yürütme hakkını kaldırmak onlarda makbuzu "sonuçsuz"
+bırakır ve silinen hesabın yerel dosyaları hiç temizlenmez. Bu yüzden hakkı
+kaldıran bir migration YAZILMADI.
+
+**Ne öğrenilebilir:** kendisinde zaten bulunan bir UUID'nin hesabının silinip
+silinmediği (evet/hayır). Canlı bir hesap ile hiç var olmamış bir UUID'nin
+ikisi de `false` döner, yani hesap varlığı ayırt edilemez; makbuz tablosu ve
+`auth.users` anon'a kapalıdır. **Kalan risk:** UUID'si bilinen bir hesabın
+silindiği öğrenilebilir; UUID 122 bit rastgele olduğundan numaralandırma
+pratikte yoktur. **Önlem:** `supabase/tests/motion_function_privileges.sql`
+sınırı sabitler: `public` şemasında `anon` yalnız bu fonksiyonu çalıştırabilir,
+hiçbir tabloya erişemez, tüm `security definer` fonksiyonlarda `search_path`
+sabittir; yeni bir fonksiyon ya da genişleme bu testte kırılır. Test yerel
+yığının durumunu kanıtlar; barındırılan projede Supabase varsayılan ayrıcalıkları
+daha fazlasını açabilir (o canlı okumadır, bu dosyayla gösterilemez). Yaş/onay
+migration'larındaki dört saf yardımcı (`motion_consent_age`, `motion_age_years`,
+`motion_age_band`, `motion_consent_no_revive`) `REVOKE`'suz oluşturulduğundan
+PostgreSQL'in varsayılan PUBLIC hakkıyla anon ve authenticated'a açıktır; tablo
+okumazlar, istemci çağırmaz (yalnız `security definer` fonksiyonlar ve tetikleyici
+çağırır) ve testte ayrı, gerekçeli listede durur; kapatmak migration ister
+(H-22 istemedi, ayrı iş olarak önerilir). Oturumlu ya da
+anon'suz bir okuma yolu ancak yeni istemci sürümünde mümkündür (ayrı bilet;
+donuk uygulamalar bu yüzden bu fonksiyonu kullanmaya devam eder). **Hata
+metni:** geçersiz UUID ya da null girdide hata gövdesi iç ayrıntı (tablo,
+şema, özet) vermez; sınama aynı dosyadadır. **Durum:** KARAR H-22
+(Orchestration): `anon` erişimi gerekçeli olarak kalır; Supabase güvenlik
+danışmanının bulgusu bu gerekçeyle kabul edilmiştir. **Kapanış koşulu:**
+donuk dört app emekli olunca (OST-190) bu erişim kapatılır ve istemci
+makbuzu oturumlu yoldan okur.
+
 ## Tek hesap, beş app
 
 Tek Motion hesabı beş app'te ortaktır; silme hepsini etkiler (silme iletişim
