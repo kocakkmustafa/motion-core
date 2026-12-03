@@ -6,7 +6,10 @@ import {
   type StoreVerifiers,
 } from "./motion_entitlement_refresh.ts";
 import type { ProviderVerifiedPurchase } from "./motion_purchase_claim.ts";
-import { StoreConfigurationError } from "./motion_store_provider.ts";
+import {
+  StoreConfigurationError,
+  type StoreLookup,
+} from "./motion_store_provider.ts";
 
 function assert(condition: unknown, message: string) {
   if (!condition) throw new Error(message);
@@ -154,6 +157,93 @@ Deno.test("an unknown product is rejected before any store call", async () => {
   );
   assert(!result.ok && result.error === "membership_unavailable", "rejected");
   assert(v.calls === 0, "no store call");
+});
+
+// ---------------------------------------------------------------- OST-118
+// A store answer the server does not recognise is NOT a denial: the row stays
+// as it is and the caller is told "unknown" (503 + alarm). Only an answer the
+// store gave explicitly ("absent", or a claim that does not match) revokes.
+
+function lookupVerifiers(
+  result: StoreLookup,
+): StoreVerifiers & { calls: number } {
+  const v = {
+    calls: 0,
+    apple: () => {
+      v.calls++;
+      return Promise.resolve(result);
+    },
+    google: () => Promise.reject(new Error("wrong store")),
+  };
+  return v;
+}
+
+Deno.test("OST-118: an unrecognised store answer leaves the row unchanged and raises an alarm", async () => {
+  const admin = fakeAdmin();
+  const logged: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => logged.push(String(args[0]));
+  let outcome;
+  try {
+    outcome = await refreshStoredEntitlement(
+      admin,
+      row,
+      now,
+      lookupVerifiers({ kind: "unknown" }),
+    );
+  } finally {
+    console.error = originalError;
+  }
+  assert(
+    !outcome.ok && outcome.error === "store_response_unknown",
+    "unknown reported",
+  );
+  assert(admin.updates.length === 0, "no write: the row is not revoked");
+  assert(
+    logged.some((l) => l.includes("motion_membership_unknown_provider_response")),
+    "alarm",
+  );
+  assert(
+    !logged.join("").includes(row.original_transaction_id) &&
+      !logged.join("").includes(userId),
+    "the alarm carries no identifiers",
+  );
+});
+
+Deno.test("OST-118: an explicit 'absent' answer still revokes", async () => {
+  const admin = fakeAdmin();
+  const result = await refreshStoredEntitlement(
+    admin,
+    row,
+    now,
+    lookupVerifiers({ kind: "absent" }),
+  );
+  assert(result.ok && !result.granting && result.appId === null, "denied");
+  assert(admin.updates[0].values.state === "revoked", "revoked write");
+});
+
+Deno.test("OST-118: a claims lookup behaves exactly like the legacy claim array", async () => {
+  const admin = fakeAdmin();
+  const result = await refreshStoredEntitlement(
+    admin,
+    row,
+    now,
+    lookupVerifiers({ kind: "claims", claims: [claim()] }),
+  );
+  assert(result.ok && result.granting, "granting");
+  assert(admin.updates[0].values.state === "active", "active write");
+  const foreign = fakeAdmin();
+  const denied = await refreshStoredEntitlement(
+    foreign,
+    row,
+    now,
+    lookupVerifiers({
+      kind: "claims",
+      claims: [claim({ accountMarker: "22222222-2222-4222-8222-222222222222" })],
+    }),
+  );
+  assert(denied.ok && !denied.granting, "a foreign account marker is denied");
+  assert(foreign.updates[0].values.state === "revoked", "revoked write");
 });
 
 Deno.test("a verified Motion+ free trial is recorded for the account", async () => {
