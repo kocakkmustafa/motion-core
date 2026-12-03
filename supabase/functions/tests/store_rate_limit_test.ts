@@ -20,6 +20,11 @@ const USER_B = "00000000-0000-4000-8000-0000000000a2";
 const TOKENS: Record<string, string> = { "tok-a": USER_A, "tok-b": USER_B };
 const MEMBERSHIP_LIMIT = 90;
 const PURCHASE_LIMIT = 30;
+// OST-199: the two endpoints that had no limit.
+const OFFER_LIMIT = 30;
+const DELETE_LIMIT = 5;
+const DELETE_BODY_MAX = 1024;
+const CONSENT_BODY_MAX = 8192;
 const WINDOW_SECONDS = 600;
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -54,6 +59,7 @@ let slotOverride: (() => Response) | null = null;
 const slotCount = () => slotCalls.length;
 const writeCount = () => entitlementWrites;
 let tableReads: string[] = [];
+let adminDeletes = 0;
 let playCalls = 0;
 let entitlementRows: Record<string, unknown>[] = [];
 let playAnswer: () => Response = () => new Response(null, { status: 404 });
@@ -74,6 +80,7 @@ function reset() {
   slotFault = false;
   slotOverride = null;
   tableReads = [];
+  adminDeletes = 0;
   playCalls = 0;
   entitlementRows = [];
   playAnswer = () => new Response(null, { status: 404 });
@@ -145,6 +152,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       Math.max(1, Math.ceil((current.start + seconds * 1000 - clock) / 1000)),
     );
   }
+  if (url.pathname.startsWith("/auth/v1/admin/users/") && method === "DELETE") {
+    adminDeletes++;
+    return Response.json({ id: url.pathname.split("/").pop() });
+  }
   if (url.pathname.endsWith("/motion_store_review_access")) {
     tableReads.push("review");
     return Response.json([]);
@@ -182,6 +193,75 @@ const checkHandler = await loadHandler(
 const purchaseHandler = await loadHandler(
   () => import("../motion-verify-purchase/index.ts"),
 );
+
+const offerHandler = await loadHandler(
+  () => import("../motion-offer-eligibility/index.ts"),
+);
+const deleteHandler = await loadHandler(
+  () => import("../motion-delete-account/index.ts"),
+);
+const consentHandler = await loadHandler(
+  () => import("../motion-parental-consent/index.ts"),
+);
+
+const OFFER = {
+  appId: "jablab",
+  productId: "com.yulalab.jablab.motionplus.monthly",
+  appTransactionId: "tx-1",
+};
+
+function offerEligibility(token: string | null, body: unknown = OFFER) {
+  return offerHandler(
+    new Request("http://127.0.0.1/motion-offer-eligibility", {
+      method: "POST",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    }),
+  );
+}
+
+function deleteAccount(
+  token: string | null,
+  body: unknown = { confirmation: "DELETE" },
+) {
+  return deleteHandler(
+    new Request("http://127.0.0.1/motion-delete-account", {
+      method: "POST",
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        "Content-Type": "application/json",
+      },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    }),
+  );
+}
+
+function consent(body: string) {
+  return consentHandler(
+    new Request("http://127.0.0.1/motion-parental-consent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    }),
+  );
+}
+
+/** A JSON body of exactly `bytes` UTF-8 bytes (ASCII padding). */
+function jsonOfBytes(base: Record<string, unknown>, bytes: number): string {
+  const empty = JSON.stringify({ ...base, pad: "" });
+  const text = JSON.stringify({
+    ...base,
+    pad: "a".repeat(bytes - empty.length),
+  });
+  assert(
+    new TextEncoder().encode(text).length === bytes,
+    "test body has the exact size",
+  );
+  return text;
+}
 
 function checkMembership(
   token: string | null,
@@ -246,6 +326,11 @@ async function capturingErrors<T>(work: () => Promise<T>) {
     console.error = original;
   }
 }
+
+// OST-199 / OST-201: the line names the endpoint (a fixed name, no data), so
+// the operator can tell which limiter is down.
+const UNAVAILABLE_LINE = (endpoint: string) =>
+  `{"event":"motion_rate_limit_unavailable","endpoint":"${endpoint}"}`;
 
 function retryAfter(response: Response): number {
   const value = response.headers.get("Retry-After") ?? "";
@@ -422,8 +507,8 @@ Deno.test("OST-054: a failing slot call lets the request through and logs one li
   const lines = logged.filter((line) => line.includes("rate_limit"));
   same(
     lines,
-    ['{"event":"motion_rate_limit_unavailable"}'],
-    "one data-free line",
+    [UNAVAILABLE_LINE("check-membership")],
+    "one data-free line naming the endpoint",
   );
   assert(
     logged.every((line) =>
@@ -447,8 +532,8 @@ Deno.test("OST-054: a failing slot call on verify-purchase lets the request thro
   assert(playCalls === 1, `the store was asked once: ${playCalls}`);
   same(
     logged.filter((line) => line.includes("rate_limit")),
-    ['{"event":"motion_rate_limit_unavailable"}'],
-    "one data-free line",
+    [UNAVAILABLE_LINE("verify-purchase")],
+    "one data-free line naming the endpoint",
   );
 });
 
@@ -477,8 +562,8 @@ Deno.test("OST-054: a limiter answer that is not a whole number >= 0 counts as a
     await drain(result);
     same(
       logged.filter((line) => line.includes("rate_limit")),
-      ['{"event":"motion_rate_limit_unavailable"}'],
-      `${label}: one data-free line`,
+      [UNAVAILABLE_LINE("check-membership")],
+      `${label}: one data-free line naming the endpoint`,
     );
   }
 });
@@ -629,4 +714,214 @@ Deno.test("OST-054: below the limit the 200 answers are exactly the old ones", a
     answer.productId === "jablab_individual" && answer.state === "active",
     "state",
   );
+});
+
+// ------------------------------------------------------------------ OST-199
+// The two endpoints that had no limit (motion-offer-eligibility 30 / 10 min,
+// motion-delete-account 5 / 10 min; same slot function and window as OST-054),
+// and request-body ceilings: delete-account 1 KiB and parental-consent 8 KiB
+// answer 413 {"error":"payload_too_large"}. Only 429 and 413 are new; every
+// other answer the frozen apps see stays as it was.
+
+Deno.test("OST-199: offer-eligibility answers 429 rate_limited after 30 calls and reads no ledger for the refused call", async () => {
+  reset();
+  for (let i = 1; i <= OFFER_LIMIT; i++) {
+    const response = await offerEligibility("tok-a");
+    assert(response.status === 200, `call ${i} is let through`);
+    same(await response.json(), { trialAvailable: true }, `call ${i} body`);
+  }
+  const readsBefore = tableReads.length;
+  const over = await offerEligibility("tok-a");
+  assert(over.status === 429, `the 31st call: ${over.status}`);
+  const seconds = retryAfter(over);
+  assert(seconds >= 1 && seconds <= WINDOW_SECONDS, `Retry-After ${seconds}`);
+  same(await over.json(), { error: "rate_limited" }, "429 body (no user data)");
+  assert(tableReads.length === readsBefore, "no ledger read when refused");
+  const last = slotCalls[slotCalls.length - 1];
+  same(
+    last,
+    {
+      p_user_id: USER_A,
+      p_endpoint: "offer-eligibility",
+      p_limit: OFFER_LIMIT,
+      p_window_seconds: WINDOW_SECONDS,
+    },
+    "the slot is keyed by the authenticated user and the endpoint",
+  );
+});
+
+Deno.test("OST-199: delete-account answers 429 rate_limited after 5 calls and deletes nothing for the refused call", async () => {
+  reset();
+  for (let i = 1; i <= DELETE_LIMIT; i++) {
+    const response = await deleteAccount("tok-a");
+    assert(response.status === 200, `call ${i} is let through`);
+    same(
+      await response.json(),
+      { deleted: true, userId: USER_A },
+      `call ${i} receipt`,
+    );
+  }
+  assert(adminDeletes === DELETE_LIMIT, `deletions so far: ${adminDeletes}`);
+  const over = await deleteAccount("tok-a");
+  assert(over.status === 429, `the 6th call: ${over.status}`);
+  const seconds = retryAfter(over);
+  assert(seconds >= 1 && seconds <= WINDOW_SECONDS, `Retry-After ${seconds}`);
+  same(await over.json(), { error: "rate_limited" }, "429 body (no user data)");
+  assert(adminDeletes === DELETE_LIMIT, "the refused call deleted nothing");
+  same(
+    slotCalls[slotCalls.length - 1],
+    {
+      p_user_id: USER_A,
+      p_endpoint: "delete-account",
+      p_limit: DELETE_LIMIT,
+      p_window_seconds: WINDOW_SECONDS,
+    },
+    "the slot is keyed by the authenticated user and the endpoint",
+  );
+});
+
+Deno.test("OST-199: another user and the other endpoints are not affected", async () => {
+  reset();
+  for (let i = 0; i < DELETE_LIMIT; i++) {
+    await (await deleteAccount("tok-a")).body?.cancel();
+  }
+  assert((await deleteAccount("tok-a")).status === 429, "A is over on delete");
+  const b = await deleteAccount("tok-b");
+  assert(b.status === 200, `user B on delete: ${b.status}`);
+  await drain(b);
+  const offer = await offerEligibility("tok-a");
+  assert(offer.status === 200, `A on offer-eligibility: ${offer.status}`);
+  await drain(offer);
+});
+
+Deno.test("OST-199: a bad token or a bad body consumes no slot", async () => {
+  reset();
+  const offerBadToken = await offerEligibility("nope");
+  assert(
+    offerBadToken.status === 401,
+    `offer bad token: ${offerBadToken.status}`,
+  );
+  await drain(offerBadToken);
+  const offerNoToken = await offerEligibility(null);
+  assert(offerNoToken.status === 401, `offer no token: ${offerNoToken.status}`);
+  await drain(offerNoToken);
+  const offerBadBody = await offerEligibility("tok-a", { appId: "jablab" });
+  assert(offerBadBody.status === 400, `offer bad body: ${offerBadBody.status}`);
+  await drain(offerBadBody);
+  const deleteBadToken = await deleteAccount("nope");
+  assert(deleteBadToken.status === 401, `delete: ${deleteBadToken.status}`);
+  await drain(deleteBadToken);
+  const deleteNoConfirm = await deleteAccount("tok-a", { confirmation: "no" });
+  assert(deleteNoConfirm.status === 400, `delete: ${deleteNoConfirm.status}`);
+  await drain(deleteNoConfirm);
+  assert(slotCount() === 0, `no slot was taken: ${slotCount()}`);
+  assert(adminDeletes === 0, "nothing deleted");
+});
+
+Deno.test("OST-199: a failing slot call lets offer-eligibility and delete-account through and names the endpoint in the one data-free line", async () => {
+  reset();
+  slotFault = true;
+  const offer = await capturingErrors(() => offerEligibility("tok-a"));
+  assert(
+    offer.result.status === 200,
+    `offer fail-open: ${offer.result.status}`,
+  );
+  same(await offer.result.json(), { trialAvailable: true }, "offer answer");
+  same(
+    offer.logged.filter((line) => line.includes("rate_limit")),
+    [UNAVAILABLE_LINE("offer-eligibility")],
+    "offer: one data-free line naming the endpoint",
+  );
+  const del = await capturingErrors(() => deleteAccount("tok-a"));
+  assert(del.result.status === 200, `delete fail-open: ${del.result.status}`);
+  same(
+    await del.result.json(),
+    { deleted: true, userId: USER_A },
+    "delete answer",
+  );
+  assert(adminDeletes === 1, "the deletion went through");
+  same(
+    del.logged.filter((line) => line.includes("rate_limit")),
+    [UNAVAILABLE_LINE("delete-account")],
+    "delete: one data-free line naming the endpoint",
+  );
+  assert(
+    [...offer.logged, ...del.logged].every((line) =>
+      !line.includes(USER_A) && !line.includes("tok-a") &&
+      !line.includes("example.invalid")
+    ),
+    "no user id, token or e-mail in any log line",
+  );
+});
+
+Deno.test("OST-199: delete-account refuses a body over 1 KiB with 413 before authentication, slot and deletion", async () => {
+  reset();
+  const over = await deleteAccount(
+    "tok-a",
+    jsonOfBytes({ confirmation: "DELETE" }, DELETE_BODY_MAX + 1),
+  );
+  assert(over.status === 413, `1025 bytes: ${over.status}`);
+  same(await over.json(), { error: "payload_too_large" }, "413 body");
+  assert(slotCount() === 0, "no slot taken");
+  assert(adminDeletes === 0, "nothing deleted");
+  // Bytes, not characters: 600 two-byte characters are ~1.2 KB but ~640 chars.
+  const multibyte = await deleteAccount(
+    "tok-a",
+    JSON.stringify({ confirmation: "DELETE", pad: "ü".repeat(600) }),
+  );
+  assert(multibyte.status === 413, `multi-byte body: ${multibyte.status}`);
+  await drain(multibyte);
+  const exact = await deleteAccount(
+    "tok-a",
+    jsonOfBytes({ confirmation: "DELETE" }, DELETE_BODY_MAX),
+  );
+  assert(exact.status === 200, `exactly 1024 bytes passes: ${exact.status}`);
+  await drain(exact);
+});
+
+Deno.test("OST-199: delete-account stops reading an endless body (bounded read)", async () => {
+  reset();
+  let pulled = 0;
+  const chunk = new TextEncoder().encode("x".repeat(512));
+  const endless = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled += chunk.length;
+      controller.enqueue(chunk);
+    },
+  });
+  const response = await deleteHandler(
+    new Request("http://127.0.0.1/motion-delete-account", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-a" },
+      body: endless,
+      // deno-lint-ignore no-explicit-any
+      duplex: "half",
+    } as any),
+  );
+  assert(response.status === 413, `endless body: ${response.status}`);
+  await drain(response);
+  assert(pulled < 64 * 1024, `the read stopped early: ${pulled} bytes pulled`);
+  assert(adminDeletes === 0 && slotCount() === 0, "nothing happened");
+});
+
+Deno.test("OST-199: parental-consent refuses a body over 8 KiB with 413 for every action", async () => {
+  reset();
+  for (
+    const action of [
+      "request",
+      "view",
+      "decide",
+      "request_device",
+      "status",
+      "withdraw",
+      "unknown",
+    ]
+  ) {
+    const over = await consent(jsonOfBytes({ action }, CONSENT_BODY_MAX + 1));
+    assert(over.status === 413, `${action} at 8193 bytes: ${over.status}`);
+    same(await over.json(), { error: "payload_too_large" }, `${action} body`);
+    const exact = await consent(jsonOfBytes({ action }, CONSENT_BODY_MAX));
+    assert(exact.status !== 413, `${action} at 8192 bytes passes the cap`);
+    await drain(exact);
+  }
 });
