@@ -629,6 +629,91 @@ class ExportCombinatorTest(unittest.TestCase):
         self.assertEqual(self._names("library;\nexport 'src/pose.dart' hide PoseKind;\n"), {"PoseFrame"})
 
 
+REVIEW2_RED = [
+    # BLOCKER 1: type change without the COLUMN keyword / SET DATA TYPE / IF EXISTS.
+    "alter table public.motion_profiles alter birth_year type text;",
+    "alter table public.motion_profiles alter birth_year set data type text;",
+    "alter table if exists public.motion_profiles alter birth_year type text;",
+    "alter table public.motion_profiles alter column birth_year set data type bigint;",
+    # BLOCKER 2: `foo$bar$` is ONE identifier, the dollar quote opens later.
+    "select 1 as foo$bar$;\ndrop table public.motion_profiles;\nselect $bar$ x $bar$;",
+    "select 1 as a$$;\ndrop table public.motion_profiles;\nselect $$ x $$;",
+    "create table public.motion_t9 (a$x$ int);\ndrop table public.motion_profiles;\nselect $x$ y $x$;",
+    # BLOCKER 3: a WITH (CTE) statement hides the data change.
+    "with a as (select 1) delete from public.motion_profiles;",
+    "with a as (select 1) update public.motion_profiles set birth_year = 1;",
+    "with a as (select 1) insert into public.motion_extra select 1 returning 1;",
+    "merge into public.motion_profiles t using (select 1) s on true when matched then delete;",
+    # MAJOR 6: statements that tighten or break a client without dropping anything.
+    "alter policy p on public.motion_profiles using (false);",
+    "create policy p on public.motion_profiles as restrictive for all using (false);",
+    "alter table public.motion_profiles add column z int not null;",
+    "alter table public.motion_profiles add constraint c check (false);",
+    "alter table public.motion_profiles add constraint u unique (id);",
+    "create unique index i on public.motion_profiles (id);",
+    "alter table public.motion_profiles owner to postgres;",
+    "alter function public.motion_was_account_deleted(uuid) security invoker;",
+    "alter default privileges in schema public revoke all on tables from anon;",
+    "alter table public.motion_profiles disable trigger t;",
+    "create rule r as on insert to public.motion_profiles do instead nothing;",
+    "alter table public.motion_profiles set schema other;",
+    "alter function public.motion_was_account_deleted(uuid) set schema other;",
+    # MAJOR 5 stays red: revoke on an object this migration did NOT create.
+    "revoke all on function public.motion_was_account_deleted(uuid) from anon;",
+]
+REVIEW2_GREEN = [
+    "alter table public.motion_profiles add column nickname text;",
+    "alter table public.motion_profiles add column z int not null default 0;",
+    "alter table public.motion_profiles add constraint c check (birth_year > 0) not valid;",
+    "create index i on public.motion_profiles (id);",
+    "select 1 as foo$bar$;",
+    "select $bar$ drop table public.motion_profiles; $bar$;",
+    # MAJOR 5: a migration may lock down what it creates itself (H-22 pattern).
+    "create table public.motion_extra (id uuid);\nrevoke all on public.motion_extra from public, anon;",
+    "create or replace function public.motion_pure(int) returns int language sql as $$ select 1 $$;\n"
+    "revoke all on function public.motion_pure(int) from public, anon;",
+]
+
+
+class ReviewTwoRegressionTest(unittest.TestCase):
+    """Independent review #2 of 90d8b4f: every shape it found is red; the safe forms stay green."""
+
+    def _new(self, sql):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, f"supabase/migrations/{NEW_NAME}", sql + "\n")
+            return gate.check_new_migrations(Path(tmp), _manifest())
+
+    def test_each_shape_from_the_review_is_red(self):
+        for sql in REVIEW2_RED:
+            with self.subTest(sql=sql):
+                self.assertEqual(len(self._new(sql)), 1)
+
+    def test_safe_shapes_stay_green(self):
+        for sql in REVIEW2_GREEN:
+            with self.subTest(sql=sql):
+                self.assertEqual(self._new(sql), [])
+
+    def test_dollar_in_identifier_is_not_a_quote(self):
+        self.assertIn("drop table", gate.mask_sql("select 1 as foo$bar$;\ndrop table t;\nselect $bar$ x $bar$;"))
+
+    def test_part_of_files_are_part_of_the_library(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(
+                tmp,
+                "packages/motion_core/lib/motion_core.dart",
+                BARREL + "export 'src/controller.dart';\n",
+            )
+            _write(tmp, "packages/motion_core/lib/src/controller.dart", "part 'lease.dart';\nclass Controller {}\n")
+            _write(tmp, "packages/motion_core/lib/src/lease.dart", "part of 'controller.dart';\nclass CaptureLease {}\n")
+            self.assertIn("CaptureLease", gate.declared_types(Path(tmp))["motion_core"])
+            entry = {"app": "app_one", "pin": "0" * 40, "used_types": {"motion_core": ["CaptureLease"]}}
+            self.assertEqual(gate.check_surface(Path(tmp), _manifest(frozen=[entry])), [])
+            _write(tmp, "packages/motion_core/lib/src/lease.dart", "part of 'controller.dart';\nclass LeaseRenamed {}\n")
+            self.assertEqual(len(gate.check_surface(Path(tmp), _manifest(frozen=[entry]))), 1)
+
+
 class PinCliTest(unittest.TestCase):
     def test_check_pins_is_red_for_a_pin_that_is_not_an_ancestor(self):
         script = REPO / "tools" / "consumer_contract" / "contract_check.py"
