@@ -503,7 +503,6 @@ BYPASS_ATTEMPTS = [
 ADDITIVE_STATEMENTS = [
     "create table public.motion_extra (id uuid);",
     "alter table public.motion_profiles add column nickname text;",
-    "alter table public.motion_profiles add constraint c check (birth_year > 0);",
     "create index i on public.motion_profiles (id);",
     "create policy p on public.motion_profiles for select using (true);",
     "grant select on public.motion_extra to authenticated;",
@@ -642,7 +641,7 @@ REVIEW2_RED = [
     # BLOCKER 3: a WITH (CTE) statement hides the data change.
     "with a as (select 1) delete from public.motion_profiles;",
     "with a as (select 1) update public.motion_profiles set birth_year = 1;",
-    "with a as (select 1) insert into public.motion_extra select 1 returning 1;",
+    "with a as (delete from public.motion_extra returning 1) select 1;",
     "merge into public.motion_profiles t using (select 1) s on true when matched then delete;",
     # MAJOR 6: statements that tighten or break a client without dropping anything.
     "alter policy p on public.motion_profiles using (false);",
@@ -650,6 +649,10 @@ REVIEW2_RED = [
     "alter table public.motion_profiles add column z int not null;",
     "alter table public.motion_profiles add constraint c check (false);",
     "alter table public.motion_profiles add constraint u unique (id);",
+    # A constraint on an EXISTING table tightens it, `not valid` included (new writes are checked).
+    "alter table public.motion_profiles add constraint c check (birth_year > 0) not valid;",
+    "alter table public.motion_profiles add constraint c check (birth_year > 0);",
+    "alter table public.motion_profiles enable row level security;",
     "create unique index i on public.motion_profiles (id);",
     "alter table public.motion_profiles owner to postgres;",
     "alter function public.motion_was_account_deleted(uuid) security invoker;",
@@ -664,8 +667,8 @@ REVIEW2_RED = [
 REVIEW2_GREEN = [
     "alter table public.motion_profiles add column nickname text;",
     "alter table public.motion_profiles add column z int not null default 0;",
-    "alter table public.motion_profiles add constraint c check (birth_year > 0) not valid;",
     "create index i on public.motion_profiles (id);",
+    "with a as (select 1) insert into public.motion_extra select 1 returning 1;",
     "select 1 as foo$bar$;",
     "select $bar$ drop table public.motion_profiles; $bar$;",
     # MAJOR 5: a migration may lock down what it creates itself (H-22 pattern).
@@ -712,6 +715,178 @@ class ReviewTwoRegressionTest(unittest.TestCase):
             self.assertEqual(gate.check_surface(Path(tmp), _manifest(frozen=[entry])), [])
             _write(tmp, "packages/motion_core/lib/src/lease.dart", "part of 'controller.dart';\nclass LeaseRenamed {}\n")
             self.assertEqual(len(gate.check_surface(Path(tmp), _manifest(frozen=[entry]))), 1)
+
+
+class RevokeNarrowingTest(unittest.TestCase):
+    """Orchestration condition on the revoke narrowing: only objects THIS migration creates may be revoked."""
+
+    def _new(self, sql, earlier=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            if earlier:
+                _write(tmp, "supabase/migrations/20260201000000_earlier.sql", earlier + "\n")
+            _write(tmp, f"supabase/migrations/{NEW_NAME}", sql + "\n")
+            return gate.check_new_migrations(Path(tmp), _manifest())
+
+    def test_revoke_on_an_object_created_in_the_same_migration_is_green(self):
+        for sql in (
+            "create table public.motion_x (id int);\nrevoke all on public.motion_x from anon;",
+            "create table public.motion_x (id int);\nrevoke all on table motion_x from anon;",
+            'create table "public"."motion_x" (id int);\nrevoke all on public.motion_x from anon;',
+            "create table motion_x (id int);\nrevoke all on public.motion_x from anon;",
+            "create table public.a (id int);\ncreate table public.b (id int);\nrevoke all on public.a, public.b from anon;",
+            "create function public.f(int) returns int language sql as $$ select 1 $$;\n"
+            "revoke all on function public.f(int) from anon;",
+            "create sequence public.s;\nrevoke all on sequence public.s from anon;",
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(self._new(sql), [])
+
+    def test_revoke_on_an_object_this_migration_did_not_create_is_red(self):
+        for sql in (
+            "revoke select on public.motion_profiles from anon;",
+            "revoke all on table public.motion_profiles from anon;",
+            "create table public.a (id int);\nrevoke all on public.a, public.motion_profiles from anon;",
+            "revoke all on all tables in schema public from anon;",
+            "revoke all on all functions in schema public from anon;",
+            "revoke all on schema public from anon;",
+            "revoke some_role from some_user;",
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(len(self._new(sql)), 1)
+
+    def test_a_name_in_another_schema_is_not_the_same_object(self):
+        self.assertEqual(
+            len(self._new("create table other.motion_x (id int);\nrevoke all on public.motion_x from anon;")), 1
+        )
+        self.assertEqual(
+            len(self._new("create table public.motion_x (id int);\nrevoke all on other.motion_x from anon;")), 1
+        )
+        self.assertEqual(self._new("create table other.motion_x (id int);\nrevoke all on other.motion_x from anon;"), [])
+
+    def test_create_or_replace_of_an_old_object_does_not_make_it_new(self):
+        sql = (
+            "create or replace function public.motion_was_account_deleted(uuid)\n"
+            "returns boolean language sql as $$ select false $$;\n"
+            "revoke all on function public.motion_was_account_deleted(uuid) from anon;"
+        )
+        self.assertEqual(len(self._new(sql)), 1)
+        self.assertEqual(len(self._new("create table if not exists public.motion_profiles (id uuid);\n"
+                                       "revoke all on public.motion_profiles from anon;")), 1)
+
+    def test_an_object_an_earlier_new_migration_created_is_not_new(self):
+        sql = "revoke all on public.motion_early from anon;"
+        self.assertEqual(len(self._new(sql, earlier="create table public.motion_early (id int);")), 1)
+
+    def test_revoke_before_the_create_is_red(self):
+        self.assertEqual(
+            len(self._new("revoke all on public.motion_x from anon;\ncreate table public.motion_x (id int);")), 1
+        )
+
+    def test_tightening_a_table_created_in_the_same_migration_is_green(self):
+        sql = (
+            "create table public.motion_x (id uuid, n int);\n"
+            "alter table public.motion_x add constraint u unique (id);\n"
+            "alter table public.motion_x add column z int not null;\n"
+            "alter table public.motion_x enable row level security;\n"
+            "create unique index i on public.motion_x (n);\n"
+            "create policy p on public.motion_x as restrictive for all using (false);"
+        )
+        self.assertEqual(self._new(sql), [])
+
+    def test_tightening_an_old_table_is_red_in_every_form(self):
+        for sql in (
+            "alter table only public.motion_profiles add column z int not null;",
+            "alter table public.motion_profiles add column a int, add column z text not null;",
+            "alter table public.motion_profiles add check (birth_year > 0);",
+            "alter table public.motion_profiles add primary key (id);",
+            "alter table public.motion_profiles add foreign key (id) references public.motion_profiles (id);",
+            "alter table public.motion_profiles force row level security;",
+            "create unique index concurrently i on public.motion_profiles (id);",
+            "create policy p on public.motion_profiles as restrictive using (false);",
+            "alter table public.motion_profiles alter column birth_year type bigint, add column q int;",
+            "alter table public.motion_profiles disable rule r;",
+        ):
+            with self.subTest(sql=sql):
+                self.assertEqual(len(self._new(sql)), 1)
+
+    def test_with_clause_forms(self):
+        self.assertEqual(len(self._new("with a as (select 1) update public.motion_profiles set birth_year = 1;")), 1)
+        self.assertEqual(len(self._new("with a as (select 1) merge into public.motion_extra t using a on true when matched then delete;")), 1)
+        self.assertEqual(
+            len(self._new("insert into public.motion_profiles select 1 on conflict (id) do update set birth_year = 1;")), 1
+        )
+        self.assertEqual(self._new("select 1;\nwith a as (select 1) select * from a;"), [])
+
+
+class SurvivingMutantsTest(unittest.TestCase):
+    """Review #2 MINOR: mutants of the gate that no test noticed."""
+
+    def test_baseline_hashes_include_the_baseline_stamp_itself(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "supabase/migrations/20260101000001_after.sql", "create table public.motion_extra (id uuid);\n")
+            self.assertEqual(gate.baseline_hashes(Path(tmp), "20260101000000"), {BASE_NAME: _sha(BASE_SQL)})
+
+    def test_set_schema_is_red(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, f"supabase/migrations/{NEW_NAME}", "alter table public.motion_extra set schema other;\n")
+            self.assertIn("set schema", gate.check_new_migrations(Path(tmp), _manifest())[0])
+
+    def test_quoted_identifier_names_survive_masking(self):
+        self.assertIn('"motion_profiles"', gate.mask_sql('drop table "Public"."motion_profiles";').replace('"public".', ""))
+        self.assertIn("drop table", gate.mask_sql('drop table "a;b";'))
+
+    def test_extension_declarations_are_exports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "packages/motion_core/lib/src/ext.dart", "extension PoseX on int {}\nextension type Wrapped(int v) {}\n")
+            _write(tmp, "packages/motion_core/lib/motion_core.dart", BARREL + "export 'src/ext.dart';\n")
+            names = gate.declared_types(Path(tmp))["motion_core"]
+            self.assertTrue({"PoseX", "Wrapped"} <= names)
+
+    def test_a_non_sha256_baseline_value_is_red(self):
+        manifest = _manifest(baseline_migrations={BASE_NAME: "abc"})
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            self.assertTrue(any("sha256" in p for p in gate.check_not_vacuous(Path(tmp), manifest)))
+
+    def test_an_empty_baseline_listing_names_the_problem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            problems = gate.check_not_vacuous(Path(tmp), _manifest(baseline_migrations={}))
+            self.assertTrue(any("baseline_migrations is empty" in p for p in problems))
+
+    def test_main_returns_red_not_a_traceback_on_a_broken_tree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            path = Path(tmp) / "m.json"
+            path.write_text(json.dumps({"schema": 1, "frozen": "oops"}), encoding="utf-8")
+            self.assertEqual(gate.main(["--root", tmp, "--manifest", str(path)]), 1)
+
+    def test_the_four_expected_apps_are_fixed_in_the_code(self):
+        self.assertEqual(gate.EXPECTED_APPS, ("choreia", "gravita", "jablab", "lissom"))
+        self.assertEqual(gate.check_expected_apps(gate.load_manifest(REPO)), [])
+        manifest = gate.load_manifest(REPO)
+        manifest["frozen"] = manifest["frozen"][:1]
+        self.assertEqual(len(gate.check_expected_apps(manifest)), 1)
+        self.assertEqual(len(gate.check_expected_apps(_manifest())), 1)
+
+    def test_cli_is_red_when_the_manifest_lost_an_app(self):
+        script = REPO / "tools" / "consumer_contract" / "contract_check.py"
+        manifest = gate.load_manifest(REPO)
+        manifest["frozen"] = manifest["frozen"][:1]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "m.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            run = subprocess.run(
+                [sys.executable, "-I", str(script), "--root", str(REPO), "--manifest", str(path)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            self.assertIn("expects", run.stdout)
 
 
 class PinCliTest(unittest.TestCase):

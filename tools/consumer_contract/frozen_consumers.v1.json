@@ -44,6 +44,7 @@
           "requireMotionPaidAccess"
         ],
         "motion_camera": [
+          "CameraCaptureLease",
           "CameraException",
           "CameraFailure",
           "CameraLens",
@@ -114,6 +115,7 @@
           "requireMotionPaidAccess"
         ],
         "motion_camera": [
+          "CameraCaptureLease",
           "CameraException",
           "CameraFailure",
           "CameraFrameEnvelope",
@@ -219,6 +221,7 @@
           "requireMotionPaidAccess"
         ],
         "motion_camera": [
+          "CameraCaptureLease",
           "CameraException",
           "CameraFailure",
           "CameraFrameEnvelope",
@@ -334,6 +337,7 @@
           "requireMotionPaidAccess"
         ],
         "motion_camera": [
+          "CameraCaptureLease",
           "CameraException",
           "CameraFailure",
           "CameraFrameEnvelope",

@@ -31,6 +31,9 @@ import sys
 from pathlib import Path
 
 MANIFEST_RELATIVE = Path("tools/consumer_contract/frozen_consumers.v1.json")
+# The frozen apps are fixed HERE, not only in the manifest: shrinking the manifest to
+# fewer apps cannot make the gate green. Changing this list is a governance decision (docs/85).
+EXPECTED_APPS = ("choreia", "gravita", "jablab", "lissom")
 
 _DECL = re.compile(
     r"^[ \t]*(?:(?:abstract|sealed|base|final|interface|mixin)[ \t]+)*"
@@ -48,6 +51,7 @@ _DECL_SYMBOL = re.compile(
     re.M,
 )
 _EXPORT = re.compile(r"^[ \t]*export[ \t]+'([^']+)'([^;]*);", re.M)
+_PART = re.compile(r"^[ \t]*part[ \t]+'([^']+)'[ \t]*;", re.M)
 
 
 def _strip_dart_comments(text):
@@ -110,7 +114,10 @@ def mask_sql(text):
             out.append(text[i : j + 1])
             i = j + 1
         elif c == "$":
-            tag = re.match(r"\$(?:[A-Za-z_]\w*)?\$", text[i:])
+            # `foo$bar$` is ONE identifier: a dollar quote never opens right
+            # after an identifier character (letters, digits, `_`, `$`, non-ASCII).
+            after_identifier = i > 0 and (text[i - 1].isalnum() or text[i - 1] in "_$" or ord(text[i - 1]) > 127)
+            tag = None if after_identifier else re.match(r"\$(?:[A-Za-z_]\w*)?\$", text[i:])
             if tag:
                 close = text.find(tag.group(0), i + len(tag.group(0)))
                 out.append("$$$$")
@@ -145,6 +152,11 @@ def _library_names(path, seen):
     seen.add(path)
     names = _declared_in_file(path)
     code = _strip_dart_comments(path.read_text(encoding="utf-8"))
+    # `part 'x.dart';` files belong to this library: what they declare is exported with it.
+    for target in _PART.findall(code):
+        part_path = (path.parent / target).resolve()
+        if part_path.is_file():
+            names |= _declared_in_file(part_path)
     for target, combinators in _EXPORT.findall(code):
         if target.startswith("package:") or target.startswith("dart:"):
             continue
@@ -252,28 +264,153 @@ _DESTRUCTIVE = (
     ("drop", r"drop\b"),
     ("rename", r"alter\b.*\brename\b"),
     ("alter table drop", r"alter\s+table\b.*\bdrop\b"),
-    ("column type change", r"alter\s+table\b.*\balter\s+column\b.*\btype\b"),
+    # `alter [column] c type t` / `alter c set data type t`, also after `if exists` and next to other actions.
+    ("column type change", r"alter\s+table\b.*\balter\s+(?:column\s+)?\S+\s+(?:set\s+data\s+)?type\b"),
     ("set not null", r"alter\s+table\b.*\bset\s+not\s+null\b"),
     ("disable row level security", r"alter\s+table\b.*\b(?:disable|no\s+force)\s+row\s+level\s+security\b"),
     ("detach partition", r"alter\s+table\b.*\bdetach\s+partition\b"),
     ("set schema", r"alter\b.*\bset\s+schema\b"),
-    ("revoke", r"revoke\b"),
     ("delete", r"delete\s+from\b"),
+    ("merge", r"merge\b"),
     ("truncate", r"truncate\b"),
     ("dynamic sql (do/execute)", r"(?:do|execute)\b"),
+    # Tightening that drops nothing but breaks a client: always red, on any object.
+    ("policy change", r"alter\s+policy\b"),
+    ("owner change", r"alter\b.*\bowner\s+to\b"),
+    ("security mode change", r"alter\s+(?:function|procedure|routine)\b.*\bsecurity\s+(?:invoker|definer)\b"),
+    ("default privileges revoke", r"alter\s+default\s+privileges\b.*\brevoke\b"),
+    ("disable trigger/rule", r"alter\s+table\b.*\bdisable\s+(?:trigger|rule)\b"),
+    ("create rule", r"create\s+(?:or\s+replace\s+)?rule\b"),
+)
+
+# Name of a table/function/type: `x`, `public.x`, `"public"."x"` (case already folded by mask_sql).
+_NAME = r"(?:\"[^\"]+\"|[\w$]+)(?:\s*\.\s*(?:\"[^\"]+\"|[\w$]+))?"
+_CREATE_OBJECT = re.compile(
+    r"create\s+(?:or\s+replace\s+)?(?:(?:global\s+|local\s+)?(?:temp|temporary)\s+|unlogged\s+)?"
+    r"(?:recursive\s+)?(?:materialized\s+)?(?:table|view|function|procedure|sequence|type|domain)\s+"
+    r"(?:if\s+not\s+exists\s+)?(" + _NAME + r")"
 )
 
 
-def _destructive_labels(root, manifest, statements):
+def _norm_name(raw):
+    """`public.x`, `"public"."x"`, `x(uuid)` -> `x`; another schema stays qualified (`other.x`)."""
+    name = re.sub(r"\(.*$", "", raw.strip(), flags=re.S)
+    name = re.sub(r"\s*\.\s*", ".", name.replace('"', "")).strip()
+    return name[len("public.") :] if name.startswith("public.") else name
+
+
+def _created_names(statements):
+    """Names that CREATE statements introduce, in file order: [(index, name)]."""
+    found = []
+    for index, stmt in enumerate(statements):
+        match = _CREATE_OBJECT.match(stmt)
+        if match:
+            found.append((index, _norm_name(match.group(1))))
+    return found
+
+
+def _split_top_level(text, separator=","):
+    parts, depth, current = [], 0, []
+    for char in text:
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        if char == separator and depth == 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    parts.append("".join(current))
+    return [p.strip() for p in parts if p.strip()]
+
+
+_REVOKE = re.compile(r"revoke\b(.*?)\bon\s+(.*?)\s+from\b", re.S)
+_REVOKE_KIND = re.compile(r"^(?:table|function|procedure|routine|sequence|type|domain)\b\s*")
+
+
+def _revoke_hits_existing(stmt, created):
+    """True when a revoke touches anything this migration did not itself create."""
+    match = _REVOKE.match(stmt)
+    if not match:
+        return True  # role revoke / unparsable: not provably on a new object
+    target = match.group(2).strip()
+    if re.match(r"all\s+\w+\s+in\s+schema\b", target):
+        return True
+    if re.match(r"(?:schema|database|language|foreign|large|tablespace|parameter)\b", target):
+        return True
+    target = _REVOKE_KIND.sub("", target)
+    names = _split_top_level(target)
+    return not names or any(_norm_name(n) not in created for n in names)
+
+
+def _tightens_existing_table(stmt, created):
+    """Constraints, uniqueness, RLS or a NOT NULL without default on a table this migration did not create."""
+    alter = re.match(r"alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(" + _NAME + r")(.*)", stmt, re.S)
+    if alter:
+        if _norm_name(alter.group(1)) in created:
+            return None
+        body = alter.group(2)
+        if re.search(r"\b(?:enable|force)\s+row\s+level\s+security\b", body):
+            return "enable row level security"
+        for action in _split_top_level(body):
+            if re.match(r"add\s+(?:constraint\b|check\b|unique\b|primary\s+key\b|foreign\s+key\b|exclude\b)", action):
+                return "add constraint"
+            column = re.match(r"add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?(.*)", action, re.S)
+            if (
+                column
+                and re.search(r"\bnot\s+null\b", column.group(1))
+                and not re.search(r"\b(?:default|generated|identity|serial|bigserial|smallserial)\b", column.group(1))
+            ):
+                return "add not null column without default"
+        return None
+    index = re.match(r"create\s+unique\s+index\b.*?\bon\s+(?:only\s+)?(" + _NAME + r")", stmt, re.S)
+    if index and _norm_name(index.group(1)) not in created:
+        return "unique index"
+    policy = re.match(r"create\s+policy\b.*?\bon\s+(" + _NAME + r")(.*)", stmt, re.S)
+    if policy and re.search(r"\bas\s+restrictive\b", policy.group(2)) and _norm_name(policy.group(1)) not in created:
+        return "restrictive policy"
+    return None
+
+
+def _destructive_labels(root, manifest, statements, earlier_created=frozenset()):
+    """Labels of what a NEW migration breaks. `earlier_created`: objects earlier migrations created."""
     tables = manifest["server_contract"]["tables"]
     labels = []
-    for stmt in statements:
+
+    def add(label):
+        if label not in labels:
+            labels.append(label)
+
+    created = set()  # objects this migration creates for the first time, as of the current statement
+    creations = dict(((index, name) for index, name in _created_names(statements)))
+    for index, stmt in enumerate(statements):
         for label, pattern in _DESTRUCTIVE:
-            if re.match(pattern, stmt, re.S) and label not in labels:
-                labels.append(label)
+            if re.match(pattern, stmt, re.S):
+                add(label)
+        if stmt.startswith("with"):
+            # A data-modifying CTE hides the change behind `with … (select 1)`.
+            if re.search(r"\bdelete\s+from\b", stmt):
+                add("delete")
+            if re.search(r"\bmerge\s+into\b", stmt):
+                add("merge")
         for table in tables:
-            if re.match(r"update\s+(?:only\s+)?" + _ident(table), stmt) and "rewrite of a contract table" not in labels:
-                labels.append("rewrite of a contract table")
+            rewrite = re.match(r"update\s+(?:only\s+)?" + _ident(table), stmt)
+            if stmt.startswith("with"):
+                rewrite = rewrite or re.search(r"\bupdate\s+(?:only\s+)?" + _ident(table), stmt)
+            if stmt.startswith("insert") and re.search(r"\bon\s+conflict\b.*\bdo\s+update\b", stmt, re.S):
+                rewrite = rewrite or re.match(r"insert\s+into\s+(?:only\s+)?" + _ident(table), stmt)
+            if rewrite:
+                add("rewrite of a contract table")
+        if stmt.startswith("revoke") and _revoke_hits_existing(stmt, created):
+            add("revoke on an object this migration did not create")
+        tightening = _tightens_existing_table(stmt, created)
+        if tightening:
+            add(f"tightens an existing table ({tightening})")
+        # Created for the first time HERE only if no earlier migration created it too
+        # (`create or replace` of an old contract function does not make it new).
+        if index in creations and creations[index] not in earlier_created:
+            created.add(creations[index])
     return labels
 
 
@@ -320,8 +457,15 @@ def check_baseline_migrations(root, manifest):
 def check_new_migrations(root, manifest):
     """No in-file escape: a comment cannot excuse a destructive statement."""
     problems = []
-    for migration in _new_migrations(root, manifest):
-        labels = _destructive_labels(root, manifest, _statements(migration.read_text(encoding="utf-8")))
+    baseline = manifest["migration_baseline"]
+    earlier = set()  # names every older migration (baseline included) created
+    for migration in _migrations(root):
+        statements = _statements(migration.read_text(encoding="utf-8"))
+        if _stamp(migration) <= baseline:
+            earlier |= {name for _, name in _created_names(statements)}
+            continue
+        labels = _destructive_labels(root, manifest, statements, frozenset(earlier))
+        earlier |= {name for _, name in _created_names(statements)}
         if labels:
             problems.append(
                 f"new migration {migration.name} is destructive ({', '.join(labels)}); "
@@ -388,6 +532,14 @@ def check_not_vacuous(root, manifest):
     return problems
 
 
+def check_expected_apps(manifest):
+    """The manifest must list exactly the four frozen apps (see EXPECTED_APPS)."""
+    listed = sorted(str(entry.get("app")) for entry in manifest.get("frozen") or [])
+    if listed != sorted(EXPECTED_APPS):
+        return [f"manifest lists frozen apps {listed}, the gate expects {sorted(EXPECTED_APPS)}"]
+    return []
+
+
 def summary(root, manifest):
     types = {(p, n) for e in manifest["frozen"] for p, v in e["used_types"].items() for n in v}
     contract = manifest["server_contract"]
@@ -420,7 +572,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         manifest = load_manifest(args.root, args.manifest)
-        problems = run_all(Path(args.root), manifest, pins=args.check_pins)
+        problems = check_expected_apps(manifest) + run_all(Path(args.root), manifest, pins=args.check_pins)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         print(f"FAIL: manifest or tree unreadable ({type(error).__name__}: {error})")
         return 1
