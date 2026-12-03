@@ -29,7 +29,15 @@ import sys
 from pathlib import Path
 
 MANIFEST_RELATIVE = Path("tools/consumer_contract/frozen_consumers.v1.json")
-MARKER = re.compile(r"--[ \t]*compat-break-ok:[ \t]*([A-Z][A-Z0-9]+-\d+)")
+# Escape marker: only a whole-line `--` comment inside a migration file, with a
+# real ticket id (OST-123 or OST-CORE-004; leading zeros fine, an all-zero
+# number or a placeholder is not). Anything
+# else that mentions compat-break-ok is a malformed marker and fails the gate.
+MARKER_WORD = "compat-break-ok"
+MARKER_LINE = re.compile(
+    r"^[ \t]*--[ \t]*compat-break-ok:[ \t]*(OST-(?:CORE-)?(?!0+(?![0-9]))[0-9]{1,4})(?![0-9A-Za-z-])(?:[ \t].*)?$",
+    re.M,
+)
 
 _DECL = re.compile(
     r"^[ \t]*(?:(?:abstract|sealed|base|final|interface|mixin)[ \t]+)*"
@@ -170,21 +178,39 @@ _DESTRUCTIVE = (
 )
 
 
-def check_new_migrations(root, manifest):
+def _new_migrations(root, manifest):
     baseline = manifest["migration_baseline"]
+    return [m for m in _migrations(root) if m.name[: len(baseline)] > baseline]
+
+
+def acknowledged_breaks(root, manifest):
+    """(migration name, ticket) for every valid escape marker in a new migration."""
+    found = []
+    for migration in _new_migrations(root, manifest):
+        for ticket in MARKER_LINE.findall(migration.read_text(encoding="utf-8")):
+            found.append((migration.name, ticket))
+    return found
+
+
+def check_new_migrations(root, manifest):
     problems = []
-    for migration in _migrations(root):
-        if migration.name[: len(baseline)] <= baseline:
-            continue
+    for migration in _new_migrations(root, manifest):
         raw = migration.read_text(encoding="utf-8")
-        if MARKER.search(raw):
+        valid = len(MARKER_LINE.findall(raw))
+        if raw.count(MARKER_WORD) != valid:
+            problems.append(
+                f"new migration {migration.name} has a malformed '{MARKER_WORD}' marker; "
+                f"use a whole-line '-- {MARKER_WORD}: OST-<n>' or 'OST-CORE-<n>' comment with a real ticket"
+            )
+            continue
+        if valid:
             continue
         text = _strip_sql_comments(raw).lower()
         hits = [label for label, pattern in _DESTRUCTIVE if re.search(pattern, text, re.S)]
         if hits:
             problems.append(
                 f"new migration {migration.name} is destructive ({', '.join(hits)}); "
-                "make it additive or add '-- compat-break-ok: <TICKET>' with the reason"
+                f"make it additive or add '-- {MARKER_WORD}: <TICKET>' with the reason"
             )
     return problems
 
@@ -214,7 +240,48 @@ def load_manifest(root, path=None):
     return json.loads(manifest_path.read_text(encoding="utf-8"))
 
 
+def check_not_vacuous(root, manifest):
+    """A gate that checks nothing looks exactly like a gate that passes."""
+    problems = []
+    if manifest.get("schema") != 1:
+        problems.append("manifest schema is not 1")
+    frozen = manifest.get("frozen") or []
+    if not frozen:
+        problems.append("manifest lists no frozen app")
+    for entry in frozen:
+        if not re.fullmatch(r"[0-9a-f]{40}", str(entry.get("pin", ""))):
+            problems.append(f"frozen app '{entry.get('app')}' has no full 40-hex pin")
+        used = entry.get("used_types") or {}
+        if not used or not all(used.values()):
+            problems.append(f"frozen app '{entry.get('app')}' lists no used type")
+    contract = manifest.get("server_contract") or {}
+    for key in ("tables", "rpcs", "edge_functions"):
+        if not contract.get(key):
+            problems.append(f"server_contract.{key} is empty")
+    if not re.fullmatch(r"[0-9]{14}", str(manifest.get("migration_baseline", ""))):
+        problems.append("migration_baseline is not a 14-digit migration version")
+    if not _migrations(root):
+        problems.append("no migration file found, the server contract checked nothing")
+    if not declared_types(root):
+        problems.append("no Core package found, the type surface checked nothing")
+    return problems
+
+
+def summary(root, manifest):
+    types = {(p, n) for e in manifest["frozen"] for p, v in e["used_types"].items() for n in v}
+    contract = manifest["server_contract"]
+    return (
+        f"{len(manifest['frozen'])} frozen apps, {len(types)} used types, "
+        f"{len(contract['tables'])} tables, {len(contract['rpcs'])} rpcs, "
+        f"{len(contract['edge_functions'])} edge functions, "
+        f"{len(_migrations(root))} migrations ({len(_new_migrations(root, manifest))} new)"
+    )
+
+
 def run_all(root, manifest, pins=False):
+    problems = check_not_vacuous(root, manifest)
+    if problems:
+        return problems
     problems = check_surface(root, manifest)
     problems += check_server_contract(root, manifest)
     problems += check_new_migrations(root, manifest)
@@ -229,15 +296,22 @@ def main(argv=None):
     parser.add_argument("--manifest")
     parser.add_argument("--check-pins", action="store_true")
     args = parser.parse_args(argv)
-    manifest = load_manifest(args.root, args.manifest)
-    problems = run_all(Path(args.root), manifest, pins=args.check_pins)
+    try:
+        manifest = load_manifest(args.root, args.manifest)
+        problems = run_all(Path(args.root), manifest, pins=args.check_pins)
+        acks = acknowledged_breaks(Path(args.root), manifest) if not check_not_vacuous(Path(args.root), manifest) else []
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print(f"FAIL: manifest or tree unreadable ({type(error).__name__}: {error})")
+        return 1
+    # Every escape marker in use is visible in the CI log, even when it passes.
+    for name, ticket in acks:
+        print(f"ACK: {name} carries {MARKER_WORD}: {ticket} (a reviewed break of the frozen-app contract)")
     for problem in problems:
         print(f"FAIL: {problem}")
     if problems:
         print(f"consumer contract: {len(problems)} violation(s)")
         return 1
-    apps = ", ".join(entry["app"] for entry in manifest["frozen"])
-    print(f"consumer contract OK ({apps})")
+    print(f"consumer contract OK: {summary(Path(args.root), manifest)}")
     return 0
 
 

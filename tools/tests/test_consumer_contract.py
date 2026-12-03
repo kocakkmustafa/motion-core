@@ -251,6 +251,154 @@ class NewMigrationTest(unittest.TestCase):
             self.assertEqual(len(gate.check_new_migrations(Path(tmp), _manifest())), 1)
 
 
+BREAKER = "alter table public.motion_profiles drop column birth_year;\n"
+
+
+class EscapeMarkerTest(unittest.TestCase):
+    """The marker is an explicit, visible, ticketed decision, never a loophole."""
+
+    def _run(self, migration_text):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "supabase/migrations/20260301000000_m.sql", migration_text)
+            return gate.check_new_migrations(Path(tmp), _manifest())
+
+    def test_unmarked_breaker_is_red(self):
+        self.assertEqual(len(self._run(BREAKER)), 1)
+
+    def test_valid_ticket_forms_pass(self):
+        for ticket in ("OST-1", "OST-999", "OST-CORE-004", "OST-215 reason text after the ticket"):
+            with self.subTest(ticket=ticket):
+                self.assertEqual(self._run(f"-- compat-break-ok: {ticket}\n" + BREAKER), [])
+
+    def test_marker_never_excuses_shrinking_the_server_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "supabase/migrations/20260301000000_m.sql", "-- compat-break-ok: OST-1\n" + BREAKER)
+            self.assertEqual(gate.check_new_migrations(Path(tmp), _manifest()), [])
+            found = gate.run_all(Path(tmp), _manifest())
+            self.assertEqual(len(found), 1)
+            self.assertIn("motion_profiles", found[0])
+
+    def test_malformed_markers_are_red_even_next_to_a_breaker(self):
+        bad = [
+            "-- compat-break-ok:",
+            "-- compat-break-ok: reviewed",
+            "-- compat-break-ok: OST-0",
+            "-- compat-break-ok: OST-CORE-000",
+            "-- compat-break-ok: OST-CORE-",
+            "-- compat-break-ok: OST-12345",
+            "-- compat-break-ok: GENERIC-1",
+            "-- compat-break-ok: ost-12",
+            "-- compat-break-ok OST-12",
+            "/* compat-break-ok: OST-12 */",
+            "select 1; -- compat-break-ok: OST-12",
+        ]
+        for marker in bad:
+            with self.subTest(marker=marker):
+                found = self._run(marker + "\n" + BREAKER)
+                self.assertEqual(len(found), 1)
+                self.assertIn("malformed", found[0])
+
+    def test_malformed_marker_is_red_even_on_an_additive_migration(self):
+        found = self._run("-- compat-break-ok: whatever\ncreate table public.motion_extra (id uuid);\n")
+        self.assertEqual(len(found), 1)
+
+    def test_marker_in_an_old_migration_changes_nothing_and_is_not_listed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, "supabase/migrations/20250101000000_old.sql", "-- compat-break-ok: OST-1\n")
+            self.assertEqual(gate.acknowledged_breaks(Path(tmp), _manifest()), [])
+
+    def test_every_used_marker_is_listed_and_printed_by_the_cli(self):
+        script = REPO / "tools" / "consumer_contract" / "contract_check.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(
+                tmp,
+                "supabase/migrations/20260301000000_m.sql",
+                "-- compat-break-ok: OST-CORE-004 reviewed\ndrop function public.internal_helper(uuid);\n",
+            )
+            manifest_path = Path(tmp) / "manifest.json"
+            manifest_path.write_text(json.dumps(_manifest()), encoding="utf-8")
+            self.assertEqual(
+                gate.acknowledged_breaks(Path(tmp), _manifest()),
+                [("20260301000000_m.sql", "OST-CORE-004")],
+            )
+            run = subprocess.run(
+                [sys.executable, "-I", str(script), "--root", tmp, "--manifest", str(manifest_path)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("ACK: 20260301000000_m.sql carries compat-break-ok: OST-CORE-004", run.stdout)
+
+
+class VacuousGateTest(unittest.TestCase):
+    """A gate that checked nothing must not look green."""
+
+    def _problems(self, manifest, build=True):
+        with tempfile.TemporaryDirectory() as tmp:
+            if build:
+                _core_tree(tmp)
+            return gate.run_all(Path(tmp), manifest)
+
+    def test_no_frozen_app(self):
+        self.assertTrue(self._problems(_manifest(frozen=[])))
+
+    def test_app_without_used_types(self):
+        entry = {"app": "app_one", "pin": "0" * 40, "used_types": {}}
+        self.assertTrue(self._problems(_manifest(frozen=[entry])))
+        entry["used_types"] = {"motion_core": []}
+        self.assertTrue(self._problems(_manifest(frozen=[entry])))
+
+    def test_short_or_missing_pin(self):
+        entry = {"app": "app_one", "pin": "abc1234", "used_types": {"motion_core": ["PoseFrame"]}}
+        self.assertTrue(self._problems(_manifest(frozen=[entry])))
+
+    def test_empty_server_contract_lists(self):
+        for key in ("tables", "rpcs", "edge_functions"):
+            with self.subTest(key=key):
+                manifest = _manifest()
+                manifest["server_contract"][key] = []
+                self.assertTrue(self._problems(manifest))
+
+    def test_bad_baseline_and_schema(self):
+        self.assertTrue(self._problems(_manifest(migration_baseline="soon")))
+        self.assertTrue(self._problems(_manifest(schema=2)))
+
+    def test_tree_without_migrations_or_packages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            found = gate.run_all(Path(tmp), _manifest())
+            self.assertTrue(any("no migration" in p for p in found))
+            self.assertTrue(any("no Core package" in p for p in found))
+
+    def test_cli_is_red_on_an_unreadable_manifest(self):
+        script = REPO / "tools" / "consumer_contract" / "contract_check.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            broken = Path(tmp) / "manifest.json"
+            broken.write_text("{ not json", encoding="utf-8")
+            run = subprocess.run(
+                [sys.executable, "-I", str(script), "--root", tmp, "--manifest", str(broken)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+            missing = subprocess.run(
+                [sys.executable, "-I", str(script), "--root", tmp, "--manifest", str(Path(tmp) / "nope.json")],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(missing.returncode, 1, missing.stdout + missing.stderr)
+
+    def test_green_run_reports_what_it_checked(self):
+        script = REPO / "tools" / "consumer_contract" / "contract_check.py"
+        run = subprocess.run([sys.executable, "-I", str(script), "--root", str(REPO)], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertRegex(run.stdout, r"4 frozen apps, \d+ used types, 5 tables, 1 rpcs, 5 edge functions, \d+ migrations")
+
+
 class PinHistoryTest(unittest.TestCase):
     def _git(self, repo, *args):
         env = dict(
