@@ -15,6 +15,17 @@
 // are not modelled. The 20-row parallel case is proven by the CI unit test
 // (motion_membership_rows_test.ts: 20 rows x 100 ms ~ 113 ms, sequential 2 s).
 //
+// Outliers: 3 users x 20 calls = 60 samples per row count, and the p95 is the
+// 58th of 60 sorted samples (index floor(0.95 * 60) = 57). So the 2 slowest
+// samples are ignored and the 3rd slowest is the figure: at most 2 outliers per
+// row count are tolerated, a third one fails the run. The 500 ms limit is NOT
+// loosened for noise; a noisy machine shows up in the "slowest" and load lines
+// printed below and is re-run, not excused.
+//
+// Known limit: the Google OAuth token exchange is a counted stub that answers
+// at once, so a cold token round trip to the real service is NOT modelled; only
+// the 100 ms purchase-lookup round trip is. Real-store latency is unproven here.
+//
 // Local numbers of one machine, not a capacity figure. The store is a counted
 // stub (installFetchGuard); no real store is contacted.
 import {
@@ -74,6 +85,15 @@ function percentile(sorted: number[], p: number): number {
   return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
 }
 
+/** Machine load at the end of the run; needs --allow-sys=loadavg, else "n/a". */
+function loadAverage(): string {
+  try {
+    return Deno.loadavg().map((v) => v.toFixed(2)).join(" / ");
+  } catch {
+    return "n/a (run with --allow-sys=loadavg to record it)";
+  }
+}
+
 type StoredToken = { productId: string; marker: string };
 const byToken = new Map<string, StoredToken>();
 guard.stub(PLAY, (url) => {
@@ -97,8 +117,17 @@ guard.stub(PLAY, (url) => {
   );
 });
 
-async function seedUser(rowCount: number): Promise<TestUser> {
+/**
+ * Creates a user and seeds its rows. The user is pushed to `created` right
+ * after it exists, so a failure while seeding still leaves it in the caller's
+ * cleanup list (no leaked test user).
+ */
+async function seedUser(
+  rowCount: number,
+  created: TestUser[],
+): Promise<TestUser> {
   const user = await createTestUser(env);
+  created.push(user);
   const marker = await sha256Hex(user.id.toLowerCase());
   for (const spec of ROW_SPECS.slice(0, rowCount)) {
     const token = `p95-token-${crypto.randomUUID()}`;
@@ -152,11 +181,13 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
   for (const rowCount of ROW_COUNTS) {
     const users: TestUser[] = [];
     try {
-      for (let i = 0; i < USERS; i++) users.push(await seedUser(rowCount));
+      for (let i = 0; i < USERS; i++) await seedUser(rowCount, users);
       guard.calls.clear();
       const latencies: number[] = [];
       const samples: { ms: number; user: number; call: number }[] = [];
-      await Promise.all(users.map(async (user, u) => {
+      // allSettled, not all: every worker finishes before the users are deleted
+      // (no call against a deleted user), and the first real error is rethrown.
+      const outcomes = await Promise.allSettled(users.map(async (user, u) => {
         for (let n = 0; n < CALLS_PER_USER; n++) {
           await makeStale(user); // outside the timing
           const ms = await timedCall(user);
@@ -164,6 +195,9 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
           samples.push({ ms, user: u, call: n });
         }
       }));
+      for (const outcome of outcomes) {
+        if (outcome.status === "rejected") throw outcome.reason;
+      }
       latencies.sort((a, b) => a - b);
       // Diagnostics: which calls are the slow ones (cold first calls would show
       // as call 0 of each user; a noisy machine as scattered calls).
@@ -186,15 +220,30 @@ Deno.test(`membership p95 <= ${P95_LIMIT_MS} ms and independent of the row count
           latencies[latencies.length - 1].toFixed(0)
         } |`,
       );
-      if (lookups < 1) {
+      // Every row is stale before every call, so each call asks the store once
+      // per stored row. "At least one" would pass with most rows never refreshed
+      // (a broken seeding), which would flatter the row-count independence.
+      if (Math.abs(lookups - rowCount) > 0.5) {
         throw new Error(
-          `${rowCount} rows: the refresh path was not taken (${lookups} store lookups per call)`,
+          `${rowCount} rows: expected about ${rowCount} store lookups per call, got ${
+            lookups.toFixed(2)
+          } (seeding or the refresh path is broken)`,
         );
       }
     } finally {
-      for (const user of users) await deleteTestUser(env, user);
+      // Cleanup must not mask the error of the test body: settle every delete
+      // and only report the failures.
+      const deletions = await Promise.allSettled(
+        users.map((user) => deleteTestUser(env, user)),
+      );
+      for (const deletion of deletions) {
+        if (deletion.status === "rejected") {
+          console.error(`cleanup: test user not deleted: ${deletion.reason}`);
+        }
+      }
     }
   }
+  console.log(`load average (1/5/15 min): ${loadAverage()}`);
   console.log(table.join("\n"));
   for (const [rowCount, p95] of p95ByRows) {
     if (p95 > P95_LIMIT_MS) {
