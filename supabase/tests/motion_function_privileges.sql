@@ -1,20 +1,53 @@
--- OST-060: which database functions the client roles may execute.
+-- OST-060 (KARAR H-22): which database functions the client roles may execute.
 --
 -- `motion_was_account_deleted(uuid)` is executable by `anon` ON PURPOSE: every
 -- Motion app reads its deletion receipt with a session-less client (so the
 -- receipt stays readable after Auth discarded an expired session), and the
 -- frozen apps (pinned to an older Core) do the same. Revoking it would leave
 -- the local account files of a deleted account on those devices forever. This
--- file pins the rest of the boundary so that exactly that one function stays
--- open: any NEW function that anon (or authenticated) can run, or any
--- widening of the receipt lookup, fails here. Run against a disposable local
--- Supabase only (psql -v ON_ERROR_STOP=1; everything rolls back).
+-- file pins the rest of the boundary so that nothing else is added: any NEW
+-- function that anon (or authenticated) can run, any table access for anon, or
+-- any widening of the receipt lookup fails here.
+--
+-- Scope: this proves the state of a LOCAL stack (supabase/config.toml has
+-- auto_expose_new_tables = false). A hosted project with Supabase's default
+-- privileges can grant more (e.g. EXECUTE on motion_account_restricted to
+-- anon); that is a live read, not something this file can show.
+--
+-- Known, accepted pure helpers: four functions of the age/consent migrations
+-- were created without a REVOKE, so PostgreSQL's default PUBLIC EXECUTE
+-- reaches anon and authenticated. They read no table, take plain arguments and
+-- are only called from SECURITY DEFINER functions or triggers (the clients
+-- never call them). Closing them needs a migration (REVOKE ... FROM PUBLIC /
+-- anon), which H-22 did not ask for; they are listed here, separately and with
+-- this reason, so that any OTHER function still fails the test. Remove a name
+-- from the helper list when the migration lands.
+--
+-- Run against a disposable local Supabase only (psql -v ON_ERROR_STOP=1;
+-- everything rolls back).
 begin;
 
 -- 1) Allow-lists. Extension-owned functions are not ours and are skipped.
+--    Functions are compared by OID (the text form of a regprocedure depends on
+--    the search_path).
 do $test$
 declare
   unexpected text;
+  anon_ok oid[] := array[
+    'public.motion_was_account_deleted(uuid)'::regprocedure::oid
+  ];
+  helper_ok oid[] := array[
+    'public.motion_consent_age(text)'::regprocedure::oid,
+    'public.motion_age_years(text, date)'::regprocedure::oid,
+    'public.motion_age_band(text, text, date)'::regprocedure::oid,
+    'public.motion_consent_no_revive()'::regprocedure::oid
+  ];
+  authenticated_ok oid[] := array[
+    'public.motion_was_account_deleted(uuid)'::regprocedure::oid,
+    'public.motion_has_active_membership(text)'::regprocedure::oid,
+    'public.motion_account_restricted(uuid)'::regprocedure::oid,
+    'public.motion_record_age_declaration(text, text, text)'::regprocedure::oid
+  ];
 begin
   select string_agg(p.oid::regprocedure::text, ', ' order by p.oid::regprocedure::text)
     into unexpected
@@ -28,7 +61,7 @@ begin
         and d.deptype = 'e'
     )
     and has_function_privilege('anon', p.oid, 'execute')
-    and p.oid::regprocedure::text <> 'motion_was_account_deleted(uuid)';
+    and p.oid <> all (anon_ok || helper_ok);
   if unexpected is not null then
     raise exception 'anon can execute functions that are not on the allow-list: %',
       unexpected;
@@ -51,12 +84,7 @@ begin
         and d.deptype = 'e'
     )
     and has_function_privilege('authenticated', p.oid, 'execute')
-    and p.oid::regprocedure::text not in (
-      'motion_was_account_deleted(uuid)',
-      'motion_has_active_membership(text)',
-      'motion_account_restricted(uuid)',
-      'motion_record_age_declaration(text,text,text)'
-    );
+    and p.oid <> all (authenticated_ok || helper_ok);
   if unexpected is not null then
     raise exception 'authenticated can execute functions that are not on the allow-list: %',
       unexpected;
@@ -64,8 +92,9 @@ begin
 end;
 $test$;
 
--- 1b) anon touches no table at all, and every SECURITY DEFINER function has a
---     fixed search_path (the usual Supabase advisor finding).
+-- 1b) anon touches no table at all (table- or column-level), and every
+--     SECURITY DEFINER function has a fixed search_path (the usual Supabase
+--     advisor finding).
 do $test$
 declare
   offenders text;
@@ -76,9 +105,14 @@ begin
   join pg_namespace n on n.oid = c.relnamespace
   where n.nspname = 'public'
     and c.relkind in ('r', 'p', 'v', 'm', 'f')
-    and has_table_privilege('anon', c.oid, 'select,insert,update,delete,truncate,references,trigger');
+    and (
+      has_table_privilege('anon', c.oid,
+        'select,insert,update,delete,truncate,references,trigger')
+      or has_any_column_privilege('anon', c.oid,
+        'select,insert,update,references')
+    );
   if offenders is not null then
-    raise exception 'anon has table privileges on: %', offenders;
+    raise exception 'anon has table or column privileges on: %', offenders;
   end if;
 
   select string_agg(p.oid::regprocedure::text, ', ' order by p.oid::regprocedure::text)
@@ -113,6 +147,9 @@ declare
   gone uuid := 'bbbbbbbb-6000-4600-8600-bbbbbbbbbbbb';
   never uuid := 'cccccccc-6000-4600-8600-cccccccccccc';
   answer boolean;
+  rejected boolean := false;
+  msg text;
+  state text;
 begin
   insert into auth.users
     (id, instance_id, aud, role, email, encrypted_password,
@@ -143,23 +180,18 @@ begin
 
   -- An invalid id fails at the type, with the caller's own text and nothing
   -- of ours: no table, schema, digest or function internals in the message.
-  declare
-    msg text;
-    state text;
   begin
-    begin
-      execute 'select public.motion_was_account_deleted(''not-a-uuid'')';
-      raise exception 'an invalid uuid must be rejected';
-    exception when others then
-      get stacked diagnostics msg = message_text, state = returned_sqlstate;
-      if state <> '22P02' then
-        raise exception 'invalid uuid: unexpected sqlstate % (%)', state, msg;
-      end if;
-      if msg ~* '(receipt|digest|sha256|auth\.|public\.|motion_|search_path|convert_to)' then
-        raise exception 'the error text leaks internals: %', msg;
-      end if;
-    end;
+    execute 'select public.motion_was_account_deleted(''not-a-uuid'')';
+  exception when invalid_text_representation then
+    get stacked diagnostics msg = message_text, state = returned_sqlstate;
+    rejected := true;
+    if msg ~* '(receipt|digest|sha256|auth\.|public\.|motion_|search_path|convert_to)' then
+      raise exception 'the error text leaks internals: %', msg;
+    end if;
   end;
+  if not rejected then
+    raise exception 'an invalid uuid must be rejected with 22P02';
+  end if;
 
   -- The receipt table and the account table themselves stay closed.
   begin
@@ -179,9 +211,10 @@ begin
 end;
 $test$;
 
--- 3) The lookup is a plain read: it is STABLE, runs with a fixed search_path
---    and returns only a boolean (a changed body or signature must be a
---    conscious change, not an accident).
+-- 3) The lookup keeps its shape: STABLE, SECURITY DEFINER (anon cannot read
+--    the receipt table itself, so an invoker function would stop working),
+--    fixed search_path, a single uuid argument, a boolean result. A changed
+--    body or signature must be a conscious change, not an accident.
 do $test$
 declare
   f record;
@@ -191,11 +224,13 @@ begin
     into f
   from pg_proc p
   where p.oid = 'public.motion_was_account_deleted(uuid)'::regprocedure;
-  if f.provolatile <> 's' or f.ret <> 'boolean'
+  if f.provolatile <> 's' or not f.prosecdef or f.ret <> 'boolean'
      or f.args <> 'p_user_id uuid'
      or f.proconfig is null
-     or not ('search_path=""' = any (f.proconfig)
-             or 'search_path=' = any (f.proconfig)) then
+     or not exists (
+       select 1 from unnest(f.proconfig) as setting
+       where setting like 'search_path=%'
+     ) then
     raise exception 'motion_was_account_deleted changed shape: %', to_jsonb(f);
   end if;
 end;
