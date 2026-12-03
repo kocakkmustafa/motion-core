@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (OST-204)
+
+Additive, optional recommended minimum version from the server. Defaults keep today's behavior exactly.
+
+- New `MotionRecommendedMinVersion({ios, android})` (each `x.y.z` or null; `fromJson` returns null for anything malformed) and optional `recommendedMinVersion` on `MotionMembershipStatus` and `MotionMembershipRecord` (named, default null; the record's stored form reads and writes it as an optional key, so an older reader ignores it).
+- The server (`motion-check-membership`) adds the field to 200 answers only when `MOTION_RECOMMENDED_MIN_VERSIONS` holds a well-formed entry for the asking app; otherwise the answer is byte-for-byte the old one. It is advisory: the host compares its own version and may show a dismissible prompt; nothing blocks use.
+- No existing signature changes and no new dependency.
+
 ## Unreleased (OST-058)
 
 Additive, opt-in session storage. Defaults keep Supabase's own storage exactly.
