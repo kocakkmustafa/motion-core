@@ -105,6 +105,54 @@ Deno.test("Google Motion+ can cover all apps only with its own account marker", 
   ) throw Error("cross-package product");
 });
 
+// OST-056 (H-2): a purchase bound to an account that has since been deleted
+// may be restored on a new account. The caller proves the old account is
+// deleted (motion_account_marker_state); the write then skips ONLY the marker
+// equality, nothing else.
+Deno.test("OST-056: a restore from a deleted account writes the new account's row", async () => {
+  const purchase = apple({ accountMarker: alice });
+  if (await entitlementWriteFromProvider(purchase, bob, now) !== null) {
+    throw Error("without the deleted-account proof the marker still binds");
+  }
+  const row = await entitlementWriteFromProvider(purchase, bob, now, {
+    restoredFromDeletedAccount: true,
+  });
+  if (
+    !row || row.user_id !== bob || row.state !== "active" ||
+    row.original_transaction_id !== "apple-original-1" ||
+    row.app_id !== "ostinato" || row.expires_at !== "2026-10-24T16:00:00.000Z"
+  ) throw Error("restored row mismatch");
+});
+
+Deno.test("OST-056: the deleted-account proof never waives scope, reference, expiry or state checks", async () => {
+  const proof = { restoredFromDeletedAccount: true };
+  const bad = [
+    apple({ productId: "com.example.other" }),
+    apple({ reference: "" }),
+    apple({ reference: "x".repeat(2049) }),
+    apple({ expiresAt: "not-a-date" }),
+    apple({ state: "unknown" as never }),
+  ];
+  for (const purchase of bad) {
+    if (await entitlementWriteFromProvider(purchase, bob, now, proof) !== null) {
+      throw Error(`accepted ${JSON.stringify(purchase)}`);
+    }
+  }
+  if (
+    await entitlementWriteFromProvider(apple(), "not-a-uuid", now, proof) !==
+      null
+  ) throw Error("a malformed account id is never written");
+  const expired = await entitlementWriteFromProvider(
+    apple({ expiresAt: "2026-09-01T00:00:00Z" }),
+    bob,
+    now,
+    proof,
+  );
+  if (!expired || expired.state !== "expired") {
+    throw Error("an expired purchase restores as expired, not active");
+  }
+});
+
 Deno.test("provider state and expiry deny revoked, held and expired rights", async () => {
   for (
     const [providerState, expected] of [
