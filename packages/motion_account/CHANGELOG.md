@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased (OST-059)
+
+An auth/callback error no longer closes a verified session. No new public API, no schema change.
+
+- supabase_flutter publishes a failed deep-link `?code=` exchange (a foreign or malformed callback link, a missing PKCE verifier) as an `AuthException` on the auth state stream. `MotionAccountRuntime` and `MotionIdentityGate` used to treat every stream error as "identity unavailable", so one stray link locked a signed-in user out.
+- Now, when a session exists and the error is an `AuthException` that is not an `AuthRetryableFetchException`, the runtime goes `verifying` and re-checks the session with the server (`getUser`): a sound session ends `verified`, an unreachable or contradicting server ends honestly `unavailable`. The gate shows its neutral "checking" state meanwhile, not the Retry / guest screen.
+- Unchanged: non-auth stream errors, `AuthRetryableFetchException` (network) and a signed-out device keep the old behaviour exactly.
+
 ## Unreleased (OST-058)
 
 Additive, opt-in session storage. Defaults keep Supabase's own storage exactly.

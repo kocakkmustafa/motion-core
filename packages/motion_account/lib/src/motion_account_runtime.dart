@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'auth_callback_error.dart';
 import 'motion_account_client.dart';
 import 'motion_account_deadline.dart';
 import 'motion_auth_callback.dart';
@@ -168,9 +169,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         // contradicting server ends honestly unavailable. Network errors
         // (AuthRetryableFetchException), non-auth errors and a signed-out device
         // keep the old behaviour exactly.
-        if (_client.auth.currentUser != null &&
-            error is AuthException &&
-            error is! AuthRetryableFetchException) {
+        if (_client.auth.currentUser != null && isCallbackAuthError(error)) {
           _phase.value = MotionIdentityPhase.verifying;
           _notifyIdentityVerification();
           if (_disposed) return;
