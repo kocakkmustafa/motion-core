@@ -20,8 +20,11 @@
 -- are only called from SECURITY DEFINER functions or triggers (the clients
 -- never call them). Closing them needs a migration (REVOKE ... FROM PUBLIC /
 -- anon), which H-22 did not ask for; they are listed here, separately and with
--- this reason, so that any OTHER function still fails the test. Remove a name
--- from the helper list when the migration lands.
+-- this reason, so that any OTHER function still fails the test. The lists are
+-- checked in both directions: a listed function must exist and hold the listed
+-- grant (step 0), so the migration that closes the helpers (OST-191) fails
+-- this test until it removes their names from the helper list in the same
+-- change; a rename or a lost grant is caught the same way.
 --
 -- Run against a disposable local Supabase only (psql -v ON_ERROR_STOP=1;
 -- everything rolls back).
@@ -33,22 +36,54 @@ begin;
 do $test$
 declare
   unexpected text;
-  anon_ok oid[] := array[
-    'public.motion_was_account_deleted(uuid)'::regprocedure::oid
+  -- The lists are signatures (text), resolved below: a name that no longer
+  -- exists must fail with its own message, not with a bare cast error.
+  anon_sigs text[] := array[
+    'public.motion_was_account_deleted(uuid)'
   ];
-  helper_ok oid[] := array[
-    'public.motion_consent_age(text)'::regprocedure::oid,
-    'public.motion_age_years(text, date)'::regprocedure::oid,
-    'public.motion_age_band(text, text, date)'::regprocedure::oid,
-    'public.motion_consent_no_revive()'::regprocedure::oid
+  helper_sigs text[] := array[
+    'public.motion_consent_age(text)',
+    'public.motion_age_years(text, date)',
+    'public.motion_age_band(text, text, date)',
+    'public.motion_consent_no_revive()'
   ];
-  authenticated_ok oid[] := array[
-    'public.motion_was_account_deleted(uuid)'::regprocedure::oid,
-    'public.motion_has_active_membership(text)'::regprocedure::oid,
-    'public.motion_account_restricted(uuid)'::regprocedure::oid,
-    'public.motion_record_age_declaration(text, text, text)'::regprocedure::oid
+  authenticated_sigs text[] := array[
+    'public.motion_was_account_deleted(uuid)',
+    'public.motion_has_active_membership(text)',
+    'public.motion_account_restricted(uuid)',
+    'public.motion_record_age_declaration(text, text, text)'
   ];
+  anon_ok oid[];
+  helper_ok oid[];
+  authenticated_ok oid[];
+  sig text;
 begin
+  -- 0) The lists must match the database in BOTH directions. A function that
+  --    is executable but not listed fails in 1) below; a listed function that
+  --    no longer exists (renamed, dropped) or no longer has the listed grant
+  --    (revoked: the list is stale, or the grant was lost by accident) fails
+  --    here, so the lists cannot drift away from the real boundary.
+  foreach sig in array anon_sigs || helper_sigs || authenticated_sigs loop
+    if to_regprocedure(sig) is null then
+      raise exception 'allow-listed function does not exist (renamed or dropped? update the list): %', sig;
+    end if;
+  end loop;
+  anon_ok := array(select to_regprocedure(s)::oid from unnest(anon_sigs) s);
+  helper_ok := array(select to_regprocedure(s)::oid from unnest(helper_sigs) s);
+  authenticated_ok := array(
+    select to_regprocedure(s)::oid from unnest(authenticated_sigs) s);
+
+  foreach sig in array anon_sigs || helper_sigs loop
+    if not has_function_privilege('anon', to_regprocedure(sig), 'execute') then
+      raise exception 'listed for anon but anon cannot execute it (stale list entry or lost grant): %', sig;
+    end if;
+  end loop;
+  foreach sig in array authenticated_sigs || helper_sigs loop
+    if not has_function_privilege('authenticated', to_regprocedure(sig), 'execute') then
+      raise exception 'listed for authenticated but authenticated cannot execute it (stale list entry or lost grant): %', sig;
+    end if;
+  end loop;
+
   select string_agg(p.oid::regprocedure::text, ', ' order by p.oid::regprocedure::text)
     into unexpected
   from pg_proc p
