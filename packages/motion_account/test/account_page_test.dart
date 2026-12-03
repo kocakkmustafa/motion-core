@@ -531,16 +531,19 @@ void main() {
     testWidgets('2x text on a small screen: no overflow, shortcut reachable', (
       tester,
     ) async {
-      tester.view.physicalSize = const Size(320, 420);
-      tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       var calls = 0;
+      // Open the dialog on a normal view first (the page's own delete button
+      // must be reachable), then shrink the view under the open dialog.
       await openDialog(
         tester,
         account: _SignedInAccount(),
         inDialog: () => calls++,
         textScale: 2,
       );
+      tester.view.physicalSize = const Size(320, 420);
+      tester.view.devicePixelRatio = 1;
+      await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
       await tester.ensureVisible(shortcut);
       await tester.pumpAndSettle();
