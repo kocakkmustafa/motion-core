@@ -583,6 +583,198 @@ Deno.test("OST-054: Retry-After never exceeds the window, whatever the database 
   await drain(last);
 });
 
+// ------------------------------------------------------------------ OST-204
+// "Recommended minimum version": an optional, additive field of the 200
+// answers of check-membership, read from the function environment
+// (MOTION_RECOMMENDED_MIN_VERSIONS, JSON: {"<appId>":{"ios":"x.y.z",
+// "android":"x.y.z"}}; no default in code). Contract pinned here:
+//   * no configuration: the answer is byte for byte the old one;
+//   * only the REQUESTED app's entry is ever added (another app's answer is
+//     byte for byte unchanged, nothing of another app's entry leaks);
+//   * values are "x.y.z" (no build suffix, no leading zeros); anything else in
+//     the requested app's entry adds no field at all and writes one log line
+//     that names the app and no value; the membership answer stays 200;
+//   * no extra table read; error answers (401/400/429) never carry the field.
+const MIN_VERSION_ENV = "MOTION_RECOMMENDED_MIN_VERSIONS";
+
+async function withMinVersions<T>(
+  value: string | null,
+  work: () => Promise<T>,
+): Promise<T> {
+  if (value === null) Deno.env.delete(MIN_VERSION_ENV);
+  else Deno.env.set(MIN_VERSION_ENV, value);
+  try {
+    return await work();
+  } finally {
+    Deno.env.delete(MIN_VERSION_ENV);
+  }
+}
+
+async function membershipText(
+  config: string | null,
+  token = "tok-a",
+  body: unknown = { appId: "jablab" },
+) {
+  reset();
+  return await withMinVersions(config, async () => {
+    const { result, logged } = await capturingErrors(() =>
+      checkMembership(token, body)
+    );
+    return {
+      status: result.status,
+      text: await result.text(),
+      logged: logged.filter((line) => line.includes("min_version")),
+      reads: [...tableReads],
+    };
+  });
+}
+
+const OLD_MEMBERSHIP_TEXT =
+  '{"active":false,"anyActive":false,"motionPlusTrialAvailable":true}';
+const BOTH = { ios: "2.0.0", android: "2.1.3" };
+
+Deno.test("OST-204: without configuration the answer is byte for byte the old one", async () => {
+  const none = await membershipText(null);
+  assert(none.status === 200, `status ${none.status}`);
+  assert(none.text === OLD_MEMBERSHIP_TEXT, `old answer: ${none.text}`);
+  assert(none.logged.length === 0, "no log line");
+  const empty = await membershipText("");
+  assert(empty.text === OLD_MEMBERSHIP_TEXT, "empty value: old answer");
+  const emptyObject = await membershipText("{}");
+  assert(emptyObject.text === OLD_MEMBERSHIP_TEXT, "{}: old answer");
+});
+
+Deno.test("OST-204: the requested app's entry is added to the 200 answer; the old fields stay", async () => {
+  const got = await membershipText(JSON.stringify({ jablab: BOTH }));
+  assert(got.status === 200, `status ${got.status}`);
+  same(JSON.parse(got.text), {
+    active: false,
+    anyActive: false,
+    motionPlusTrialAvailable: true,
+    recommendedMinVersion: BOTH,
+  }, "answer with the field");
+  assert(got.logged.length === 0, "no log line");
+  const one = await membershipText(
+    JSON.stringify({ jablab: { android: "3.0.0" } }),
+  );
+  same(
+    JSON.parse(one.text).recommendedMinVersion,
+    { android: "3.0.0" },
+    "one platform only",
+  );
+});
+
+Deno.test("OST-204: another app's answer is byte for byte unchanged and nothing of its entry leaks", async () => {
+  const other = await membershipText(
+    JSON.stringify({ ostinato: { ios: "9.9.9", android: "9.9.9" } }),
+  );
+  assert(other.text === OLD_MEMBERSHIP_TEXT, `jablab unchanged: ${other.text}`);
+  assert(other.logged.length === 0, "no log line for an absent entry");
+  const both = await membershipText(
+    JSON.stringify({ ostinato: { ios: "9.9.9" }, jablab: BOTH }),
+  );
+  assert(!both.text.includes("9.9.9"), "ostinato's value does not leak");
+  same(JSON.parse(both.text).recommendedMinVersion, BOTH, "jablab's own value");
+  // A broken entry of ANOTHER app does not touch this app's answer or log.
+  const brokenOther = await membershipText(
+    JSON.stringify({ ostinato: { ios: "bad" }, jablab: BOTH }),
+  );
+  assert(brokenOther.text === both.text, "same bytes as with a good entry");
+  assert(brokenOther.logged.length === 0, "no log line for another app");
+  same(
+    JSON.parse(brokenOther.text).recommendedMinVersion,
+    BOTH,
+    "jablab's value",
+  );
+});
+
+Deno.test("OST-204: a malformed configuration adds no field, logs one line naming the app and no value", async () => {
+  const bad: Array<[string, string]> = [
+    ["not JSON", "{oops 2.0.0"],
+    ["array", "[]"],
+    ["string", '"2.0.0"'],
+    ["entry is a string", '{"jablab":"2.0.0"}'],
+    ["entry is an array", '{"jablab":[]}'],
+    ["two parts", '{"jablab":{"ios":"2.0"}}'],
+    ["build suffix", '{"jablab":{"ios":"2.0.0+5"}}'],
+    ["pre-release", '{"jablab":{"ios":"2.0.0-beta"}}'],
+    ["leading zero", '{"jablab":{"ios":"01.0.0"}}'],
+    ["number", '{"jablab":{"ios":2}}'],
+    ["one good one bad", '{"jablab":{"ios":"2.0.0","android":"bad"}}'],
+    [
+      "huge",
+      JSON.stringify({ jablab: { ios: "1.0.0" }, pad: "x".repeat(5000) }),
+    ],
+  ];
+  for (const [label, config] of bad) {
+    const got = await membershipText(config);
+    assert(got.status === 200, `${label}: status ${got.status}`);
+    assert(got.text === OLD_MEMBERSHIP_TEXT, `${label}: old answer`);
+    same(
+      got.logged,
+      ['{"event":"motion_min_version_config_invalid","appId":"jablab"}'],
+      `${label}: one value-free line`,
+    );
+  }
+});
+
+Deno.test("OST-204: the field is added to the store-review answer too", async () => {
+  reset();
+  const base = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input instanceof Request ? input.url : input));
+    if (url.pathname.endsWith("/motion_store_review_access")) {
+      return Promise.resolve(Response.json([{
+        user_id: USER_A,
+        purpose: "store_review",
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      }]));
+    }
+    return base(input, init);
+  }) as typeof fetch;
+  try {
+    const got = await withMinVersions(
+      JSON.stringify({ jablab: BOTH }),
+      async () => await (await checkMembership("tok-a")).json(),
+    );
+    same(got, {
+      active: true,
+      anyActive: true,
+      motionPlusTrialAvailable: false,
+      recommendedMinVersion: BOTH,
+    }, "review answer with the field");
+    const plain = await (await checkMembership("tok-a")).json();
+    same(
+      plain,
+      { active: true, anyActive: true, motionPlusTrialAvailable: false },
+      "review answer without configuration is the old one",
+    );
+  } finally {
+    globalThis.fetch = base;
+  }
+});
+
+Deno.test("OST-204: no extra table read, and error answers never carry the field", async () => {
+  const config = JSON.stringify({ jablab: BOTH });
+  const without = await membershipText(null);
+  const withField = await membershipText(config);
+  same(withField.reads, without.reads, "the same table reads");
+  const unauthorized = await membershipText(config, "nope");
+  assert(unauthorized.status === 401, `401: ${unauthorized.status}`);
+  assert(!unauthorized.text.includes("recommendedMinVersion"), "401: no field");
+  const badBody = await membershipText(config, "tok-a", { appId: "nope" });
+  assert(badBody.status === 400, `400: ${badBody.status}`);
+  assert(!badBody.text.includes("recommendedMinVersion"), "400: no field");
+  reset();
+  slotOverride = () => Response.json(5);
+  const limited = await withMinVersions(config, async () => {
+    const response = await checkMembership("tok-a");
+    return { status: response.status, text: await response.text() };
+  });
+  assert(limited.status === 429, `429: ${limited.status}`);
+  assert(!limited.text.includes("recommendedMinVersion"), "429: no field");
+});
+
 // The admin client of verify-purchase is created right after authentication
 // now (it used to be created after the store check). This test pins every
 // answer of the endpoint below the limit; it passes on the old handler too

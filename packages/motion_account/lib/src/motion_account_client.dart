@@ -14,6 +14,52 @@ export 'motion_account_deadline.dart'
 /// rights stay in one app; a verified Motion+ right covers all five.
 enum MotionApp { ostinato, gravita, choreia, jablab, lissom }
 
+/// The server's ADVISORY "recommended minimum version" of this app, per store
+/// platform (OST-204). Each value is `x.y.z` (three numbers, no build suffix);
+/// a platform the server did not name is null. The host compares it with its
+/// own version and may show a dismissible prompt; nothing here blocks use.
+/// Only a signed-in account receives it (it rides on the membership answer).
+class MotionRecommendedMinVersion {
+  const MotionRecommendedMinVersion({this.ios, this.android});
+
+  final String? ios;
+  final String? android;
+
+  static final RegExp _version = RegExp(
+    r'^(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,3})$',
+  );
+
+  /// Null for anything that is not a well-formed value: absent, not a map,
+  /// empty, or any platform that is not `x.y.z` (the whole value is dropped,
+  /// as on the server).
+  static MotionRecommendedMinVersion? fromJson(Object? json) {
+    if (json is! Map) return null;
+    String? read(String platform) {
+      if (!json.containsKey(platform)) return null;
+      final value = json[platform];
+      if (value is! String || !_version.hasMatch(value)) {
+        throw const FormatException('malformed recommendedMinVersion');
+      }
+      return value;
+    }
+
+    try {
+      final ios = read('ios');
+      final android = read('android');
+      return ios == null && android == null
+          ? null
+          : MotionRecommendedMinVersion(ios: ios, android: android);
+    } on FormatException {
+      return null;
+    }
+  }
+
+  Map<String, Object?> toJson() => {
+    if (ios != null) 'ios': ios,
+    if (android != null) 'android': android,
+  };
+}
+
 /// Store-refreshed rights for the selected app and the whole Motion account.
 /// [anyActive] lets the purchase screen prevent an overlapping subscription.
 class MotionMembershipStatus {
@@ -22,10 +68,15 @@ class MotionMembershipStatus {
     required this.anyActive,
     this.verifiedAt,
     this.fromCache = false,
+    this.recommendedMinVersion,
   });
 
   final bool active;
   final bool anyActive;
+
+  /// The server's advisory recommended minimum version of this app, when it
+  /// sent a well-formed one with the answer; else null.
+  final MotionRecommendedMinVersion? recommendedMinVersion;
 
   /// Device-clock time of the server answer this status stands for. Null for
   /// a status that did not come from this client's membership read.
@@ -52,6 +103,7 @@ class MotionMembershipRecord {
     required this.active,
     required this.anyActive,
     required this.verifiedAt,
+    this.recommendedMinVersion,
   });
 
   final String userId;
@@ -62,12 +114,20 @@ class MotionMembershipRecord {
   final bool anyActive;
   final DateTime verifiedAt;
 
+  /// The advisory recommended minimum version that came with the answer
+  /// (OST-204); null when there was none. Optional in the stored form: a
+  /// record written before the field existed reads as null, and a record with
+  /// the field is read by the earlier reader, which looks at known keys only.
+  final MotionRecommendedMinVersion? recommendedMinVersion;
+
   Map<String, Object?> toJson() => {
     'userId': userId,
     'app': app,
     'active': active,
     'anyActive': anyActive,
     'verifiedAt': verifiedAt.toUtc().toIso8601String(),
+    if (recommendedMinVersion != null)
+      'recommendedMinVersion': recommendedMinVersion!.toJson(),
   };
 
   /// Null for anything that is not a complete, well-typed record.
@@ -94,6 +154,10 @@ class MotionMembershipRecord {
       active: active,
       anyActive: anyActive,
       verifiedAt: verifiedAt,
+      // A malformed value costs the value, never the record.
+      recommendedMinVersion: MotionRecommendedMinVersion.fromJson(
+        json['recommendedMinVersion'],
+      ),
     );
   }
 }
@@ -917,12 +981,14 @@ class MotionAccountClient {
         active: fetched.active,
         anyActive: fetched.anyActive,
         verifiedAt: cache.clock(),
+        recommendedMinVersion: fetched.recommendedMinVersion,
       );
       cache._remember(record, epoch, request);
       return MotionMembershipStatus(
         active: record.active,
         anyActive: record.anyActive,
         verifiedAt: record.verifiedAt,
+        recommendedMinVersion: record.recommendedMinVersion,
       );
     } catch (error) {
       // "Could not verify" is not "no membership": the last verified ACTIVE
@@ -955,6 +1021,7 @@ class MotionAccountClient {
         anyActive: record.anyActive,
         verifiedAt: record.verifiedAt,
         fromCache: true,
+        recommendedMinVersion: record.recommendedMinVersion,
       );
 
   Future<MotionMembershipStatus> _fetchMembership() async {
@@ -988,6 +1055,11 @@ class MotionAccountClient {
     return MotionMembershipStatus(
       active: result['active'] as bool,
       anyActive: result['anyActive'] as bool,
+      // Advisory and additive (OST-204): absent or malformed is null and never
+      // spoils the verified answer above.
+      recommendedMinVersion: MotionRecommendedMinVersion.fromJson(
+        result['recommendedMinVersion'],
+      ),
     );
   }
 

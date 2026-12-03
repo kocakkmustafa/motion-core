@@ -15,6 +15,7 @@ import {
   evaluateMembership,
   type MembershipRow,
 } from "../_shared/motion_membership_rows.ts";
+import { recommendedMinVersion } from "../_shared/motion_recommended_version.ts";
 import { reviewGrantIsActive } from "../_shared/motion_review_access.ts";
 import { motionPlusTrialUsed } from "../_shared/motion_trial_ledger.ts";
 
@@ -64,6 +65,12 @@ Deno.serve(async (request: Request) => {
     CHECK_MEMBERSHIP_RATE,
   );
   if (refused) return refused;
+  // Advisory field of the 200 answers (OST-204); null adds nothing.
+  const recommended = recommendedMinVersion(
+    (name) => Deno.env.get(name),
+    appId,
+  );
+  const advisory = recommended ? { recommendedMinVersion: recommended } : {};
   const now = new Date();
   const { data: reviewGrant, error: reviewLookupError } = await admin
     .from("motion_store_review_access")
@@ -76,6 +83,7 @@ Deno.serve(async (request: Request) => {
       active: true,
       anyActive: true,
       motionPlusTrialAvailable: false,
+      ...advisory,
     });
   }
   const recentExpiry = new Date(now.getTime() - 45 * 24 * 60 * 60 * 1000);
@@ -130,5 +138,6 @@ Deno.serve(async (request: Request) => {
     active: answer.active,
     anyActive: answer.anyActive,
     motionPlusTrialAvailable: trialUsed === false && !answer.anyFailed,
+    ...advisory,
   });
 });
