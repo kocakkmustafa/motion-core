@@ -439,6 +439,7 @@ void main() {
         ),
       );
       await tester.ensureVisible(find.text('Delete Motion account'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Delete Motion account'));
       await tester.pumpAndSettle();
     }
@@ -486,16 +487,19 @@ void main() {
 
     testWidgets('shortcut is a button with a readable label', (tester) async {
       final handle = tester.ensureSemantics();
-      addTearDown(handle.dispose);
-      await openDialog(tester, account: _SignedInAccount(), inDialog: () {});
-      expect(
-        tester.getSemantics(shortcut),
-        isSemantics(
-          label: 'Manage store subscription',
-          isButton: true,
-          hasTapAction: true,
-        ),
-      );
+      try {
+        await openDialog(tester, account: _SignedInAccount(), inDialog: () {});
+        expect(
+          tester.getSemantics(shortcut),
+          isSemantics(
+            label: 'Manage store subscription',
+            isButton: true,
+            hasTapAction: true,
+          ),
+        );
+      } finally {
+        handle.dispose();
+      }
     });
 
     testWidgets('both callbacks given: each fires only from its own place', (
