@@ -2240,5 +2240,181 @@ class ReviewSixRegressionTest(unittest.TestCase):
             self.assertNotIn("ghost", names)
 
 
+# ---------------------------------------------------------------------------------------------
+# Independent review #7 (head 0f2cbb5), infrastructure findings E-ext, A1, A2 (Yönetim: YAP).
+# RED first: every test below fails on 0f2cbb5.
+# ---------------------------------------------------------------------------------------------
+import extract_used_types as gen  # noqa: E402
+
+EXTENSIONS = (
+    ("motion_core", "src/scoring/reference_builder.dart", "MirrorAngles"),
+    ("motion_core", "src/rhythm/timing.dart", "TimingVerdictInfo"),
+    ("motion_core", "src/rhythm/beat_grid.dart", "BeatGridQueries"),
+    ("motion_account", "src/motion_release_policy.dart", "MotionTeenPurchaseStatus"),
+)
+
+
+class ExtensionUseTest(unittest.TestCase):
+    """E-ext: apps call the MEMBERS of a public extension, never its name (`1.0.mirrored()`), so a
+    name-only manifest does not notice an extension that becomes private."""
+
+    def _core(self, tmp, body="double mirrored() => -this;"):
+        _write(tmp, "core/packages/motion_core/lib/motion_core.dart", "library;\nexport 'src/ext.dart';\nexport 'src/t.dart';\n")
+        _write(tmp, "core/packages/motion_core/lib/src/ext.dart", "extension MirrorAngles on double {\n  " + body + "\n}\n")
+        _write(tmp, "core/packages/motion_core/lib/src/t.dart", "class Plain {}\n")
+        return Path(tmp) / "core"
+
+    def _app(self, tmp, code):
+        _write(tmp, "app/lib/a.dart", "import 'package:motion_core/motion_core.dart';\n" + code + "\n")
+        return Path(tmp) / "app"
+
+    def test_an_extension_is_used_when_only_a_member_is_called(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            used = gen.used_types(self._core(tmp), self._app(tmp, "void f() { 1.0.mirrored(); }"))
+            self.assertIn("MirrorAngles", used.get("motion_core", []), used)
+
+    def test_an_extension_nobody_calls_is_not_used(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            used = gen.used_types(self._core(tmp), self._app(tmp, "void f() { Plain(); }"))
+            self.assertNotIn("MirrorAngles", used.get("motion_core", []), used)
+            self.assertIn("Plain", used["motion_core"])
+
+    def test_a_member_name_in_a_comment_or_string_is_not_a_use(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code = "// 1.0.mirrored()\nvoid f() { var s = 'mirrored()'; }"
+            used = gen.used_types(self._core(tmp), self._app(tmp, code))
+            self.assertNotIn("MirrorAngles", used.get("motion_core", []), used)
+
+    def test_getters_count_as_members_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            core = self._core(tmp, "double get half => this / 2;")
+            used = gen.used_types(core, self._app(tmp, "void f() { 1.0.half; }"))
+            self.assertIn("MirrorAngles", used.get("motion_core", []), used)
+
+    def test_the_real_manifest_lists_the_four_public_extensions(self):
+        manifest = gate.load_manifest(REPO)
+        listed = {name for entry in manifest["frozen"] for names in entry["used_types"].values() for name in names}
+        for _, _, name in EXTENSIONS:
+            with self.subTest(extension=name):
+                self.assertIn(name, listed)
+
+    def test_making_a_used_extension_private_is_red_on_the_real_tree(self):
+        import shutil
+
+        manifest = gate.load_manifest(REPO)
+        for package, relative, name in EXTENSIONS:
+            with self.subTest(extension=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    for source in (REPO / "packages").glob("*"):
+                        if (source / "lib").is_dir():
+                            shutil.copytree(source / "lib", Path(tmp) / "packages" / source.name / "lib")
+                    self.assertEqual(gate.check_surface(Path(tmp), manifest), [])  # control: the copy is green
+                    target = Path(tmp) / "packages" / package / "lib" / relative
+                    text = target.read_text(encoding="utf-8")
+                    self.assertIn("extension " + name, text)
+                    target.write_text(text.replace("extension " + name, "extension _" + name), encoding="utf-8")
+                    found = gate.check_surface(Path(tmp), manifest)
+                    self.assertTrue(any(name in line for line in found), found)
+
+
+class ShadowingTest(unittest.TestCase):
+    """A1: `unittest discover -s tools/tests` puts that folder on sys.path[0]; a `hashlib.py` there
+    blinds the gate's own test. A file or folder named like a standard-library module is red."""
+
+    def test_the_real_tree_has_no_shadowing_names(self):
+        self.assertEqual(gate.check_shadowing(REPO), [])
+
+    def test_a_stdlib_named_file_is_red_in_both_gate_folders(self):
+        for folder in ("tools/tests", "tools/consumer_contract"):
+            for name in ("hashlib.py", "json.py", "re.py", "sys.py", "unittest.py", "pathlib.py"):
+                with self.subTest(folder=folder, name=name):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        _write(tmp, f"{folder}/{name}", "# shadow\n")
+                        found = gate.check_shadowing(Path(tmp))
+                        self.assertEqual(len(found), 1, found)
+                        self.assertIn(name, found[0])
+
+    def test_a_stdlib_named_package_folder_is_red(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "tools/tests/hashlib/__init__.py", "# shadow\n")
+            self.assertEqual(len(gate.check_shadowing(Path(tmp))), 1)
+
+    def test_an_ordinary_name_is_green(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write(tmp, "tools/tests/test_something.py", "# ok\n")
+            _write(tmp, "tools/consumer_contract/helper_thing.py", "# ok\n")
+            self.assertEqual(gate.check_shadowing(Path(tmp)), [])
+
+    def test_the_cli_runs_the_shadowing_check(self):
+        source = (REPO / "tools" / "consumer_contract" / "contract_check.py").read_text(encoding="utf-8")
+        self.assertIn("check_shadowing(", source.split("def main", 1)[1])
+
+    def test_the_docs_protect_the_test_folder(self):
+        text = (REPO / "docs" / "85-GERIYE-UYUM-KAPISI.md").read_text(encoding="utf-8")
+        self.assertIn("`tools/tests/` klasörünün TAMAMI", text)
+
+
+class CiWorkflowTest(unittest.TestCase):
+    """A2: the CI job must run exactly the two gate commands, with nothing that lets a red step pass."""
+
+    CHECK = "python3 -I tools/consumer_contract/contract_check.py --check-pins"
+    TESTS = "python3 -I -m unittest discover -s tools/tests -p test_consumer_contract.py -v"
+
+    def _real(self):
+        return (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+
+    def test_the_real_workflow_is_green(self):
+        self.assertEqual(gate.check_ci_workflow(self._real()), [])
+
+    def test_the_job_runs_exactly_the_two_commands(self):
+        text = self._real()
+        self.assertEqual(text.count("run: " + self.CHECK), 1)
+        self.assertEqual(text.count("run: " + self.TESTS), 1)
+
+    def _mutants(self):
+        text = self._real()
+        head = "    name: Geriye uyum kapısı (donuk dört uygulama, OST-CORE-004)\n"
+        yield "or true", text.replace("run: " + self.CHECK, "run: " + self.CHECK + " || true")
+        yield "or true on the tests", text.replace("run: " + self.TESTS, "run: " + self.TESTS + " || true")
+        yield "semicolon true", text.replace("run: " + self.CHECK, "run: " + self.CHECK + "; true")
+        yield "continue-on-error before", text.replace(
+            "      - name: Kapının kendisi", "      - continue-on-error: true\n        name: Kapının kendisi"
+        )
+        yield "continue-on-error after", text.replace(
+            "run: " + self.CHECK, "run: " + self.CHECK + "\n        continue-on-error: true"
+        )
+        yield "step if false", text.replace("run: " + self.CHECK, "if: false\n        run: " + self.CHECK)
+        yield "job if false", text.replace(head, head + "    if: false\n")
+        yield "job continue-on-error", text.replace(head, head + "    continue-on-error: true\n")
+        yield "block scalar", text.replace("run: " + self.CHECK, "run: |\n          " + self.CHECK)
+        yield "folded scalar", text.replace("run: " + self.CHECK, "run: >\n          " + self.CHECK)
+        yield "no -I", text.replace("run: " + self.CHECK, "run: python3 tools/consumer_contract/contract_check.py --check-pins")
+        yield "no --check-pins", text.replace("run: " + self.CHECK, "run: python3 -I tools/consumer_contract/contract_check.py")
+        yield "other pattern", text.replace("-p test_consumer_contract.py", "-p test_nothing.py")
+        yield "step replaced", text.replace("        run: " + self.CHECK + "\n", "        run: echo skipped\n")
+        yield "extra run", text.replace("run: " + self.CHECK, "run: " + self.CHECK + "\n\n      - run: echo extra")
+        yield "shell override", text.replace("run: " + self.CHECK, "shell: true\n        run: " + self.CHECK)
+        yield "job defaults", text.replace(head, head + "    defaults:\n      run:\n        shell: true\n")
+        yield "job renamed away", text.replace("  consumer-contract:", "  consumer-contract-renamed:")
+        yield "trigger removed", text.replace("  pull_request:\n", "")
+        yield "push removed", text.replace('  push:\n    branches: ["**"]\n', "")
+
+    def test_every_mutant_is_red(self):
+        real = self._real()
+        for label, mutant in self._mutants():
+            with self.subTest(mutant=label):
+                self.assertNotEqual(mutant, real, "the mutation did not apply")
+                self.assertTrue(gate.check_ci_workflow(mutant), label)
+
+    def test_the_cli_runs_the_workflow_check(self):
+        source = (REPO / "tools" / "consumer_contract" / "contract_check.py").read_text(encoding="utf-8")
+        self.assertIn("check_ci_workflow(", source.split("def main", 1)[1])
+
+    def test_the_docs_say_package_metadata_is_not_checked(self):
+        text = (REPO / "docs" / "85-GERIYE-UYUM-KAPISI.md").read_text(encoding="utf-8")
+        self.assertIn("paket meta verisi", text)
+        self.assertIn("denetlenmez", text)
+
+
 if __name__ == "__main__":
     unittest.main()
