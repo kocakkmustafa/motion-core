@@ -453,7 +453,8 @@ class SqlMaskingTest(unittest.TestCase):
 
     def test_doubled_quote_and_e_string_escapes(self):
         self.assertIn("drop table x", gate.mask_sql("select 'it''s -- fine'; drop table x;"))
-        self.assertIn("drop table x", gate.mask_sql("select E'a\\' -- b'; drop table x;"))
+        with self.assertRaises(ValueError):  # E strings are outside the narrow grammar
+            gate.mask_sql("select E'a\\' -- b'; drop table x;")
 
     def test_comments_are_removed_and_block_comments_nest(self):
         masked = gate.mask_sql("-- drop table a;\n/* x /* drop table b */ drop table c */ select 1;")
@@ -673,7 +674,7 @@ REVIEW2_GREEN = [
     "comment on table public.motion_profiles is $bar$ drop table public.motion_profiles; $bar$;",
     # MAJOR 5: a migration may lock down what it creates itself (H-22 pattern).
     "create table public.motion_extra (id uuid);\nrevoke all on public.motion_extra from public, anon;",
-    "create or replace function public.motion_pure(int) returns int language sql as $$ select 1 $$;\n"
+    "create function public.motion_pure(int) returns int language sql as $$ select 1 $$;\n"
     "revoke all on function public.motion_pure(int) from public, anon;",
 ]
 
@@ -830,7 +831,7 @@ ALLOW_LIST_GREEN = [
     "alter table public.motion_profiles add column d uuid references public.motion_profiles (id);",
     # indexes (unique only on a table created here)
     "create index i on public.motion_profiles (id);",
-    "create index concurrently if not exists i2 on public.motion_profiles using btree (birth_year);",
+    "create index concurrently i2 on public.motion_profiles using btree (birth_year);",
     "create table public.motion_new (id uuid);\ncreate unique index u on public.motion_new (id);",
     # functions and procedures: a NEW name, plain body
     "create function public.motion_fresh(int) returns int language sql as $$ select 1 $$;",
@@ -841,7 +842,7 @@ ALLOW_LIST_GREEN = [
     "for each row execute function public.f();",
     # policies (permissive), grants, comments
     "create policy p on public.motion_profiles for select using (true);",
-    'create policy "own rows" on public.motion_profiles for all to authenticated using (id = auth.uid());',
+    'create policy "own_rows" on public.motion_profiles for all to authenticated using (id = auth.uid());',
     "grant select, insert on public.motion_profiles to authenticated;",
     "grant execute on function public.motion_was_account_deleted(uuid) to service_role;",
     "comment on table public.motion_profiles is 'a note; with a semicolon';",
@@ -873,6 +874,15 @@ ALLOW_LIST_RED = [
     "delete from public.motion_profiles;",
     "truncate public.motion_profiles;",
     "vacuum;",
+    # a name created twice, in one migration (sequence / type / function / table)
+    "create sequence public.s;\ncreate sequence public.s;",
+    "create type public.t as enum ('a');\ncreate type public.t as enum ('b');",
+    "create function public.f() returns int language sql as $$ select 1 $$;\n"
+    "create function public.f() returns int language sql as $$ select 2 $$;",
+    "create table public.a (id int);\ncreate table public.a (id int);",
+    # `if not exists` is red everywhere: the name may already be there and the statement does nothing
+    "create sequence if not exists public.s;",
+    "create index if not exists i on public.motion_profiles (id);",
 ]
 
 
@@ -937,8 +947,22 @@ REVIEW4_GREEN = [
     'create table "motion_new" (id int);\nrevoke all on public.motion_new from anon;',
     "alter table public.motion_profiles add column a int not null default 5;",
     "alter table public.motion_profiles add column a int generated always as (birth_year + 1) stored;",
-    "comment on table public.motion_profiles is $é$ it's fine; drop table x; $é$;",
-    "create table public.q (\"weird name(\" int);\ncomment on table public.q is 'ok';",
+    "comment on table public.motion_profiles is $tag$ it's fine; drop table x; $tag$;",
+    'create table public.q ("Weird_Name1" int);\ncomment on table public.q is \'ok; fine\';',
+]
+# Outside the NARROW grammar (Orchestration H-27 add-on 3): red even where PostgreSQL would accept it.
+REVIEW4_OUTSIDE_GRAMMAR = [
+    "comment on table public.motion_profiles is $é$ it's fine $é$;",  # non-ASCII dollar tag
+    "comment on table public.motion_profiles is $a-b$ x $a-b$;",  # odd tag
+    "comment on table public.motion_profiles is E'it\\'s';",  # E string
+    "comment on table public.motion_profiles is U&'d\\0061t';",  # U& string
+    "comment on table public.motion_profiles is B'101';",
+    'create table public.q ("weird name(" int);',  # special characters in a quoted name
+    'create table public."a;b" (a int);',
+    'create table public."a""b" (a int);',
+    'create table public."" (a int);',
+    "create table public.motion_x (café int);",  # non-ASCII outside strings
+    "comment on table public.motion_profiles is 'ok'; -- fine\n/* nested /* comment */ never closed",
 ]
 
 
@@ -961,18 +985,24 @@ class ReviewFourRegressionTest(unittest.TestCase):
             with self.subTest(sql=sql):
                 self.assertEqual(self._new(sql), [], sql)
 
-    def test_the_lexer_reads_what_postgresql_reads(self):
-        masked = gate.mask_sql("comment on table t is $é$ ' $é$;\ndrop table x;\ncomment on table t is $é$ ' $é$;")
-        self.assertIn("drop table x", masked)
+    def test_the_lexer_reads_the_forms_it_accepts_exactly(self):
+        # `a$e'\'` is the name a$e and a plain string holding a backslash (no E prefix)
         masked = gate.mask_sql("select a$e'\\';\ndrop table x;\nselect a$e'\\';")
         self.assertIn("drop table x", masked)
-        masked = gate.mask_sql("select e'\\'; drop table y; select 1 -- ';\n")
-        self.assertNotIn("drop table y", masked)
+        masked = gate.mask_sql("select 1 -- it's\n; drop table y; select $tag$ ' $tag$;")
+        self.assertIn("drop table y", masked)
+        self.assertNotIn("it", masked.replace("select", ""))
 
-    def test_a_bracket_in_a_quoted_name_stays_inside_the_name(self):
-        statements = gate._statements('alter table t add column "x(" int, add column "y)" int;')
-        self.assertEqual(len(statements), 1)
-        self.assertEqual(len(gate._split_top_level(statements[0].split(" ", 3)[3])), 2)
+    def test_everything_outside_the_narrow_grammar_is_red(self):
+        for sql in REVIEW4_OUTSIDE_GRAMMAR:
+            with self.subTest(sql=sql):
+                self.assertTrue(self._new(sql), sql)
+                with self.assertRaises(ValueError):
+                    gate.mask_sql(sql)
+
+    def test_a_bracket_in_a_quoted_name_is_outside_the_grammar(self):
+        with self.assertRaises(ValueError):
+            gate._statements('alter table t add column "x(" int, add column "y)" int;')
 
     def test_unbalanced_brackets_are_red(self):
         with self.assertRaises(ValueError):
@@ -1161,7 +1191,9 @@ class SurvivingMutantsTest(unittest.TestCase):
         masked = gate.mask_sql('drop table "Public"."motion_profiles";')
         self.assertIn('"Public"', masked)
         self.assertIn('"motion_profiles"', masked)
-        self.assertEqual(gate._statements('drop table "a;b";'), ['drop table "a$3b$b"'])
+        with self.assertRaises(ValueError):
+            gate._statements('drop table "a;b";')
+        self.assertEqual(gate._statements('drop table "A_b1";'), ['drop table "A_b1"'])
 
     def test_extension_declarations_are_exports(self):
         with tempfile.TemporaryDirectory() as tmp:

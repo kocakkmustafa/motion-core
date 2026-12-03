@@ -59,76 +59,127 @@ def _strip_dart_comments(text):
     return re.sub(r"(?m)^[ \t]*//.*$", "", text)
 
 
-def mask_sql(text):
-    """Lower-cased SQL where nothing executable hides in comments or quotes.
+# NARROW grammar (Orchestration H-27 add-on 3, "unreadable or ambiguous is red"): ASCII only
+# outside strings, comments and dollar bodies. We do not imitate every PostgreSQL lexer corner;
+# whatever is outside this grammar raises ValueError and the whole migration is red.
+_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
+_NUMBER = re.compile(r"[0-9][A-Za-z0-9_$.]*")
+_DOLLAR_TAG = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$")  # `$$`, `$tag$`; never a non-ASCII or odd tag
+_PLAIN_QUOTED = re.compile(r"[A-Za-z0-9_]+")
+_STRING_PREFIXES = ("e", "b", "x", "n", "u")  # E'..' B'..' X'..' N'..' U&'..' are outside the grammar
 
-    Comments (also nested block comments) become a space; string literals
-    ('..' with '' escapes, E'..' with backslash escapes) become ''; dollar-quoted
-    bodies become $$$$ (a function body is runtime logic, not a migration
-    statement; a `do` block stays visible as the `do` keyword); quoted
-    identifiers are kept so their names can still be matched.
-    """
-    out = []
-    i, n = 0, len(text)
+
+def _scan_quoted(text, start, quote, backslash=False):
+    """Content and end index of a quoted run; a doubled quote is one quote. Unterminated: ValueError."""
+    i, n, out = start + 1, len(text), []
     while i < n:
         c = text[i]
-        pair = text[i : i + 2]
-        if pair == "--":
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-            out.append(" ")
-        elif pair == "/*":
-            depth, i = 1, i + 2
-            while i < n and depth:
-                if text[i : i + 2] == "/*":
-                    depth, i = depth + 1, i + 2
-                elif text[i : i + 2] == "*/":
-                    depth, i = depth - 1, i + 2
-                else:
-                    i += 1
-            out.append(" ")
-        elif c == "'":
-            escaped = i > 0 and text[i - 1] in "eE" and (i < 2 or not (text[i - 2].isalnum() or text[i - 2] == "_"))
-            j = i + 1
-            while j < n:
-                if escaped and text[j] == "\\":
-                    j += 2
-                    continue
-                if text[j] == "'":
-                    if text[j + 1 : j + 2] == "'":
-                        j += 2
-                        continue
-                    break
-                j += 1
-            out.append("''")
-            i = j + 1
-        elif c == '"':
-            j = i + 1
-            while j < n:
-                if text[j] == '"':
-                    if text[j + 1 : j + 2] == '"':
-                        j += 2
-                        continue
-                    break
-                j += 1
-            out.append(text[i : j + 1])
-            i = j + 1
-        elif c == "$":
-            # `foo$bar$` is ONE identifier: a dollar quote never opens right
-            # after an identifier character (letters, digits, `_`, `$`, non-ASCII).
-            after_identifier = i > 0 and (text[i - 1].isalnum() or text[i - 1] in "_$" or ord(text[i - 1]) > 127)
-            tag = None if after_identifier else re.match(r"\$(?:[A-Za-z_]\w*)?\$", text[i:])
-            if tag:
-                close = text.find(tag.group(0), i + len(tag.group(0)))
-                out.append("$$$$")
-                i = n if close < 0 else close + len(tag.group(0))
+        if backslash and c == "\\" and i + 1 < n:
+            out.append(text[i : i + 2])
+            i += 2
+        elif c == quote:
+            if text[i + 1 : i + 2] == quote:
+                out.append(quote)
+                i += 2
             else:
-                out.append(c)
-                i += 1
+                return "".join(out), i + 1
         else:
             out.append(c)
             i += 1
-    return "".join(out).lower()
+    raise ValueError(f"unterminated {quote} quote at offset {start}")
+
+
+def _plain_quoted_identifier(content):
+    """A quoted name stays one token, case kept, but only with [A-Za-z0-9_]: a bracket, comma, quote,
+    semicolon, space or non-ASCII character inside a name is outside the grammar (red)."""
+    if not _PLAIN_QUOTED.fullmatch(content):
+        raise ValueError(f"quoted name with a character outside [A-Za-z0-9_]: {content[:20]!r}")
+    return f'"{content}"'
+
+
+def _lex(text):
+    """Tokens (kind, value) of a migration under the NARROW grammar. ValueError = red.
+
+    Comments (nested too) vanish; plain '..' strings become ''; dollar-quoted bodies with an ASCII
+    tag become $$$$ (a function body is runtime logic, not a migration statement); unquoted words
+    are lower-cased; quoted names keep their case. Red (ValueError): an unterminated string,
+    comment, quote or dollar quote; any non-ASCII character outside strings/comments/bodies; a
+    string prefix (E, B, X, N, U&); a quoted name with a character outside [A-Za-z0-9_]. A prefix
+    counts only as a whole word, so `a$e'x'` is the name `a$e` followed by a string.
+    """
+    tokens, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c.isspace():
+            i += 1
+        elif text.startswith("--", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+            if depth:
+                raise ValueError("unterminated block comment")
+        elif c == "'":
+            _, i = _scan_quoted(text, i, "'")
+            tokens.append(("str", "''"))
+        elif c == '"':
+            content, i = _scan_quoted(text, i, '"')
+            tokens.append(("ident", _plain_quoted_identifier(content)))
+        elif c == "$":
+            tag = _DOLLAR_TAG.match(text, i)
+            if tag:
+                close = text.find(tag.group(0), i + len(tag.group(0)))
+                if close < 0:
+                    raise ValueError(f"unterminated dollar quote {tag.group(0)}")
+                tokens.append(("str", "$$$$"))
+                i = close + len(tag.group(0))
+            elif text[i + 1 : i + 2].isdigit():  # a parameter: $1
+                tokens.append(("op", "$"))
+                i += 1
+            else:
+                raise ValueError("a `$` that is neither a plain dollar-quote tag nor a parameter")
+        else:
+            word = _WORD.match(text, i)
+            if word:
+                lowered, end = word.group(0).lower(), word.end()
+                following = text[end : end + 2]
+                if lowered in _STRING_PREFIXES and (following.startswith("'") or following in ("&'", '&"')):
+                    raise ValueError(f"string or identifier prefix {lowered.upper()} is outside the grammar")
+                tokens.append(("word", lowered))
+                i = end
+            else:
+                number = _NUMBER.match(text, i)
+                if number:
+                    tokens.append(("word", number.group(0).lower()))
+                    i = number.end()
+                elif ord(c) > 127:
+                    raise ValueError(f"non-ASCII character U+{ord(c):04X} outside a string or comment")
+                else:
+                    tokens.append(("op", c))
+                    i += 1
+    return tokens
+
+
+def mask_sql(text):
+    """The migration as one lower-case string where nothing executable hides in comments or quotes.
+
+    Tokens are joined by single spaces (none around `.` or before `;`), so `public.motion_profiles`
+    stays whole. Raises ValueError for an unterminated string, comment or quote.
+    """
+    out, previous = [], None
+    for _, value in _lex(text):
+        if out and value not in (".", ";") and previous != ".":
+            out.append(" ")
+        out.append(value)
+        previous = value
+    return "".join(out)
 
 
 def _statements(text):
@@ -301,30 +352,78 @@ def _norm_name(raw):
     return name[len("public.") :] if name.startswith("public.") else name
 
 
-def _created_names(statements):
-    """Names that CREATE statements introduce, in file order: [(index, name)]."""
-    found = []
-    for index, stmt in enumerate(statements):
-        match = _CREATE_OBJECT.match(stmt)
-        if match:
-            found.append((index, _norm_name(match.group(1))))
-    return found
+def _plain(stmt):
+    """The statement with every quoted name blanked, so a keyword-looking name (`"default"`) is not a keyword."""
+    return re.sub(r'"[A-Za-z0-9_]*"', '"q"', stmt)
 
 
 def _split_top_level(text, separator=","):
+    """Split on a top-level separator. Unbalanced brackets: ValueError (the migration is red)."""
     parts, depth, current = [], 0, []
     for char in text:
         if char == "(":
             depth += 1
         elif char == ")":
             depth -= 1
+            if depth < 0:
+                raise ValueError("unbalanced brackets")
         if char == separator and depth == 0:
             parts.append("".join(current))
             current = []
         else:
             current.append(char)
+    if depth:
+        raise ValueError("unbalanced brackets")
     parts.append("".join(current))
     return [p.strip() for p in parts if p.strip()]
+
+
+def _table_columns(stmt):
+    """Column definitions of a CREATE TABLE statement: [(name, rest)], constraints skipped."""
+    start = stmt.find("(")
+    if start < 0:
+        return []
+    depth = 0
+    for end in range(start, len(stmt)):
+        depth += {"(": 1, ")": -1}.get(stmt[end], 0)
+        if depth == 0:
+            break
+    else:
+        raise ValueError("unbalanced brackets")
+    columns = []
+    for definition in _split_top_level(stmt[start + 1 : end]):
+        match = re.match(r"(\"[A-Za-z0-9_]+\"|[A-Za-z_][A-Za-z0-9_$]*)\s*(.*)", definition, re.S)
+        if match and match.group(1) not in ("constraint", "primary", "unique", "check", "foreign", "exclude", "like"):
+            columns.append((match.group(1).strip('"'), match.group(2)))
+    return columns
+
+
+def _implicit_sequences(table, stmt):
+    """`<table>_<column>_seq` for each serial / identity column: PostgreSQL creates these itself."""
+    prefix = table.rpartition(".")[0]
+    prefix = prefix + "." if prefix else ""
+    base = table.rpartition(".")[2]
+    names = []
+    for name, rest in _table_columns(stmt):
+        plain_rest = _plain(rest)
+        if re.match(r"(?:small|big)?serial\b", plain_rest) or re.search(
+            r"\bgenerated\s+(?:always|by\s+default)\s+as\s+identity\b", plain_rest
+        ):
+            names.append(f"{prefix}{base}_{name}_seq")
+    return names
+
+
+def _created_names(statements):
+    """Names that CREATE statements introduce, in file order: [(index, name)]."""
+    found = []
+    for index, stmt in enumerate(statements):
+        match = _CREATE_OBJECT.match(stmt)
+        if match:
+            name = _norm_name(match.group(1))
+            found.append((index, name))
+            if re.match(r"create\s+(?:(?:global\s+|local\s+)?(?:temp|temporary)\s+|unlogged\s+)?table\b", stmt):
+                found.extend((index, seq) for seq in _implicit_sequences(name, stmt))
+    return found
 
 
 _REVOKE = re.compile(r"revoke\b(.*?)\bon\s+(.*?)\s+from\b", re.S)
@@ -347,13 +446,28 @@ def _revoke_hits_existing(stmt, created):
 
 
 _CONSTRAINT_ACTION = re.compile(r"add\s+(?:constraint\b|check\b|unique\b|primary\s+key\b|foreign\s+key\b|exclude\b)")
-_HAS_VALUE = re.compile(r"\b(?:default|generated|identity|serial|bigserial|smallserial)\b")
+_ADD_COLUMN = re.compile(
+    r"add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?(\"[A-Za-z0-9_]+\"|[A-Za-z_][A-Za-z0-9_$]*)\s*(.*)", re.S
+)
+
+
+def _column_gets_a_value(rest):
+    """A NOT NULL column is safe for old rows and old writers only with a non-null default or a generated value."""
+    return bool(
+        re.search(r"\bdefault\s+(?!null\b|\()", rest)
+        or re.match(r"(?:small|big)?serial\b", rest)
+        or re.search(r"\bgenerated\s+always\s+as\b.*\bstored\b", rest, re.S)
+        or re.search(r"\bgenerated\s+(?:always|by\s+default)\s+as\s+identity\b", rest)
+    )
 
 
 def _alter_table_problem(table, body, created):
-    """Why an ALTER TABLE is not additive, or None. A table this migration created may grow freely."""
+    """Why an ALTER TABLE is not additive, or None. A table this migration created may grow freely.
+
+    Keywords are read on the text with quoted names blanked, so a column called "default" is a name.
+    """
     mine = table in created
-    for action in _split_top_level(body):
+    for action in _split_top_level(_plain(body)):
         if mine and re.match(r"(?:enable|force)\s+row\s+level\s+security$", action):
             continue
         if not re.match(r"add\s", action):
@@ -362,8 +476,14 @@ def _alter_table_problem(table, body, created):
             continue
         if _CONSTRAINT_ACTION.match(action):
             return "constraint on an existing table"
-        if re.search(r"\bnot\s+null\b", action) and not _HAS_VALUE.search(action):
-            return "NOT NULL column without default on an existing table"
+        column = _ADD_COLUMN.match(action)
+        if not column:
+            return f"alter table action `{action[:30]}` is not an added column"
+        rest = column.group(2)
+        if re.search(r"\b(?:check|unique|primary\s+key|exclude)\b", rest):
+            return "inline constraint on a column added to an existing table"
+        if re.search(r"\bnot\s+null\b", rest) and not _column_gets_a_value(rest):
+            return "NOT NULL column without a value on an existing table"
     return None
 
 
@@ -376,14 +496,19 @@ def _not_allowed(stmt, created, earlier):
     `earlier`: objects older migrations created.
     """
     new = lambda name: name not in earlier and name not in created  # noqa: E731
-    match = re.match(r"create\s+table\s+(?:if\s+not\s+exists\s+)?(" + _NAME + r")\s*\(", stmt)
+    plain = _plain(stmt)  # keywords are read here, names above
+    # `if not exists` is red everywhere: when the name is already there it silently does nothing and
+    # whatever follows (a trigger, an insert, a revoke) lands on an object the gate never saw.
+    match = re.match(r"create\s+table\s+(?!if\s+not\s+exists\b)(" + _NAME + r")\s*\(", stmt)
     if match:
+        if re.search(r"\binherits\b|\bpartition\s+of\b", plain):
+            return "table inheritance: the child rows show up in the parent's selects"
         return None if new(_norm_name(match.group(1))) else "create table on an existing name"
     match = re.match(r"alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(" + _NAME + r")\s+(.*)", stmt, re.S)
     if match:
         return _alter_table_problem(_norm_name(match.group(1)), match.group(2), created)
     match = re.match(
-        r"create\s+(unique\s+)?index\s+(?:concurrently\s+)?(?:if\s+not\s+exists\s+)?(?:" + _NAME + r"\s+)?on\s+(?:only\s+)?("
+        r"create\s+(unique\s+)?index\s+(?:concurrently\s+)?(?:" + _NAME + r"\s+)?on\s+(?:only\s+)?("
         + _NAME + r")",
         stmt,
     )
@@ -391,16 +516,20 @@ def _not_allowed(stmt, created, earlier):
         if match.group(1) and _norm_name(match.group(2)) not in created:
             return "unique index on an existing table"
         return None
-    match = re.match(r"create\s+(or\s+replace\s+)?(?:function|procedure)\s+(" + _NAME + r")\s*\(", stmt)
+    if re.match(r"create\s+or\s+replace\b", stmt):
+        # Not even for a new name: the migrations cannot see what the platform or the dashboard
+        # created (auth.uid, public.handle_new_user), so `or replace` could overwrite it.
+        return "create or replace is not allowed (use plain create with a new name)"
+    match = re.match(r"create\s+(?:function|procedure)\s+(" + _NAME + r")\s*\(", stmt)
     if match:
-        if re.search(r"\bbegin\s+atomic\b", stmt):
+        if re.search(r"\bbegin\s+atomic\b", plain):
             return "SQL-standard function body (begin atomic) is runtime logic the gate cannot read"
-        return None if new(_norm_name(match.group(2))) else "create function on an existing name"
-    match = re.match(r"create\s+(?:or\s+replace\s+)?(?:constraint\s+)?trigger\s+" + _NAME + r"\s+.*?\bon\s+(" + _NAME + r")", stmt, re.S)
+        return None if new(_norm_name(match.group(1))) else "create function on an existing name"
+    match = re.match(r"create\s+(?:constraint\s+)?trigger\s+" + _NAME + r"\s+.*?\bon\s+(" + _NAME + r")", stmt, re.S)
     if match:
         return None if _norm_name(match.group(1)) in created else "trigger on an existing table"
     if re.match(r"create\s+policy\s+" + _NAME + r"\s+on\s+" + _NAME, stmt):
-        return "restrictive policy" if re.search(r"\bas\s+restrictive\b", stmt) else None
+        return "restrictive policy" if re.search(r"\bas\s+restrictive\b", plain) else None
     if re.match(r"grant\b", stmt) or re.match(r"comment\s+on\b", stmt):
         return None
     if stmt.startswith("revoke"):
@@ -408,13 +537,46 @@ def _not_allowed(stmt, created, earlier):
     match = re.match(r"insert\s+into\s+(?:only\s+)?(" + _NAME + r")", stmt)
     if match:
         return None if _norm_name(match.group(1)) in created else "insert into an existing table"
-    match = re.match(r"create\s+(?:sequence|type)\s+(?:if\s+not\s+exists\s+)?(" + _NAME + r")", stmt)
+    match = re.match(r"create\s+(?:sequence|type)\s+(?!if\s+not\s+exists\b)(" + _NAME + r")", stmt)
     if match:
         return None if new(_norm_name(match.group(1))) else "create on an existing name"
-    match = re.match(r"alter\s+sequence\s+(?:if\s+exists\s+)?(" + _NAME + r")", stmt)
+    match = re.match(r"alter\s+sequence\s+(?!if\s+exists\b)(" + _NAME + r")\s+(.*)", stmt, re.S)
     if match:
+        if re.search(r"\b(?:rename|owner|set\s+schema)\b", plain):
+            return "alter sequence rename/owner/set schema"
         return None if _norm_name(match.group(1)) in created else "alter sequence on an existing sequence"
     return "statement is not on the allow-list"
+
+
+def _call_pattern(name):
+    """Regex for `name(` as a call: bare, `public.`-qualified or quoted; never a longer name."""
+    parts = [r"\"?" + re.escape(part) + r"\"?" for part in name.split(".")]
+    pattern = r"\s*\.\s*".join(parts)
+    if len(parts) == 1:
+        pattern = r"(?:\"?public\"?\s*\.\s*)?" + pattern
+    return re.compile(r"(?<![\w$.\"])" + pattern + r"\s*\(")
+
+
+def _runs_at_migration_time(stmt, functions, triggered):
+    """Why an otherwise allowed statement would run logic during the migration, or None.
+
+    A function this migration created must not appear in any other expression (default, check,
+    generated, index, policy, insert values): those evaluate it now or on the first client write.
+    Only create/grant/revoke/comment statements may name it, and a trigger may `execute function` it.
+    An insert into a table that already has a trigger from this migration fires that trigger now.
+    """
+    if re.match(r"(?:create\s+(?:function|procedure)\b|grant\b|revoke\b|comment\s+on\b)", stmt):
+        return None
+    body = stmt
+    if re.match(r"create\s+(?:constraint\s+)?trigger\b", stmt):
+        body = re.sub(r"\bexecute\s+(?:function|procedure)\s+" + _NAME + r"\s*\([^)]*\)", " ", stmt)
+    for name in sorted(functions):
+        if _call_pattern(name).search(body):
+            return f"uses the function {name} that this migration creates (it would run now or on the first write)"
+    insert = re.match(r"insert\s+into\s+(?:only\s+)?(" + _NAME + r")", stmt)
+    if insert and _norm_name(insert.group(1)) in triggered:
+        return "insert into a table whose trigger this migration creates (the trigger would fire now)"
+    return None
 
 
 def _destructive_labels(root, manifest, statements, earlier_created=frozenset()):
@@ -426,9 +588,18 @@ def _destructive_labels(root, manifest, statements, earlier_created=frozenset())
             labels.append(label)
 
     created = set()  # objects this migration creates for the first time, as of the current statement
-    creations = dict(((index, name) for index, name in _created_names(statements)))
+    functions = set()  # functions/procedures this migration creates: they must not run during it
+    triggered = set()  # tables of this migration that already have a trigger: an insert would run it
+    creations = {}
+    for index, name in _created_names(statements):
+        creations.setdefault(index, []).append(name)
     for index, stmt in enumerate(statements):
-        reason = _not_allowed(stmt, created, earlier_created)
+        try:
+            reason = _not_allowed(stmt, created, earlier_created)
+            if reason is None:
+                reason = _runs_at_migration_time(stmt, functions, triggered)
+        except ValueError as error:
+            reason = f"unreadable statement ({error})"
         if reason:
             # The old deny-list names what a statement does; the allow-list decides.
             named = [label for label, pattern in _DESTRUCTIVE if re.match(pattern, stmt, re.S)]
@@ -438,8 +609,14 @@ def _destructive_labels(root, manifest, statements, earlier_created=frozenset())
                 add(reason)
         # Created for the first time HERE only if no earlier migration created it too
         # (`create or replace` of an old contract function does not make it new).
-        if index in creations and creations[index] not in earlier_created:
-            created.add(creations[index])
+        for name in creations.get(index, []):
+            if name not in earlier_created:
+                created.add(name)
+        if re.match(r"create\s+(?:function|procedure)\b", stmt):
+            functions.update(name for name in creations.get(index, []) if name not in earlier_created)
+        trigger = re.match(r"create\s+(?:constraint\s+)?trigger\s+" + _NAME + r"\s+.*?\bon\s+(" + _NAME + r")", stmt, re.S)
+        if trigger:
+            triggered.add(_norm_name(trigger.group(1)))
     return labels
 
 
@@ -489,20 +666,30 @@ def check_new_migrations(root, manifest):
     baseline = manifest["migration_baseline"]
     earlier = set()  # names every older migration (baseline included) created
     for migration in _migrations(root):
-        statements = _statements(migration.read_text(encoding="utf-8"))
+        try:
+            statements = _statements(migration.read_text(encoding="utf-8"))
+        except ValueError as error:
+            if _stamp(migration) > baseline:
+                labels = [f"unreadable under the narrow SQL grammar ({error})"]
+                problems.append(_new_migration_problem(migration.name, labels))
+            continue
         if _stamp(migration) <= baseline:
             earlier |= {name for _, name in _created_names(statements)}
             continue
         labels = _destructive_labels(root, manifest, statements, frozenset(earlier))
         earlier |= {name for _, name in _created_names(statements)}
         if labels:
-            problems.append(
-                f"new migration {migration.name} is destructive or not on the allow-list ({', '.join(labels)}); "
-                "only the listed additive forms pass (fail-closed). An unrecognised or ambiguous statement, a "
-                "deliberate break or a wider list needs a ticket, an Orchestration decision and a separate PR "
-                "(docs/85-GERIYE-UYUM-KAPISI.md)"
-            )
+            problems.append(_new_migration_problem(migration.name, labels))
     return problems
+
+
+def _new_migration_problem(name, labels):
+    return (
+        f"new migration {name} is destructive or not on the allow-list ({', '.join(labels)}); "
+        "only the listed additive forms pass (fail-closed). An unrecognised or ambiguous statement, a "
+        "deliberate break or a wider list needs a ticket, an Orchestration decision and a separate PR "
+        "(docs/85-GERIYE-UYUM-KAPISI.md)"
+    )
 
 
 def pin_is_ancestor(repo, sha):
