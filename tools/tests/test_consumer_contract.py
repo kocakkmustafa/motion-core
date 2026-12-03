@@ -717,6 +717,96 @@ class ReviewTwoRegressionTest(unittest.TestCase):
             self.assertEqual(len(gate.check_surface(Path(tmp), _manifest(frozen=[entry]))), 1)
 
 
+REVIEW3_RED = [
+    # BLOCKER: `drop` after any ALTER, not only `alter table`.
+    "alter publication supabase_realtime drop table public.motion_profiles;",
+    "alter extension e drop table t;",
+    "alter materialized view mv drop column a;",
+    "alter foreign table ft drop column a;",
+    "alter type ty drop attribute a;",
+    "alter domain d drop constraint c;",
+    # MAJOR 1: logic that runs at migration time from a function the migration creates.
+    "create function public.zz() returns void language plpgsql as $$ begin delete from public.motion_profiles; end $$;\n"
+    "select public.zz();",
+    "create function public.zz() returns void language plpgsql as $$ begin delete from public.motion_profiles; end $$;\n"
+    "call public.zz();",
+    "create procedure public.zz() language plpgsql as $$ begin delete from public.motion_profiles; end $$;\n"
+    "call public.zz();",
+    "create function public.zz() returns void language sql begin atomic delete from public.motion_profiles; end;",
+    # MAJOR 2: redefining a contract function with another header, a trigger on an old table.
+    "create or replace function public.motion_was_account_deleted(uuid) returns boolean language sql security invoker as $$ select false $$;",
+    "create or replace function public.motion_was_account_deleted(uuid) returns boolean language sql security definer set search_path = '' as $$ select false $$;",
+    "create or replace function public.motion_was_account_deleted(uuid) returns text language sql as $$ select 'x' $$;",
+    "create trigger tg before insert on public.motion_profiles for each row execute function public.f();",
+    "create constraint trigger tg after insert on public.motion_profiles for each row execute function public.f();",
+    # MAJOR 3: other statements that break a client without dropping anything.
+    "alter role anon nologin;",
+    "alter user authenticator set statement_timeout = '1ms';",
+    "alter role authenticator set statement_timeout = '1ms';",
+    "alter sequence public.some_seq restart with 1;",
+    "alter sequence public.some_seq maxvalue 5;",
+    "alter domain d add constraint c check (value > 0);",
+    "alter domain d set not null;",
+    # MINOR: quoted column name with a space, EXPLAIN ANALYZE really runs the statement.
+    'alter table public.motion_profiles alter column "birth year" type bigint;',
+    'alter table public.motion_profiles alter column "birth year" set data type bigint;',
+    "explain analyze delete from public.motion_profiles;",
+    "explain (analyze, verbose) update public.motion_profiles set birth_year = 1;",
+]
+REVIEW3_GREEN = [
+    # Same header, new body: an ordinary fix of an old function.
+    "create or replace function public.motion_was_account_deleted(uuid)\n"
+    "returns boolean language sql as $$ select true $$;",
+    "create function public.motion_new(int) returns int language sql as $$ select 1 $$;",
+    "create table public.motion_x (id int);\ncreate trigger tg before insert on public.motion_x for each row execute function public.f();",
+    "create table public.motion_x (id int);\ncreate sequence public.s;\nalter sequence public.s owned by public.motion_x.id;",
+    "create sequence public.s;\nalter sequence public.s increment by 2;",
+]
+# Must be RED: a drop hidden behind `a$$$x$` (one identifier) is a real drop.
+REVIEW3_HIDDEN_DROP = "select 1 as a$$$x$;\ndrop table public.motion_profiles;\nselect $x$ q $x$;"
+
+
+class ReviewThreeRegressionTest(unittest.TestCase):
+    """Independent review #3 of 3fc13df: BLOCKER 1, MAJOR 3, MINOR 4."""
+
+    def _new(self, sql):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(tmp, f"supabase/migrations/{NEW_NAME}", sql + "\n")
+            return gate.check_new_migrations(Path(tmp), _manifest())
+
+    def test_each_shape_from_review_three_is_red(self):
+        for sql in REVIEW3_RED:
+            with self.subTest(sql=sql):
+                self.assertTrue(self._new(sql), sql)
+
+    def test_safe_shapes_stay_green(self):
+        for sql in REVIEW3_GREEN:
+            with self.subTest(sql=sql):
+                self.assertEqual(self._new(sql), [], sql)
+
+    def test_dollar_run_inside_an_identifier_is_not_a_quote(self):
+        masked = gate.mask_sql("select 1 as a$$$x$;\ndrop table t;\nselect $x$ q $x$;")
+        self.assertEqual([s for s in masked.split(";") if s.strip()][1].strip(), "drop table t")
+        self.assertTrue(self._new(REVIEW3_HIDDEN_DROP))
+
+    def test_publication_drop_of_a_contract_table_breaks_the_server_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            _write(
+                tmp,
+                "supabase/migrations/20260201000000_pub.sql",
+                "alter publication supabase_realtime drop table public.motion_profiles;\n",
+            )
+            self.assertTrue(gate.check_server_contract(Path(tmp), _manifest()))
+
+    def test_the_docs_count_matches_the_gate(self):
+        text = (REPO / "docs" / "85-GERIYE-UYUM-KAPISI.md").read_text(encoding="utf-8")
+        manifest = gate.load_manifest(REPO)
+        names = {n for e in manifest["frozen"] for v in e["used_types"].values() for n in v}
+        self.assertIn(f"bugün {len(names)} tekil ad", text)
+
+
 class RevokeNarrowingTest(unittest.TestCase):
     """Orchestration condition on the revoke narrowing: only objects THIS migration creates may be revoked."""
 
