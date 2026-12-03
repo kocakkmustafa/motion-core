@@ -752,6 +752,9 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
       builder: (dialogContext) {
         final strings = MotionAccountLocalizations.of(dialogContext);
         return AlertDialog(
+          // Only with the shortcut: the extra row must stay reachable at large
+          // text or on a small screen. Without it the dialog is unchanged.
+          scrollable: manageSubscription != null,
           title: Text(strings.text(MotionAccountString.deleteMotionAccount)),
           content: Column(
             mainAxisSize: MainAxisSize.min,
