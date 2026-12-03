@@ -35,6 +35,7 @@ class MotionAccountPage extends StatefulWidget {
     this.clearLocalData,
     this.onRetryIdentity,
     this.onManageSubscription,
+    this.onManageSubscriptionInDeleteDialog,
     this.membershipAvailable = motionSubscriptionSalesAvailable,
     @Deprecated('Use membershipAvailable') this.paidFeaturesAvailable,
     this.countryCode,
@@ -53,6 +54,14 @@ class MotionAccountPage extends StatefulWidget {
   final Future<void> Function(String userId)? clearLocalData;
   final Future<void> Function()? onRetryIdentity;
   final VoidCallback? onManageSubscription;
+
+  /// Opt-in (default null = today's dialog, unchanged). When set, the account
+  /// deletion confirmation dialog also shows a "Manage store subscription"
+  /// shortcut (the existing translated label) that calls this callback. The
+  /// dialog stays open, so cancel and confirm behave as before. Deleting the
+  /// account does not cancel a store subscription; the host opens the store's
+  /// subscription page here. Independent of [onManageSubscription].
+  final VoidCallback? onManageSubscriptionInDeleteDialog;
 
   /// Shows the membership row and options (and checks membership on open).
   /// Defaults to [motionSubscriptionSalesAvailable]; pass false for a host
@@ -736,11 +745,16 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
     final userId = account.currentUser?.id;
     final initiatingSession = account.supabase.auth.currentSession;
     if (clear == null || userId == null) return;
+    // Captured now: the dialog can outlive this page (retained route).
+    final manageSubscription = widget.onManageSubscriptionInDeleteDialog;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) {
         final strings = MotionAccountLocalizations.of(dialogContext);
         return AlertDialog(
+          // Only with the shortcut: the extra row must stay reachable at large
+          // text or on a small screen. Without it the dialog is unchanged.
+          scrollable: manageSubscription != null,
           title: Text(strings.text(MotionAccountString.deleteMotionAccount)),
           content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -749,6 +763,16 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
               Text(strings.text(MotionAccountString.deleteExplanation)),
               const SizedBox(height: 12),
               Text(strings.text(MotionAccountString.deleteOtherDevices)),
+              if (manageSubscription != null)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    onPressed: manageSubscription,
+                    child: Text(
+                      strings.text(MotionAccountString.manageStoreSubscription),
+                    ),
+                  ),
+                ),
             ],
           ),
           actions: [

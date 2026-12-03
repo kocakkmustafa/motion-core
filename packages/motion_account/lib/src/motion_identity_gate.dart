@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'auth_callback_error.dart';
 import 'motion_account_runtime.dart';
 import 'motion_account_localizations.dart';
 
@@ -133,10 +134,17 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
     ])..addListener(_listener!);
     _auth = runtime.account.supabase.auth.onAuthStateChange.listen(
       (state) => _handleAuth(runtime, state),
-      onError: (Object _, StackTrace __) {
+      onError: (Object error, StackTrace __) {
         if (!_isBound(runtime) || runtime.isDisposed) return;
         _guestRecovery = null; // A newer error supersedes any pending recovery.
-        _authUnavailable = true;
+        // OST-059: a deep-link callback failure says nothing about the open
+        // session; the runtime re-verifies it with the server (phase verifying),
+        // so the gate must not show the "unverified" blocker meanwhile. If that
+        // check fails, the runtime's own phase (unavailable) closes the gate.
+        if (!(runtime.account.supabase.auth.currentUser != null &&
+            isCallbackAuthError(error))) {
+          _authUnavailable = true;
+        }
         _changed(runtime);
       },
     );
