@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (OST-229)
+
+Additive, opt-in store subscription shortcut in the account deletion dialog. Defaults keep today's dialog exactly.
+
+- `MotionAccountPage(onManageSubscriptionInDeleteDialog: null)`: when set, the deletion confirmation dialog also shows the existing translated "Manage store subscription" label as a button that calls it. The dialog stays open; cancel and confirm are unchanged. Without it nothing is shown, so hosts that do not pass it are unaffected. Independent of `onManageSubscription`. No new strings, no new dependency, no pricing or subscription behavior change.
+
 ## Unreleased (OST-058)
 
 Additive, opt-in session storage. Defaults keep Supabase's own storage exactly.
