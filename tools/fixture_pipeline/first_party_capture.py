@@ -210,6 +210,26 @@ def verify_bindings(doc, catalog):
                    and c["lesson_id"] in course["lesson_ids"]]
         require(len(matches) == 1, "course/lesson/version binding missing or ambiguous; define/review target first")
 
+def verify_course_files(catalog, roots):
+    """Opt-in: check each course row's file (path/bytes/sha256) under the app's root.
+
+    `roots` maps app -> directory. An app without a root is NOT checked and is
+    reported in `unchecked_apps`; the result never claims it was verified.
+    """
+    known = {row["app"] for row in catalog["areas"]}
+    for app in sorted(roots):
+        require(app in known, f"course root for app not in catalog: {app}")
+    verified = []
+    for row in catalog["areas"]:
+        if row["app"] not in roots:
+            continue
+        for course in row["courses"]:
+            p = local_path(roots[row["app"]], course["path"])
+            require(p.stat().st_size == course["bytes"] and file_sha(p) == course["sha256"],
+                    "course file bytes/hash mismatch")
+            verified.append((row["app"], row["area"], course["id"]))
+    return {"verified": verified, "unchecked_apps": sorted(known - set(roots))}
+
 def ffprobe(path):
     cmd = ["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries",
            "format=duration:stream=codec_type,width,height,avg_frame_rate,sample_rate:stream_side_data=rotation", "-of", "json", str(path)]
