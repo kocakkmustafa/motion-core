@@ -228,5 +228,84 @@ class IntakeTests(unittest.TestCase):
             bad=copy.deepcopy(d);bad["clips"][0][field]=value
             with self.assertRaisesRegex(capture.IntakeError,"binding"):capture.verify_bindings(bad,catalog)
 
+    # --- verify_course_files: opt-in, per-app root; additive (OST-248 step 1) ---
+    def course_fixture(self, root, apps=("ostinato",)):
+        catalog = {"areas": []}
+        for app in apps:
+            (root / app).mkdir()
+            data = ("synthetic course " + app).encode()
+            (root / app / "course.json").write_bytes(data)
+            catalog["areas"].append({"app": app, "area": sorted(capture.AREAS[app])[0], "courses": [{
+                "path": "course.json", "id": app + "-course", "version": "1.0.0", "units": 1,
+                "sha256": capture.file_sha(root / app / "course.json"),
+                "bytes": len(data), "lesson_ids": ["l-01"]}]})
+        return catalog
+
+    def test_course_files_unchecked_app_is_counted_not_verified(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            catalog = self.course_fixture(root, ("ostinato", "gravita"))
+            result = capture.verify_course_files(catalog, {"ostinato": root / "ostinato"})
+            self.assertEqual(result["unchecked_apps"], ["gravita"])
+            self.assertEqual([row[0] for row in result["verified"]], ["ostinato"])
+            self.assertEqual(result["verified"][0][2], "ostinato-course")
+            # Even a wrong record for the unchecked app is not an error: it is only "not checked".
+            catalog["areas"][1]["courses"][0]["sha256"] = "0" * 64
+            self.assertEqual(capture.verify_course_files(catalog, {"ostinato": root / "ostinato"})["unchecked_apps"], ["gravita"])
+
+    def test_course_file_changed_byte_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            catalog = self.course_fixture(root)
+            capture.verify_course_files(catalog, {"ostinato": root / "ostinato"})
+            data = bytearray((root / "ostinato" / "course.json").read_bytes()); data[0] ^= 1
+            (root / "ostinato" / "course.json").write_bytes(bytes(data))
+            with self.assertRaisesRegex(capture.IntakeError, "course file bytes/hash mismatch"):
+                capture.verify_course_files(catalog, {"ostinato": root / "ostinato"})
+
+    def test_course_file_size_mismatch_is_rejected_even_with_matching_hash(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            catalog = self.course_fixture(root)
+            catalog["areas"][0]["courses"][0]["bytes"] += 1
+            with self.assertRaisesRegex(capture.IntakeError, "course file bytes/hash mismatch"):
+                capture.verify_course_files(catalog, {"ostinato": root / "ostinato"})
+
+    def test_course_file_missing_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            catalog = self.course_fixture(root)
+            (root / "ostinato" / "course.json").unlink()
+            with self.assertRaisesRegex(capture.IntakeError, "missing local file"):
+                capture.verify_course_files(catalog, {"ostinato": root / "ostinato"})
+
+    def test_course_file_symlink_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            catalog = self.course_fixture(root)
+            (root / "ostinato" / "real.json").write_bytes((root / "ostinato" / "course.json").read_bytes())
+            (root / "ostinato" / "course.json").unlink()
+            (root / "ostinato" / "course.json").symlink_to(root / "ostinato" / "real.json")
+            with self.assertRaisesRegex(capture.IntakeError, "symlink"):
+                capture.verify_course_files(catalog, {"ostinato": root / "ostinato"})
+
+    def test_course_file_path_escape_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            catalog = self.course_fixture(root)
+            outside = (root / "ostinato" / "course.json").read_bytes()
+            (root / "outside.json").write_bytes(outside)
+            for name in ["../outside.json", "/etc/passwd"]:
+                bad = copy.deepcopy(catalog); bad["areas"][0]["courses"][0]["path"] = name
+                with self.assertRaisesRegex(capture.IntakeError, "relative local path required"):
+                    capture.verify_course_files(bad, {"ostinato": root / "ostinato"})
+
+    def test_course_root_for_app_not_in_catalog_is_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            catalog = self.course_fixture(root)
+            with self.assertRaisesRegex(capture.IntakeError, "not in catalog"):
+                capture.verify_course_files(catalog, {"ostinato": root / "ostinato", "lissom": root})
+
 if __name__ == "__main__":
     unittest.main()
