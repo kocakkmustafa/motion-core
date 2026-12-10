@@ -686,3 +686,189 @@ Deno.test("OST-054: a token is never used for another service account", async ()
     }
   });
 });
+
+// OST-119: Play revokes a subscription that is not acknowledged within three
+// days, so the server acknowledges a pending purchase after a verified lookup.
+// Offline: fetch is faked; no Google network, no real key.
+async function withFakePlay(
+  playBody: Record<string, unknown>,
+  acknowledgeStatus: number,
+  run: (calls: { url: string; method: string }[]) => Promise<void>,
+): Promise<void> {
+  const key = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+  const privateKey = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", key.privateKey),
+  );
+  const previousSecret = Deno.env.get("MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT");
+  const originalFetch = globalThis.fetch;
+  Deno.env.set(
+    "MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT",
+    JSON.stringify({
+      // Unique account per run: the OAuth token is cached by account.
+      client_email:
+        `ack-${crypto.randomUUID()}@example.iam.gserviceaccount.com`,
+      private_key: `-----BEGIN PRIVATE KEY-----\n${
+        toBase64(privateKey)
+      }\n-----END PRIVATE KEY-----`,
+    }),
+  );
+  const calls: { url: string; method: string }[] = [];
+  try {
+    globalThis.fetch = (input, init) => {
+      const url = String(input);
+      if (url === "https://oauth2.googleapis.com/token") {
+        return Promise.resolve(Response.json({ access_token: "t" }));
+      }
+      calls.push({ url, method: init?.method ?? "GET" });
+      if (url.endsWith(":acknowledge")) {
+        return Promise.resolve(
+          new Response("{}", { status: acknowledgeStatus }),
+        );
+      }
+      return Promise.resolve(Response.json(playBody));
+    };
+    await run(calls);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (previousSecret === undefined) {
+      Deno.env.delete("MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT");
+    } else {
+      Deno.env.set("MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT", previousSecret);
+    }
+  }
+}
+
+function playBody(
+  acknowledgementState: string | undefined,
+  subscriptionState = "SUBSCRIPTION_STATE_ACTIVE",
+): Record<string, unknown> {
+  return {
+    subscriptionState,
+    acknowledgementState,
+    externalAccountIdentifiers: {
+      obfuscatedExternalAccountId: "a".repeat(64),
+    },
+    lineItems: [{
+      productId: "jablab_individual",
+      expiryTime: "2026-10-24T16:00:00Z",
+      offerDetails: { basePlanId: "monthly" },
+    }],
+  };
+}
+
+const ACK_URL_TAIL =
+  "/purchases/subscriptions/jablab_individual/tokens/mock-play-purchase-token:acknowledge";
+
+Deno.test("a pending Play purchase is acknowledged once, server-side", async () => {
+  await withFakePlay(
+    playBody("ACKNOWLEDGEMENT_STATE_PENDING"),
+    200,
+    async (calls) => {
+      const claims = await verifyGooglePurchase(evidence);
+      const acks = calls.filter((c) => c.url.endsWith(":acknowledge"));
+      if (claims.length !== 1) throw Error("claim lost");
+      if (
+        acks.length !== 1 || acks[0].method !== "POST" ||
+        !acks[0].url.includes("/applications/com.yulalab.jablab/") ||
+        !acks[0].url.endsWith(ACK_URL_TAIL)
+      ) throw Error(`expected one acknowledge call, got ${acks.length}`);
+    },
+  );
+});
+
+Deno.test("an already acknowledged Play purchase makes no acknowledge call", async () => {
+  await withFakePlay(
+    playBody("ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED"),
+    200,
+    async (calls) => {
+      const claims = await verifyGooglePurchase(evidence);
+      if (claims.length !== 1) throw Error("claim lost");
+      if (calls.some((c) => c.url.endsWith(":acknowledge"))) {
+        throw Error("acknowledged purchase was acknowledged again");
+      }
+    },
+  );
+});
+
+Deno.test("a missing acknowledgement state makes no acknowledge call", async () => {
+  await withFakePlay(playBody(undefined), 200, async (calls) => {
+    await verifyGooglePurchase(evidence);
+    if (calls.some((c) => c.url.endsWith(":acknowledge"))) {
+      throw Error("acknowledged without knowing the state");
+    }
+  });
+});
+
+Deno.test("an expired pending Play purchase is not acknowledged", async () => {
+  await withFakePlay(
+    playBody("ACKNOWLEDGEMENT_STATE_PENDING", "SUBSCRIPTION_STATE_EXPIRED"),
+    200,
+    async (calls) => {
+      await verifyGooglePurchase(evidence);
+      if (calls.some((c) => c.url.endsWith(":acknowledge"))) {
+        throw Error("non-entitling purchase was acknowledged");
+      }
+    },
+  );
+});
+
+Deno.test("a failed acknowledge never loses the verified claim", async () => {
+  await withFakePlay(
+    playBody("ACKNOWLEDGEMENT_STATE_PENDING"),
+    500,
+    async (calls) => {
+      const found = await lookupGooglePurchase(evidence);
+      if (found.kind !== "claims" || found.claims.length !== 1) {
+        throw Error("acknowledge failure changed the lookup result");
+      }
+      if (calls.filter((c) => c.url.endsWith(":acknowledge")).length !== 1) {
+        throw Error("acknowledge was not attempted");
+      }
+    },
+  );
+});
+
+Deno.test("a grace-period pending Play purchase is acknowledged", async () => {
+  await withFakePlay(
+    playBody(
+      "ACKNOWLEDGEMENT_STATE_PENDING",
+      "SUBSCRIPTION_STATE_IN_GRACE_PERIOD",
+    ),
+    200,
+    async (calls) => {
+      await verifyGooglePurchase(evidence);
+      if (calls.filter((c) => c.url.endsWith(":acknowledge")).length !== 1) {
+        throw Error("grace purchase was not acknowledged");
+      }
+    },
+  );
+});
+
+Deno.test("a hold or revoked pending Play purchase is not acknowledged", async () => {
+  for (
+    const st of [
+      "SUBSCRIPTION_STATE_ON_HOLD",
+      "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED",
+    ]
+  ) {
+    await withFakePlay(
+      playBody("ACKNOWLEDGEMENT_STATE_PENDING", st),
+      200,
+      async (calls) => {
+        await verifyGooglePurchase(evidence);
+        if (calls.some((c) => c.url.endsWith(":acknowledge"))) {
+          throw Error(`acknowledged in ${st}`);
+        }
+      },
+    );
+  }
+});
