@@ -240,6 +240,45 @@ async function appleLookup(
   return lookupFromClaims(claims);
 }
 
+// OST-119: Play refunds a subscription that is not acknowledged within three
+// days. Only a purchase that still entitles access is acknowledged.
+const GOOGLE_ACKNOWLEDGEABLE_STATES = new Set<ProviderState>([
+  "active",
+  "grace",
+  "canceled",
+]);
+
+// Best effort: a failed acknowledge must never turn a verified purchase into a
+// denial, and nothing about the token is logged. The next lookup sees the
+// purchase still pending and tries again.
+async function acknowledgeGooglePurchase(
+  packageName: string,
+  token: string,
+  accessToken: string,
+  claims: ProviderVerifiedPurchase[],
+): Promise<void> {
+  for (const productId of new Set(claims.map((claim) => claim.productId))) {
+    try {
+      const response = await fetch(
+        `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/purchases/subscriptions/${
+          encodeURIComponent(productId)
+        }/tokens/${encodeURIComponent(token)}:acknowledge`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+          },
+          body: "{}",
+        },
+      );
+      await response.body?.cancel();
+    } catch {
+      // Swallowed on purpose; see above.
+    }
+  }
+}
+
 interface GoogleServiceAccount {
   client_email: string;
   private_key: string;
@@ -470,6 +509,12 @@ export async function lookupGooglePurchase(
       expiresAt: line.expiryTime,
       freeTrial: googleFreeTrial(record, line),
     });
+  }
+  if (
+    record.acknowledgementState === "ACKNOWLEDGEMENT_STATE_PENDING" &&
+    GOOGLE_ACKNOWLEDGEABLE_STATES.has(state)
+  ) {
+    await acknowledgeGooglePurchase(packageName, token, accessToken, claims);
   }
   return lookupFromClaims(claims);
 }
