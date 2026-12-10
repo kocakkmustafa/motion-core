@@ -1,0 +1,16 @@
+# YENİ-8 gitleaks parmak izi muafiyeti (geçmiş yeniden yazılmaz). Değer yazılmaz; yalnız commit:dosya:kural:satır.
+# Her giriş yapıdan doğrulandı (değer okunmadı):
+# - frozen_consumers.v1.json: donuk tüketici sürüm/commit sabitleri (sır değil, kimlik/özet çiftleri).
+# - motion_observation_test.ts: testin sahte TOKEN sabiti.
+# - run_local_suite_test.sh: yerel sahte Supabase çıktısını taklit eden printf gölgesi (test fixture'ı).
+# - trial_ledger_test.ts: private-key testte crypto.subtle.generateKey ile o an ÜRETİLİR (sabit anahtar değil).
+90d8b4f5116508c7986510030a46152bc21f1ea3:tools/consumer_contract/frozen_consumers.v1.json:generic-api-key:8
+90d8b4f5116508c7986510030a46152bc21f1ea3:tools/consumer_contract/frozen_consumers.v1.json:generic-api-key:9
+4537b16d6ab76c606ddfb65002cae530ba028ba8:supabase/functions/_shared/motion_observation_test.ts:generic-api-key:27
+5a1081e783b17d22555fe2663b195acd434434a8:tools/local_supabase/run_local_suite_test.sh:generic-api-key:105
+5a1081e783b17d22555fe2663b195acd434434a8:tools/local_supabase/run_local_suite_test.sh:generic-api-key:112
+edb92a35dd0844f4edc21456455ffc437f9c024d:tools/local_supabase/run_local_suite_test.sh:generic-api-key:78
+edb92a35dd0844f4edc21456455ffc437f9c024d:tools/local_supabase/run_local_suite_test.sh:generic-api-key:79
+edb92a35dd0844f4edc21456455ffc437f9c024d:tools/local_supabase/run_local_suite_test.sh:generic-api-key:83
+edb92a35dd0844f4edc21456455ffc437f9c024d:tools/local_supabase/run_local_suite_test.sh:generic-api-key:86
+3b3a840fe4ea09fc8f022e30e250a55e05197129:supabase/functions/tests/trial_ledger_test.ts:private-key:227
