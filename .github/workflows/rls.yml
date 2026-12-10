@@ -19,6 +19,9 @@ jobs:
     name: motion_rls.sql (yerel Supabase yığını)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Koşucu varsayılan olarak yerel Colima soketini kullanır; barındırılan koşucuda Docker burada.
+      LOCAL_SUITE_DOCKER_SOCK: /var/run/docker.sock
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
