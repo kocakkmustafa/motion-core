@@ -8,7 +8,7 @@ name: rls
 # Test adı çıktıda görünür: "PASS  sql motion_rls.sql" ya da "FAIL  sql motion_rls.sql" + hata iletisi.
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
 
 permissions:
