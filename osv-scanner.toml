@@ -1,0 +1,4 @@
+# YENİ-8. osv-scanner muafiyetleri. Şu an muafiyet YOK.
+# Kurallar: muafiyet tek tek danışma kimliğine (GHSA/CVE) bağlıdır; paket-geneli/joker yok. Her girişte
+# `ignoreUntil` (bugünden en çok 14 gün) ve `reason` içinde `bilet=…` ile paket@sürüm bulunur.
+# Tarih geçince açık yeniden bildirilir (adım KIRMIZI olur).
