@@ -1,0 +1,46 @@
+name: rls
+
+# OST-215: supabase/tests/motion_rls.sql gerçek bir Postgres yığınında CI'da koşar.
+# 0 USD: GitHub'ın barındırdığı koşucudaki Docker + Supabase CLI ile YEREL, tek kullanımlık yığın;
+# uzak/canlı projeye hiçbir istek gitmez (tools/local_supabase/run_local_suite.sh bunu zorlar: yalnız 127.0.0.1).
+# Üçüncü taraf EYLEM yok: CLI sürüm sayfasından indirilir ve SHA-256 ile DOĞRULANIR
+# (yükseltirken özeti de yükselt: …/releases/download/<sürüm>/supabase_<sürüm>_checksums.txt).
+# Test adı çıktıda görünür: "PASS  sql motion_rls.sql" ya da "FAIL  sql motion_rls.sql" + hata iletisi.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  motion-rls:
+    name: motion_rls.sql (yerel Supabase yığını)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Supabase CLI 2.117.0 indir ve SHA-256 doğrula
+        run: |
+          curl -sSfL -o supabase.tar.gz https://github.com/supabase/cli/releases/download/v2.117.0/supabase_2.117.0_linux_amd64.tar.gz
+          echo "69c05f85b9e47ee706d30f1a6ca8a526b4e337bfd12c7ef1ef522d24e7280d24  supabase.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf supabase.tar.gz -C "$RUNNER_TEMP/bin" supabase
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Yerel yığını başlat ve migration'ları uygula
+        run: |
+          supabase --version
+          tools/local_supabase/run_local_suite.sh up
+          tools/local_supabase/run_local_suite.sh reset
+
+      - name: RLS testi (motion_rls.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_rls.sql
+
+      - name: Yığını durdur
+        if: always()
+        run: tools/local_supabase/run_local_suite.sh down
