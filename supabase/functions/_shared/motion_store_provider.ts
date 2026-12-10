@@ -270,6 +270,8 @@ async function acknowledgeGooglePurchase(
             "Content-Type": "application/json",
           },
           body: "{}",
+          // A hung acknowledge must not stall (and time out) the lookup.
+          signal: AbortSignal.timeout(3000),
         },
       );
       await response.body?.cancel();

@@ -836,3 +836,39 @@ Deno.test("a failed acknowledge never loses the verified claim", async () => {
     },
   );
 });
+
+Deno.test("a grace-period pending Play purchase is acknowledged", async () => {
+  await withFakePlay(
+    playBody(
+      "ACKNOWLEDGEMENT_STATE_PENDING",
+      "SUBSCRIPTION_STATE_IN_GRACE_PERIOD",
+    ),
+    200,
+    async (calls) => {
+      await verifyGooglePurchase(evidence);
+      if (calls.filter((c) => c.url.endsWith(":acknowledge")).length !== 1) {
+        throw Error("grace purchase was not acknowledged");
+      }
+    },
+  );
+});
+
+Deno.test("a hold or revoked pending Play purchase is not acknowledged", async () => {
+  for (
+    const st of [
+      "SUBSCRIPTION_STATE_ON_HOLD",
+      "SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED",
+    ]
+  ) {
+    await withFakePlay(
+      playBody("ACKNOWLEDGEMENT_STATE_PENDING", st),
+      200,
+      async (calls) => {
+        await verifyGooglePurchase(evidence);
+        if (calls.some((c) => c.url.endsWith(":acknowledge"))) {
+          throw Error(`acknowledged in ${st}`);
+        }
+      },
+    );
+  }
+});
