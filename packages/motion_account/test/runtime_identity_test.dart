@@ -14,6 +14,8 @@ const _userId = '00000000-0000-4000-8000-000000000001';
 
 String _session() => jsonEncode({
   'access_token': 'local-test-token',
+  'refresh_token': 'local-test-refresh',
+  'expires_in': 3600,
   'token_type': 'bearer',
   'user': {
     'id': _userId,
@@ -162,6 +164,14 @@ void main() {
               headers: {'content-type': 'application/json'},
             );
           }
+          // Deletion refreshes the session first (OST-093).
+          if (request.url.path.endsWith('/token')) {
+            return http.Response(
+              _session(),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
           return http.Response('{}', 200);
         }),
       );
@@ -216,7 +226,8 @@ void main() {
     expect(runtime.userId.value, isNull);
     await tester.tap(find.text('Continue as guest'));
     await tester.pump();
-    await tester.pump(); // Distinct Auth event retires the old scope for one frame.
+    await tester
+        .pump(); // Distinct Auth event retires the old scope for one frame.
     expect(find.text('GUEST_ONLY'), findsOneWidget);
     expect(runtime.userId.value, isNull);
     expect(client.auth.currentUser, isNull);

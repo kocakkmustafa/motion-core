@@ -573,9 +573,18 @@ class MotionAccountClient {
     Future<void> Function(String userId)? afterRemoteDelete,
   }) async {
     final user = _requireUser();
-    final initiatingSession = _supabase.auth.currentSession;
+    if (_supabase.auth.currentSession == null) {
+      throw const AuthException('Sign in required');
+    }
+    // Fresh-session proof (OST-093): the deletion is sent with a token minted
+    // just now. A failed refresh throws before any deletion request leaves.
+    final refreshed = await _supabase.auth.refreshSession();
+    final initiatingSession =
+        refreshed.session ?? _supabase.auth.currentSession;
     final token = initiatingSession?.accessToken;
-    if (token == null || token.isEmpty) {
+    if (token == null ||
+        token.isEmpty ||
+        initiatingSession?.user.id != user.id) {
       throw const AuthException('Sign in required');
     }
     final deadline = MotionDeadline(operationTimeout);
