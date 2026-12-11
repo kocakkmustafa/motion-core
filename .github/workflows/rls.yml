@@ -73,6 +73,9 @@ jobs:
       - name: SQL testi (motion_observations.sql)
         run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_observations.sql
 
+      - name: SQL testi (motion_sync_records.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_sync_records.sql
+
       - name: SQL testi (motion_trial_ledger.sql)
         run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_trial_ledger.sql
 
