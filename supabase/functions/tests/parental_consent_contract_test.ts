@@ -1151,18 +1151,40 @@ Deno.test("withdraw moves an approved account consent to withdrawn", async () =>
   assert(bad.status === 404, "unknown link");
 });
 
-Deno.test("the 13+ account path is unchanged: approval leaves the parent digest", async () => {
+Deno.test("OST-092: 13+ onaydan sonra veli özeti silinir", async () => {
   reset();
   await post(
     { action: "request", parentEmail: "p@example.invalid" },
     "teen-token",
   );
+  assert(
+    stored!.parent_email_digest === await sha256("p@example.invalid"),
+    "pending row holds the parent digest",
+  );
   await post({ action: "decide", token: linkToken(), decision: "approve" });
   assert(
-    !("parent_email_digest" in updates.at(-1)!),
-    "account path does not touch the parent digest",
+    updates.at(-1)!.parent_email_digest === null,
+    "approval clears the parent digest",
   );
+  assert(stored!.parent_email_digest === null, "stored digest is gone");
   assert(deviceRows.length === 0, "device table untouched");
+});
+
+Deno.test("OST-092: 13+ veli geri çekmesi de özeti null yazar", async () => {
+  reset();
+  await post(
+    { action: "request", parentEmail: "p@example.invalid" },
+    "teen-token",
+  );
+  const token = linkToken();
+  await post({ action: "decide", token, decision: "approve" });
+  await post({ action: "withdraw", token });
+  assert(updates.at(-1)!.status === "withdrawn", "withdrawn");
+  assert(
+    updates.at(-1)!.parent_email_digest === null,
+    "withdrawal clears the parent digest",
+  );
+  assert(stored!.parent_email_digest === null, "stored digest is gone");
 });
 
 Deno.test("the device mail is neutral and falls back to English", () => {

@@ -593,6 +593,7 @@ async function handleDecide(
       .update({
         status: "approved",
         token_digest: null,
+        parent_email_digest: null,
         decided_at: new Date().toISOString(),
       })
       .eq("user_id", row.user_id)
@@ -832,7 +833,11 @@ async function withdrawAccount(
   }
   const { data: changed, error: updateError } = await admin
     .from("motion_parental_consents")
-    .update({ status: "withdrawn", decided_at: new Date().toISOString() })
+    .update({
+      status: "withdrawn",
+      parent_email_digest: null,
+      decided_at: new Date().toISOString(),
+    })
     .eq("user_id", data.user_id)
     .eq("status", "approved")
     .select("user_id");
