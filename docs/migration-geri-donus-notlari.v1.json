@@ -161,6 +161,14 @@
    "veri_kaybi_riski": "yok",
    "veri_kaybi_aciklama": "Sayaç satırları kısa ömürlüdür; işlev eski sayaç satırını siler ama kayıp zararsızdır.",
    "uygulamalara_etkisi": "Yalnız sunucu; v1 işlevleri çalışmaya devam eder."
+  },
+  {
+   "dosya": "20261211100000_motion_sync_records.sql",
+   "ne_degisir": "Yeni public.motion_sync_records tablosunu ekler (hesap + uygulama + tür + kurs/ders başına eşitleme kaydı; nesil, updated_at, cihaz, mezar taşı). RLS açık, politika yok, anon/authenticated erişimi kapalı.",
+   "geri_alma": "Yeni migration: ekleyici; yeni tablo hiçbir uygulama tarafından kullanılmıyorsa drop table ile kaldırılır, yoksa ileri düzeltme yeni migration ile yapılır.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Yeni boş tablo; var olan veriye dokunmaz. Auth FK'si yoktur (kapı izin vermez): hesap silinince satırlar kendiliğinden gitmez, silme akışı ayrı işte temizlemelidir.",
+   "uygulamalara_etkisi": "Yok; donuk uygulamalar tabloyu bilmez. Yalnız sunucu erişir."
   }
  ]
 }
