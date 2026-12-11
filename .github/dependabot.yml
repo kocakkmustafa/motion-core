@@ -1,0 +1,81 @@
+# YENİ-8. Haftalık sürüm güncelleme önerileri (ücretsiz). Önerilen PR'lar da tüm CI kapılarından geçer.
+# github-actions: eylemler 40 karakterli SHA'ya sabitli; Dependabot SHA'yı ve sürüm yorumunu birlikte günceller.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: "npm"
+    directory: "/tools/fixture_pipeline/tests/schema"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: "pub"
+    directory: "/packages/motion_account"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: "pub"
+    directory: "/packages/motion_audio"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: "pub"
+    directory: "/packages/motion_camera"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: "pub"
+    directory: "/packages/motion_content"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: "pub"
+    directory: "/packages/motion_core"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: "pub"
+    directory: "/packages/motion_entitlements"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: "pub"
+    directory: "/packages/motion_feedback"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: "pub"
+    directory: "/packages/motion_media"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: "pub"
+    directory: "/packages/motion_platform_signals"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: "pub"
+    directory: "/packages/motion_store"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: "pub"
+    directory: "/packages/motion_telemetry"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 2
