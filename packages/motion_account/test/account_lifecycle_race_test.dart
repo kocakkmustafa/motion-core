@@ -818,6 +818,156 @@ void main() {
       expect(sentAuthorization, 'Bearer fresh-token');
     });
 
+    http.Response refreshReply(String userId, String token) => http.Response(
+      _session(userId, token: token),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+
+    test(
+      'a refresh held while the account switches never deletes Bob',
+      () async {
+        final refreshHeld = Completer<void>();
+        final refreshRequested = Completer<void>();
+        final deletes = <Map<String, String?>>[];
+        final client = _client((request) async {
+          if (request.url.path.endsWith('/token')) {
+            refreshRequested.complete();
+            await refreshHeld.future;
+            return refreshReply(_alice, 'alice-fresh');
+          }
+          if (request.url.path.endsWith('/motion-delete-account')) {
+            deletes.add({
+              'authorization': request.headers['Authorization'],
+              'expected':
+                  (jsonDecode(request.body) as Map)['expectedUserId']
+                      as String?,
+            });
+            return _json({'deleted': true, 'userId': _alice});
+          }
+          return _json({});
+        }, answerRefresh: false);
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session(_alice));
+        final deletion = _account(client).deleteCommonAccount();
+        final outcome = deletion.then<Object?>((_) => null, onError: (e) => e);
+        await refreshRequested.future;
+        await client.auth.setInitialSession(
+          _session(_bob, token: 'bob-session'),
+        );
+        refreshHeld.complete();
+        await outcome;
+        for (final d in deletes) {
+          expect(d['authorization'], 'Bearer alice-fresh');
+          expect(d['expected'], _alice);
+        }
+      },
+    );
+
+    test(
+      'a switch right after the refresh finishes never deletes Bob',
+      () async {
+        final deletes = <Map<String, String?>>[];
+        late final SupabaseClient client;
+        client = _client((request) async {
+          if (request.url.path.endsWith('/token')) {
+            return refreshReply(_alice, 'alice-fresh');
+          }
+          if (request.url.path.endsWith('/motion-delete-account')) {
+            deletes.add({
+              'authorization': request.headers['Authorization'],
+              'expected':
+                  (jsonDecode(request.body) as Map)['expectedUserId']
+                      as String?,
+            });
+            return _json({'deleted': true, 'userId': _alice});
+          }
+          return _json({});
+        }, answerRefresh: false);
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session(_alice));
+        final sub = client.auth.onAuthStateChange.listen((state) {
+          if (state.event == AuthChangeEvent.tokenRefreshed) {
+            client.auth.setInitialSession(_session(_bob, token: 'bob-session'));
+          }
+        });
+        addTearDown(sub.cancel);
+        final outcome = _account(
+          client,
+        ).deleteCommonAccount().then<Object?>((_) => null, onError: (e) => e);
+        await outcome;
+        for (final d in deletes) {
+          expect(d['authorization'], 'Bearer alice-fresh');
+          expect(d['expected'], _alice);
+        }
+      },
+    );
+
+    test('a refresh that returns another account sends no request', () async {
+      var deleteCalls = 0;
+      final client = _client((request) async {
+        if (request.url.path.endsWith('/token')) {
+          return refreshReply(_bob, 'bob-session');
+        }
+        if (request.url.path.endsWith('/motion-delete-account')) {
+          deleteCalls++;
+          return _json({'deleted': true, 'userId': _bob});
+        }
+        return _json({});
+      }, answerRefresh: false);
+      addTearDown(client.dispose);
+      await client.auth.setInitialSession(_session(_alice));
+      await expectLater(
+        _account(client).deleteCommonAccount(),
+        throwsA(isA<AuthException>()),
+      );
+      expect(deleteCalls, 0);
+    });
+
+    test(
+      'offline refresh is MotionOperationUnknown and sends nothing',
+      () async {
+        var deleteCalls = 0;
+        final client = _client((request) async {
+          if (request.url.path.endsWith('/token')) {
+            throw http.ClientException('offline');
+          }
+          if (request.url.path.endsWith('/motion-delete-account'))
+            deleteCalls++;
+          return _json({});
+        }, answerRefresh: false);
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session(_alice));
+        await expectLater(
+          _account(client).deleteCommonAccount(),
+          throwsA(isA<MotionOperationUnknown>()),
+        );
+        expect(deleteCalls, 0);
+      },
+    );
+
+    test('a stalled refresh hits the operation deadline', () async {
+      var deleteCalls = 0;
+      final never = Completer<http.Response>();
+      final client = _client((request) {
+        if (request.url.path.endsWith('/token')) return never.future;
+        if (request.url.path.endsWith('/motion-delete-account')) deleteCalls++;
+        return Future.value(_json({}));
+      }, answerRefresh: false);
+      addTearDown(client.dispose);
+      await client.auth.setInitialSession(_session(_alice));
+      await expectLater(
+        MotionAccountClient(
+          supabase: client,
+          app: MotionApp.ostinato,
+          emailRedirectTo: 'com.yulalab.ostinato://auth/callback',
+          operationTimeout: const Duration(milliseconds: 150),
+        ).deleteCommonAccount(),
+        throwsA(isA<MotionOperationUnknown>()),
+      );
+      expect(deleteCalls, 0);
+    });
+
     test('a failed refresh sends no deletion request', () async {
       var deleteCalls = 0;
       final client = _client((request) async {
