@@ -1,0 +1,166 @@
+{
+ "version": 1,
+ "aciklama": "Her supabase/migrations/*.sql için geri dönüş notu. Politika: docs/88-MIGRATION-ILERI-DUZELTME.md. Uygulanmış migration dosyaları değişmez; notlar buradadır.",
+ "migrations": [
+  {
+   "dosya": "20260924230933_motion_foundation.sql",
+   "ne_degisir": "motion_profiles ve motion_entitlements tablolarını, indeksi, RLS'i, sahibine-özel politikaları ve yetkileri yaratır (ilk şema).",
+   "geri_alma": "Geri alma yok sayılır; sorun varsa yeni migration yetkiyi/politikayı düzeltir (ör. revoke ... from authenticated + politika yeniden yaz). DROP TABLE son çare ve yalnız Orchestration kararıyla.",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Uygulaması veri silmez. Ama tablolar profil ve abonelik satırı tutar; DROP TABLE ile geri almak bu satırları geri dönüşsüz siler.",
+   "uygulamalara_etkisi": "Dört donuk uygulama ve Motion hesabı bu tablolara dayanır (frozen_consumers sunucu sözleşmesi); tablo düşürmek hepsini bozar."
+  },
+  {
+   "dosya": "20260924230952_motion_deleted_account_receipts.sql",
+   "ne_degisir": "motion_deleted_account_receipts tablosunu, auth.users silinince makbuz yazan tetikleyiciyi ve motion_was_account_deleted işlevini yaratır.",
+   "geri_alma": "Yeni migration: işlevi create or replace ile düzelt; tetikleyici hatalıysa create or replace function ile gövdeyi düzelt. Tabloyu düşürme.",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Tablo silinmiş hesapların SHA-256 makbuzunu tutar; DROP edilirse silinmiş hesap tanınmaz, uygulamalar yerel dosyayı temizlemez (geri dönüşsüz).",
+   "uygulamalara_etkisi": "motion_was_account_deleted tüm uygulamalarca çağrılır; imza ve davranış donuk sözleşmedir."
+  },
+  {
+   "dosya": "20260924230953_motion_membership_server_time.sql",
+   "ne_degisir": "motion_has_active_membership(text) işlevini sunucu saatiyle (now()) yaratır; yalnız authenticated çalıştırır.",
+   "geri_alma": "Yeni migration: create or replace function ile önceki/istenen gövdeyi yaz; imza değişmez.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Yalnız işlev tanımı; veri değişmez.",
+   "uygulamalara_etkisi": "Üyelik sorgusunun sonucu doğrudan değişir; hatalı gövde tüm uygulamalarda yanlış erişim verir."
+  },
+  {
+   "dosya": "20260924230957_motion_plus_scope.sql",
+   "ne_degisir": "entitlements app_id CHECK kısıtını motion_plus değerini kabul edecek biçimde düşürüp yeniden ekler; motion_has_active_membership'i motion_plus'ı da sayacak biçimde yeniler.",
+   "geri_alma": "Yeni migration: işlevi önceki gövdeye create or replace ile döndür. Kısıtı eski haline daraltmak motion_plus satırı varsa HATA verir; önce o satırlar ele alınmalı, kısıtı genişlemiş bırak.",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Kısıt değişimi veri silmez; ama geri daraltma motion_plus satırı varken başarısız olur, çözüm olarak satır silmek veri kaybıdır.",
+   "uygulamalara_etkisi": "Motion Plus aboneliğinin tüm uygulamalarda geçerli sayılmasını sağlar; geri alma Plus aboneliklerini görünmez yapar."
+  },
+  {
+   "dosya": "20260924230959_motion_entitlement_reference_privacy.sql",
+   "ne_degisir": "authenticated rolünden motion_entitlements tablo düzeyi SELECT'i alır; yalnız belirli sütunlara (original_transaction_id hariç) SELECT verir.",
+   "geri_alma": "Yeni migration: gerekiyorsa sütun listesine ekleme grant'ı. Tablo düzeyi SELECT'i geri vermek mağaza referansını sızdırır; yapma.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Yalnız yetki değişir.",
+   "uygulamalara_etkisi": "İstemci sorguları yasak sütunu seçerse hata alır; listelenen sütunlar etkilenmez."
+  },
+  {
+   "dosya": "20260925072659_motion_store_review_access.sql",
+   "ne_degisir": "motion_store_review_access tablosunu (en çok 90 gün süreli mağaza inceleme erişimi), RLS'i ve yalnız service_role yetkisini yaratır.",
+   "geri_alma": "Yeni migration: yetkiyi/kısıtı düzelt ya da satırları işlevsiz bırak; tabloyu düşürme.",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Tablo inceleme hesabı satırı tutar; DROP satırları siler (küçük, yeniden verilebilir).",
+   "uygulamalara_etkisi": "Yalnız sunucu (service_role) kullanır; istemci uygulamaları etkilenmez."
+  },
+  {
+   "dosya": "20261002100000_motion_server_table_access.sql",
+   "ne_degisir": "service_role'e profiles, entitlements ve deleted_account_receipts üzerinde SELECT/INSERT/UPDATE/DELETE verir.",
+   "geri_alma": "Yeni migration: gerekirse revoke ... from service_role (uç işlevler kırılır; önce uç işlevi güncelle).",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Yalnız yetki.",
+   "uygulamalara_etkisi": "Uç işlevler (hesap/satın alma sunucusu) bu yetkiye dayanır; geri çekmek onları durdurur."
+  },
+  {
+   "dosya": "20261021190000_motion_age_consent_retention.sql",
+   "ne_degisir": "Yaş/izin işlevlerini (motion_consent_age, age_years, age_band), motion_age_declarations ve motion_parental_consents tablolarını, RLS'i, yetkileri, kayıt sırasında yaş yakalayan tetikleyiciyi ve motion_profiles politikalarını (düşürüp yeniden) yaratır; motion_purge_unconsented_accounts ve motion_reapply_deleted_accounts işlevlerini ekler.",
+   "geri_alma": "Yeni migration: işlevleri create or replace ile düzelt, politikaları drop policy + create policy ile düzelt. Tabloları düşürme; işlevlerin zamanlanmış çağrısını durdur.",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Migration anında veri silmez, ama eklediği işlevler çağrılınca auth.users satırı siler (onaysız hesap temizliği, yedek sonrası silme tekrarı); tabloları DROP etmek yaş ve veli onayı kayıtlarını siler. İki profil politikası düşürülüp yeniden yaratılır (kısa süre boşluk riski tek işlem içinde yok).",
+   "uygulamalara_etkisi": "Kayıt akışı, yaş kapısı ve motion_account_restricted tüm uygulamalara etki eder; donuk sunucu sözleşmesinde tablolar var."
+  },
+  {
+   "dosya": "20261023120000_motion_age_metadata_strip.sql",
+   "ne_degisir": "motion_age_declarations user_id yabancı anahtarını ertelemeli yapar; motion_capture_signup_age tetikleyicisini düşürüp BEFORE insert/update olarak yeniden yaratır ve yaş meta verisini kayıttan siler.",
+   "geri_alma": "Yeni migration: işlevi/tetikleyiciyi düzelt; eski AFTER biçime dönmek yaş meta verisinin Auth'ta kalmasına yol açar, yapma.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Tetikleyici yeniden yaratılır; mevcut satırlara dokunmaz. Yalnız yeni kayıtlarda meta veri çıkarılır.",
+   "uygulamalara_etkisi": "Kayıt akışı etkilenir; hata varsa yeni kayıtlar başarısız olur."
+  },
+  {
+   "dosya": "20261025120000_motion_trial_ledger.sql",
+   "ne_degisir": "motion_trial_ledger tablosunu (Motion Plus deneme defteri), RLS, politika ve yetkileri yaratır.",
+   "geri_alma": "Yeni migration: kısıt/yetki düzelt; tabloyu düşürme (deneme hakkı tekrar verilir).",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "DROP, hangi hesabın denemeyi kullandığını siler; kullanıcılar denemeyi yeniden alabilir.",
+   "uygulamalara_etkisi": "Satın alma sunucusu ve donuk sunucu sözleşmesi bu tabloya dayanır."
+  },
+  {
+   "dosya": "20261029120000_motion_restriction_own_account.sql",
+   "ne_degisir": "motion_account_restricted işlevini yalnız çağıranın kendi hesabını sorgulatacak biçimde yeniler.",
+   "geri_alma": "Yeni migration: create or replace ile gövdeyi düzelt; kısıtı gevşetmek başka hesabın yaş durumunu sızdırır, yapma.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Yalnız işlev gövdesi.",
+   "uygulamalara_etkisi": "Başka kullanıcı kimliğiyle çağıran istemci 42501 hatası alır."
+  },
+  {
+   "dosya": "20261117100000_motion_under13_device_consent.sql",
+   "ne_degisir": "13 yaş altı cihaz-jetonlu veli onayı: motion_device_consents, motion_consent_decisions, motion_consent_mail_counters tabloları; motion_parental_consents'e method ve manage_digest sütunları, durum kısıtı genişletme, parent_email_digest NOT NULL kaldırma; motion_store_age_declaration düşürülüp yeniden yaratılır; yakalama tetikleyicisi ve purge işlevi yenilenir; posta sayacı ve istek işlevleri eklenir.",
+   "geri_alma": "Yeni migration: işlevleri create or replace ile (imza değişmişse yeni adla) düzelt; sütunları düşürme. NOT NULL'ı geri koymak null satırlar varsa HATA verir.",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Migration veri silmez, ama motion_store_age_declaration DROP + yeniden yaratılır; yenilenen purge işlevi çağrılınca cihaz onayı, sayaç ve auth.users satırı siler. Sütun/tablo DROP'u veli onayı kayıtlarını siler; NOT NULL'ı geri koymak boş digest'li satır varsa başarısız olur.",
+   "uygulamalara_etkisi": "13 yaş altı kayıt yolu ve sunucu sözleşmesindeki motion_parental_consents sütunlarına etki; donuk uygulamalar sütun eklemeyle bozulmaz ama düşürmeyle bozulur."
+  },
+  {
+   "dosya": "20261202120000_motion_consent_request_claim.sql",
+   "ne_degisir": "motion_consent_request_claim ve motion_consent_request_unclaim işlevlerini ekler (posta öncesi veli onay satırını talep et/geri ver); yalnız service_role.",
+   "geri_alma": "Yeni migration: ekleyici; hata varsa create or replace ile düzelt, eski uç işlev eski yolu kullanır. İşlevleri düşürmek yeni uç işlevi kırar.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "İşlev çağrılınca motion_parental_consents satırını yazar/geri alır; migration veri değiştirmez.",
+   "uygulamalara_etkisi": "Yalnız sunucu; istemci imzası değişmez."
+  },
+  {
+   "dosya": "20261202150000_motion_edge_rate_limit.sql",
+   "ne_degisir": "motion_edge_rate_limits tablosu (hesap+uç nokta başına sabit pencere sayacı), RLS ve motion_edge_rate_slot işlevini ekler.",
+   "geri_alma": "Yeni migration: işlevi düzelt; tablo geçici sayaç tutar, gerekirse temizlenebilir.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Tablo yalnız kısa ömürlü pencere sayacı; kaybı zararsız (sayaç sıfırlanır).",
+   "uygulamalara_etkisi": "Satın alma doğrulama uç işlevleri 429 sınırı için bu işlevi çağırır; kaldırmak onları kırar."
+  },
+  {
+   "dosya": "20261203010000_motion_deleted_receipts_retention.sql",
+   "ne_degisir": "motion_deleted_account_receipts'e created_at sütunu (mevcut satırlar migration anını alır) ve indeks ekler; 3 yıldan eski makbuzu silen motion_purge_old_deletion_receipts ve zamanlayıcı motion_schedule_receipt_purge işlevlerini ekler.",
+   "geri_alma": "Yeni migration: zamanlamayı kaldır (cron.unschedule); işlevleri düzelt. Sütunu düşürme (zaman bilgisi kaybolur ve temizlik çalışamaz).",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Eklenen işlev çağrılınca 3 yıldan eski makbuzları siler (kalıcı); zamanlama kurulursa otomatik. Sütun DROP'u saklama zamanını kaybettirir.",
+   "uygulamalara_etkisi": "motion_was_account_deleted imzası ve gövdesi değişmez; uygulamalar etkilenmez."
+  },
+  {
+   "dosya": "20261203100000_motion_consent_device_caps.sql",
+   "ne_degisir": "Cihaz onay isteği için günlük tavanlar: motion_consent_daily_salt tablosu, motion_consent_ip_key, motion_consent_slot_keys, motion_device_consent_request_capped, motion_device_consent_mail_failed; motion_purge_unconsented_accounts'ı tuz/sayaç temizliğiyle yeniler.",
+   "geri_alma": "Yeni migration: ekleyici; eski işlevler duruyor. Hata varsa create or replace ile düzelt; tuz tablosunu düşürme (IP anahtarları değişir).",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Yenilenen purge işlevi çağrılınca auth.users, cihaz onayı, sayaç ve tuz satırı siler; tuz silinirse eski IP anahtarları eşleşmez (kota sıfırlanır, zararsız).",
+   "uygulamalara_etkisi": "Eski uç işlev çalışmaya devam eder; yeni uç işlev bu işlevlere dayanır."
+  },
+  {
+   "dosya": "20261203130000_motion_marker_account_deleted.sql",
+   "ne_degisir": "motion_marker_account_deleted(store, marker) işlevini ekler (mağaza işaretinin bağlı olduğu hesap silinmiş mi); yalnız service_role.",
+   "geri_alma": "Yeni migration: create or replace ile düzelt; işlevi düşürmek satın alma doğrulamayı kırar.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Yalnız yeni işlev; veri değişmez.",
+   "uygulamalara_etkisi": "Yalnız sunucu; istemci etkilenmez."
+  },
+  {
+   "dosya": "20261204100000_motion_observations.sql",
+   "ne_degisir": "Gözlem kanalı: motion_observations ve motion_observation_counters tabloları, kapalı sözlük doğrulayıcı motion_observation_frames_ok, motion_observation_record, 30 günlük temizlik motion_purge_old_observations ve zamanlayıcı motion_schedule_observation_purge.",
+   "geri_alma": "Yeni migration: zamanlamayı kaldır, işlevleri düzelt. Tabloları düşürme (gözlem kayıtları kaybolur).",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Temizlik işlevi çağrılınca 30 günden eski gözlem ve sayaçları siler (tasarım gereği); tablo DROP'u tüm gözlemleri siler. Kimlik tutmaz.",
+   "uygulamalara_etkisi": "Yalnız sunucu (motion-observe uç işlevi); donuk uygulamalar etkilenmez."
+  },
+  {
+   "dosya": "20261204110000_motion_revoke_pure_helpers.sql",
+   "ne_degisir": "motion_consent_age, motion_age_years, motion_age_band ve motion_consent_no_revive için public/anon/authenticated EXECUTE yetkisini geri alır.",
+   "geri_alma": "Yeni migration: gerekirse grant execute; güvenlik gevşer, yalnız gerçek çağıran bulunursa yap.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Yalnız yetki.",
+   "uygulamalara_etkisi": "İstemci bu yardımcıları çağırmıyor (kullanım taraması); SECURITY DEFINER çağıranlar etkilenmez."
+  },
+  {
+   "dosya": "20261204120000_motion_consent_device_caps_v2.sql",
+   "ne_degisir": "motion_consent_slot_keys_v2, motion_device_consent_request_capped_v2 ve motion_device_consent_mail_failed_v2 işlevlerini ekler (cihaz yolu ortak günlük sayaç); eski işlevler durur.",
+   "geri_alma": "Yeni migration: ekleyici; hata varsa v2 işlevlerini create or replace ile düzelt, eski uç işlev v1'e döner.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Sayaç satırları kısa ömürlüdür; işlev eski sayaç satırını siler ama kayıp zararsızdır.",
+   "uygulamalara_etkisi": "Yalnız sunucu; v1 işlevleri çalışmaya devam eder."
+  }
+ ]
+}
