@@ -1,0 +1,7 @@
+# YENİ-8. gitleaks varsayılan kural kümesi.
+# Şu an muafiyet YOK. Eklenecek her muafiyet: tek kural/yol, gerekçe, bilet ve bitiş tarihi (en çok 14 gün; uzatma
+# yeniden gerekçe ister) taşır. Sır DEĞERİ buraya yazılmaz (yol ya da kural kimliği yazılır).
+title = "Motion Core gitleaks"
+
+[extend]
+useDefault = true
