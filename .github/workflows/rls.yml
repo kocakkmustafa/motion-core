@@ -1,11 +1,13 @@
 name: rls
 
-# OST-215: supabase/tests/motion_rls.sql gerçek bir Postgres yığınında CI'da koşar.
+# OST-215 + YENİ-50: supabase/tests/*.sql (11 dosya) gerçek bir Postgres yığınında CI'da koşar:
+# motion_rls.sql (OST-215) ve kalan 10 SQL testi (YENİ-50), her biri ayrı adımda.
 # 0 USD: GitHub'ın barındırdığı koşucudaki Docker + Supabase CLI ile YEREL, tek kullanımlık yığın;
 # uzak/canlı projeye hiçbir istek gitmez (tools/local_supabase/run_local_suite.sh bunu zorlar: yalnız 127.0.0.1).
 # Üçüncü taraf EYLEM yok: CLI sürüm sayfasından indirilir ve SHA-256 ile DOĞRULANIR
 # (yükseltirken özeti de yükselt: …/releases/download/<sürüm>/supabase_<sürüm>_checksums.txt).
-# Test adı çıktıda görünür: "PASS  sql motion_rls.sql" ya da "FAIL  sql motion_rls.sql" + hata iletisi.
+# Test adı çıktıda görünür: "PASS  sql <dosya>" ya da "FAIL  sql <dosya>" + hata iletisi; her test ayrı adım.
+# Testler tek yığında alfabetik sırayla, aralarında reset olmadan koşar (yerel `test` komutuyla aynı düzen).
 on:
   push:
     branches: ["main"]
@@ -16,9 +18,9 @@ permissions:
 
 jobs:
   motion-rls:
-    name: motion_rls.sql (yerel Supabase yığını)
+    name: SQL testleri (yerel Supabase yığını)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       # Koşucu varsayılan olarak yerel Colima soketini kullanır; barındırılan koşucuda Docker burada.
       LOCAL_SUITE_DOCKER_SOCK: /var/run/docker.sock
@@ -43,6 +45,36 @@ jobs:
 
       - name: RLS testi (motion_rls.sql)
         run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_rls.sql
+
+      - name: SQL testi (motion_account_deletion.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_account_deletion.sql
+
+      - name: SQL testi (motion_age_consent.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_age_consent.sql
+
+      - name: SQL testi (motion_consent_device_caps_v2.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_consent_device_caps_v2.sql
+
+      - name: SQL testi (motion_consent_request_claim.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_consent_request_claim.sql
+
+      - name: SQL testi (motion_deleted_receipts_retention.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_deleted_receipts_retention.sql
+
+      - name: SQL testi (motion_edge_rate_limit.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_edge_rate_limit.sql
+
+      - name: SQL testi (motion_function_privileges.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_function_privileges.sql
+
+      - name: SQL testi (motion_marker_account_deleted.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_marker_account_deleted.sql
+
+      - name: SQL testi (motion_observations.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_observations.sql
+
+      - name: SQL testi (motion_trial_ledger.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_trial_ledger.sql
 
       - name: Yığını durdur
         if: always()
