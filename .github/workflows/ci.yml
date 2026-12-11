@@ -36,6 +36,14 @@ jobs:
         # test/docs hariç) — bkz. tools/scan_app_specific_words.py başlık notu.
         run: python3 tools/scan_app_specific_words.py
 
+      - name: Migration notu kapısının kendi negatif testi (YENİ-17)
+        # Notu olmayan sahte migration kırmızı vermeli; kapı önce kendini sınar.
+        run: python3 -m unittest tools/tests/test_migration_notes.py -v
+
+      - name: Her migration'ın geri dönüş notu var mı (YENİ-17)
+        # docs/88-MIGRATION-ILERI-DUZELTME.md: notsuz yeni migration kırmızı.
+        run: python3 -I tools/check_migration_notes.py
+
       - name: Hasat yt-dlp güvenlik sözleşmesi (ağsız)
         run: |
           python3 tools/harvest_rig/tests/test_yt_dlp_safety.py
