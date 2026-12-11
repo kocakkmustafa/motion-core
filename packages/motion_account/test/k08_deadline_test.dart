@@ -350,6 +350,12 @@ void main() {
       final router = _Router({
         '/motion-delete-account': delete,
         '/logout': (_) async => http.Response('', 204),
+        // Deletion refreshes the session first (OST-093): same session back.
+        '/token': (_) async => http.Response(
+          _session(_alice),
+          200,
+          headers: {'content-type': 'application/json'},
+        ),
       });
       final client = _client(router);
       addTearDown(client.dispose);

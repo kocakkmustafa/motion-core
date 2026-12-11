@@ -14,6 +14,8 @@ const _bob = '00000000-0000-4000-8000-000000000002';
 
 String _session(String userId, {String token = 'alice-session'}) => jsonEncode({
   'access_token': token,
+  'refresh_token': 'refresh-$token',
+  'expires_in': 3600,
   'token_type': 'bearer',
   'user': {
     'id': userId,
@@ -36,13 +38,35 @@ http.Response _user(String id) => _json({
   'app_metadata': <String, dynamic>{},
 });
 
-SupabaseClient _client(Future<http.Response> Function(http.Request) handler) =>
-    SupabaseClient(
-      'https://motion.example.invalid',
-      'public-test-key',
-      authOptions: const AuthClientOptions(autoRefreshToken: false),
-      httpClient: MockClient(handler),
-    );
+// Deletion refreshes the session first (OST-093). By default the fixture
+// answers the refresh with the current session unchanged, so the older
+// same-token race tests keep their meaning; pass `answerRefresh: false` to
+// script the refresh endpoint in the test itself.
+SupabaseClient _client(
+  Future<http.Response> Function(http.Request) handler, {
+  bool answerRefresh = true,
+}) {
+  late final SupabaseClient client;
+  client = SupabaseClient(
+    'https://motion.example.invalid',
+    'public-test-key',
+    authOptions: const AuthClientOptions(autoRefreshToken: false),
+    httpClient: MockClient((request) async {
+      final session = client.auth.currentSession;
+      if (answerRefresh &&
+          request.url.path.endsWith('/token') &&
+          session != null) {
+        return http.Response(
+          _session(session.user.id, token: session.accessToken),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      return handler(request);
+    }),
+  );
+  return client;
+}
 
 MotionAccountClient _account(SupabaseClient client) => MotionAccountClient(
   supabase: client,
@@ -495,10 +519,14 @@ void main() {
     () async {
       String? authorization;
       Map<String, dynamic>? body;
+      final entered = Completer<void>();
+      final release = Completer<void>();
       final client = _client((request) async {
         if (request.url.path.endsWith('/motion-delete-account')) {
           authorization = request.headers['Authorization'];
           body = jsonDecode(request.body) as Map<String, dynamic>;
+          entered.complete();
+          await release.future;
           return _json({
             'deleted': true,
             'userId': authorization == 'Bearer alice-session' ? _alice : _bob,
@@ -512,7 +540,9 @@ void main() {
       final deletion = _account(
         client,
       ).deleteCommonAccount(afterRemoteDelete: (id) async => cleared = id);
+      await entered.future;
       await client.auth.setInitialSession(_session(_bob, token: 'bob-session'));
+      release.complete();
       await deletion;
       expect(authorization, 'Bearer alice-session');
       expect(body?['expectedUserId'], _alice);
@@ -747,6 +777,221 @@ void main() {
       expect(observations, [true, false, true, false]);
     },
   );
+
+  group('deletion refreshes the session first (OST-093)', () {
+    String sessionWithRefresh(String token) => jsonEncode({
+      'access_token': token,
+      'refresh_token': 'refresh-1',
+      'expires_in': 3600,
+      'token_type': 'bearer',
+      'user': {
+        'id': _alice,
+        'aud': 'authenticated',
+        'created_at': '2026-09-24T00:00:00Z',
+        'app_metadata': <String, dynamic>{},
+      },
+    });
+
+    test('session is refreshed and the refreshed token is sent', () async {
+      final calls = <String>[];
+      String? sentAuthorization;
+      final client = _client((request) async {
+        if (request.url.path.endsWith('/token')) {
+          calls.add('refresh');
+          return http.Response(
+            sessionWithRefresh('fresh-token'),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+        if (request.url.path.endsWith('/motion-delete-account')) {
+          calls.add('delete');
+          sentAuthorization = request.headers['Authorization'];
+          return _json({'deleted': true, 'userId': _alice});
+        }
+        return _json({});
+      }, answerRefresh: false);
+      addTearDown(client.dispose);
+      await client.auth.setInitialSession(sessionWithRefresh('stale-token'));
+      await _account(client).deleteCommonAccount();
+      expect(calls, ['refresh', 'delete']);
+      expect(sentAuthorization, 'Bearer fresh-token');
+    });
+
+    http.Response refreshReply(String userId, String token) => http.Response(
+      _session(userId, token: token),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+
+    test(
+      'a refresh held while the account switches never deletes Bob',
+      () async {
+        final refreshHeld = Completer<void>();
+        final refreshRequested = Completer<void>();
+        final deletes = <Map<String, String?>>[];
+        final client = _client((request) async {
+          if (request.url.path.endsWith('/token')) {
+            refreshRequested.complete();
+            await refreshHeld.future;
+            return refreshReply(_alice, 'alice-fresh');
+          }
+          if (request.url.path.endsWith('/motion-delete-account')) {
+            deletes.add({
+              'authorization': request.headers['Authorization'],
+              'expected':
+                  (jsonDecode(request.body) as Map)['expectedUserId']
+                      as String?,
+            });
+            return _json({'deleted': true, 'userId': _alice});
+          }
+          return _json({});
+        }, answerRefresh: false);
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session(_alice));
+        final deletion = _account(client).deleteCommonAccount();
+        final outcome = deletion.then<Object?>((_) => null, onError: (e) => e);
+        await refreshRequested.future;
+        await client.auth.setInitialSession(
+          _session(_bob, token: 'bob-session'),
+        );
+        refreshHeld.complete();
+        await outcome;
+        for (final d in deletes) {
+          expect(d['authorization'], 'Bearer alice-fresh');
+          expect(d['expected'], _alice);
+        }
+      },
+    );
+
+    test(
+      'a switch right after the refresh finishes never deletes Bob',
+      () async {
+        final deletes = <Map<String, String?>>[];
+        late final SupabaseClient client;
+        client = _client((request) async {
+          if (request.url.path.endsWith('/token')) {
+            return refreshReply(_alice, 'alice-fresh');
+          }
+          if (request.url.path.endsWith('/motion-delete-account')) {
+            deletes.add({
+              'authorization': request.headers['Authorization'],
+              'expected':
+                  (jsonDecode(request.body) as Map)['expectedUserId']
+                      as String?,
+            });
+            return _json({'deleted': true, 'userId': _alice});
+          }
+          return _json({});
+        }, answerRefresh: false);
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session(_alice));
+        final sub = client.auth.onAuthStateChange.listen((state) {
+          if (state.event == AuthChangeEvent.tokenRefreshed) {
+            client.auth.setInitialSession(_session(_bob, token: 'bob-session'));
+          }
+        });
+        addTearDown(sub.cancel);
+        final outcome = _account(
+          client,
+        ).deleteCommonAccount().then<Object?>((_) => null, onError: (e) => e);
+        await outcome;
+        for (final d in deletes) {
+          expect(d['authorization'], 'Bearer alice-fresh');
+          expect(d['expected'], _alice);
+        }
+      },
+    );
+
+    test('a refresh that returns another account sends no request', () async {
+      var deleteCalls = 0;
+      final client = _client((request) async {
+        if (request.url.path.endsWith('/token')) {
+          return refreshReply(_bob, 'bob-session');
+        }
+        if (request.url.path.endsWith('/motion-delete-account')) {
+          deleteCalls++;
+          return _json({'deleted': true, 'userId': _bob});
+        }
+        return _json({});
+      }, answerRefresh: false);
+      addTearDown(client.dispose);
+      await client.auth.setInitialSession(_session(_alice));
+      await expectLater(
+        _account(client).deleteCommonAccount(),
+        throwsA(isA<AuthException>()),
+      );
+      expect(deleteCalls, 0);
+    });
+
+    test(
+      'offline refresh is MotionOperationUnknown and sends nothing',
+      () async {
+        var deleteCalls = 0;
+        final client = _client((request) async {
+          if (request.url.path.endsWith('/token')) {
+            throw http.ClientException('offline');
+          }
+          if (request.url.path.endsWith('/motion-delete-account'))
+            deleteCalls++;
+          return _json({});
+        }, answerRefresh: false);
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session(_alice));
+        await expectLater(
+          _account(client).deleteCommonAccount(),
+          throwsA(isA<MotionOperationUnknown>()),
+        );
+        expect(deleteCalls, 0);
+      },
+    );
+
+    test('a stalled refresh hits the operation deadline', () async {
+      var deleteCalls = 0;
+      final never = Completer<http.Response>();
+      final client = _client((request) {
+        if (request.url.path.endsWith('/token')) return never.future;
+        if (request.url.path.endsWith('/motion-delete-account')) deleteCalls++;
+        return Future.value(_json({}));
+      }, answerRefresh: false);
+      addTearDown(client.dispose);
+      await client.auth.setInitialSession(_session(_alice));
+      await expectLater(
+        MotionAccountClient(
+          supabase: client,
+          app: MotionApp.ostinato,
+          emailRedirectTo: 'com.yulalab.ostinato://auth/callback',
+          operationTimeout: const Duration(milliseconds: 150),
+        ).deleteCommonAccount(),
+        throwsA(isA<MotionOperationUnknown>()),
+      );
+      expect(deleteCalls, 0);
+    });
+
+    test('a failed refresh sends no deletion request', () async {
+      var deleteCalls = 0;
+      final client = _client((request) async {
+        if (request.url.path.endsWith('/token')) {
+          return _json({
+            'error': 'invalid_grant',
+            'error_description': 'Invalid Refresh Token',
+          }, status: 400);
+        }
+        if (request.url.path.endsWith('/motion-delete-account')) {
+          deleteCalls++;
+          return _json({'deleted': true, 'userId': _alice});
+        }
+        return _json({});
+      }, answerRefresh: false);
+      addTearDown(client.dispose);
+      await client.auth.setInitialSession(sessionWithRefresh('stale-token'));
+      await expectLater(
+        _account(client).deleteCommonAccount(),
+        throwsA(isA<AuthException>()),
+      );
+      expect(deleteCalls, 0);
+    });
+  });
 }
 
 /// Sales are open, so the page checks membership with the real client. Its
