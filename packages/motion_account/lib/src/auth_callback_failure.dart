@@ -30,12 +30,17 @@ const _invalidCodes = {
 /// `error_code` there), then falls back to the message. The message is only
 /// matched, never returned.
 MotionAuthCallbackFailure classifyAuthCallbackFailure(AuthException error) {
-  for (final raw in [error.code, error.statusCode]) {
-    final c = raw?.toLowerCase();
-    if (c == null) continue;
+  final codes = [error.code, error.statusCode].map((c) => c?.toLowerCase());
+  // The SDK puts a URL's `error` in code and its `error_code` in statusCode, so
+  // the specific expired/invalid codes win over the generic access_denied.
+  for (final c in codes) {
     if (_expiredCodes.contains(c)) return MotionAuthCallbackFailure.expired;
+  }
+  for (final c in codes) {
     if (_invalidCodes.contains(c)) return MotionAuthCallbackFailure.invalid;
-    if (c == 'access_denied') return MotionAuthCallbackFailure.accessDenied;
+  }
+  if (codes.contains('access_denied')) {
+    return MotionAuthCallbackFailure.accessDenied;
   }
   final m = error.message.toLowerCase();
   if (m.contains('expired')) return MotionAuthCallbackFailure.expired;
