@@ -1,6 +1,5 @@
 import 'dart:typed_data';
 
-import 'content_error.dart';
 import 'lesson_json.dart';
 import 'music_lesson_extension.dart';
 import 'strict_json.dart';
