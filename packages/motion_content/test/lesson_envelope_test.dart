@@ -24,6 +24,25 @@ Map<String, Object?> minimal() => {
   'expertPending': false,
 };
 
+Map<String, Object?> validMusic() => {
+  'course': 'gtr',
+  'level': 1,
+  'referenceAudio': {
+    'kinds': ['S'],
+    'brief': {'en': 'Brief'},
+  },
+  'practice': {
+    'measurement': ['M'],
+    'engineSteps': ['A1'],
+    'task': {'en': 'Task'},
+    'pass': {'levelDefault': true},
+  },
+  'fallback': 'selfCheck',
+};
+
+Map<String, Object?> withMusic(Map<String, Object?> music) =>
+    minimal()..['extensions'] = {'music': music};
+
 ContentErrorCode failure(Object? value) {
   try {
     MotionLessonEnvelope.decode(bytes(value));
@@ -33,8 +52,28 @@ ContentErrorCode failure(Object? value) {
   throw StateError('Expected rejection');
 }
 
+ContentErrorCode musicFailure(Map<String, Object?> music) {
+  try {
+    MusicLessonExtension.fromEnvelope(
+      MotionLessonEnvelope.decode(bytes(withMusic(music))),
+    );
+  } on ContentException catch (error) {
+    return error.error.code;
+  }
+  throw StateError('Expected rejection');
+}
+
 Uint8List fixture(String name) =>
     File('test/fixtures/lessons/$name.json').readAsBytesSync();
+
+/// Rebuilds the flat Ostinato shape from a split result.
+Map<String, Object?> reflatten(MotionLessonEnvelope lesson) {
+  final flat = Map<String, Object?>.of(lesson.toJson())..remove('extensions');
+  final music = MusicLessonExtension.fromEnvelope(lesson)!.toJson()
+    ..remove('course')
+    ..remove('level');
+  return flat..addAll(music);
+}
 
 void main() {
   test('lesson without any extension parses and has no music extension', () {
@@ -43,7 +82,8 @@ void main() {
     expect(lesson.title['tr'], 'Baslik');
     expect(lesson.minutes, 5);
     expect(lesson.extensions, isEmpty);
-    expect(lesson.musicExtension, isNull);
+    expect(lesson.extension('music'), isNull);
+    expect(MusicLessonExtension.fromEnvelope(lesson), isNull);
   });
 
   test('round trip is stable', () {
@@ -56,13 +96,31 @@ void main() {
   test('unknown extension is preserved verbatim', () {
     final source = minimal()
       ..['extensions'] = {
-        'chess': {'opening': 'e4', 'depth': 3},
+        'chess': {
+          'opening': 'e4',
+          'depth': 3,
+          'moves': [1, 2],
+        },
       };
     final lesson = MotionLessonEnvelope.decode(bytes(source));
-    expect(lesson.extensions['chess'], {'opening': 'e4', 'depth': 3});
-    expect(lesson.musicExtension, isNull);
+    expect((source['extensions']! as Map)['chess'], lesson.extension('chess'));
+    expect(MusicLessonExtension.fromEnvelope(lesson), isNull);
     final again = MotionLessonEnvelope.decode(bytes(lesson.toJson()));
-    expect(again.extensions['chess'], {'opening': 'e4', 'depth': 3});
+    expect(again.toJson(), lesson.toJson());
+  });
+
+  test('extensions: {} is accepted and dropped on re-encode (documented)', () {
+    final lesson = MotionLessonEnvelope.decode(
+      bytes(minimal()..['extensions'] = <String, Object?>{}),
+    );
+    expect(lesson.extensions, isEmpty);
+    expect(lesson.toJson().containsKey('extensions'), isFalse);
+  });
+
+  test('envelope has no value equality; toJson is the comparison', () {
+    final a = MotionLessonEnvelope.decode(bytes(minimal()));
+    final b = MotionLessonEnvelope.decode(bytes(minimal()));
+    expect(a.toJson(), b.toJson());
   });
 
   test('unknown top-level key is rejected as schema error', () {
@@ -72,6 +130,7 @@ void main() {
   test('missing required key, bad minutes and empty text are rejected', () {
     expect(failure(minimal()..remove('goal')), ContentErrorCode.schema);
     expect(failure(minimal()..['minutes'] = 0), ContentErrorCode.schema);
+    expect(failure(minimal()..['minutes'] = -3), ContentErrorCode.schema);
     expect(
       failure(minimal()..['title'] = {'en': ' '}),
       ContentErrorCode.schema,
@@ -80,6 +139,52 @@ void main() {
       failure(minimal()..['title'] = <String, String>{}),
       ContentErrorCode.schema,
     );
+  });
+
+  test('wrong types are rejected', () {
+    expect(failure(minimal()..['minutes'] = 'five'), ContentErrorCode.schema);
+    expect(
+      failure(minimal()..['expertPending'] = 'no'),
+      ContentErrorCode.schema,
+    );
+    expect(failure(minimal()..['extensions'] = [1]), ContentErrorCode.schema);
+    expect(failure([1, 2]), ContentErrorCode.schema);
+    expect(failure('text'), ContentErrorCode.schema);
+  });
+
+  test('extension values must be objects', () {
+    expect(
+      failure(minimal()..['extensions'] = {'chess': 'e4'}),
+      ContentErrorCode.schema,
+    );
+    expect(
+      failure(minimal()..['extensions'] = {'chess': null}),
+      ContentErrorCode.schema,
+    );
+  });
+
+  test('explicit null on optional keys is rejected (not silently dropped)', () {
+    expect(failure(minimal()..['extensions'] = null), ContentErrorCode.schema);
+    expect(failure(minimal()..['legacy'] = null), ContentErrorCode.schema);
+    expect(
+      musicFailure(validMusic()..['repertoire'] = null),
+      ContentErrorCode.schema,
+    );
+    expect(
+      musicFailure(validMusic()..['legacy'] = null),
+      ContentErrorCode.schema,
+    );
+    final audio = validMusic()
+      ..['referenceAudio'] = {'kinds': <String>[], 'brief': null};
+    expect(musicFailure(audio), ContentErrorCode.schema);
+  });
+
+  test('envelope no longer knows legacy; it is a music key', () {
+    expect(failure(minimal()..['legacy'] = 'R: x'), ContentErrorCode.schema);
+    final lesson = MotionLessonEnvelope.decode(
+      bytes(withMusic(validMusic()..['legacy'] = 'R: x')),
+    );
+    expect(MusicLessonExtension.fromEnvelope(lesson)!.legacy, 'R: x');
   });
 
   test('duplicate JSON key is rejected by the strict decoder', () {
@@ -96,41 +201,115 @@ void main() {
     );
   });
 
-  test('music extension rejects unknown keys', () {
-    final source = minimal()
-      ..['extensions'] = {
-        'music': {'fallback': 'noEngine', 'bogus': 1},
-      };
-    expect(failure(source), ContentErrorCode.schema);
+  group('music extension', () {
+    test('a fully valid object parses', () {
+      final lesson = MotionLessonEnvelope.decode(
+        bytes(withMusic(validMusic())),
+      );
+      final music = MusicLessonExtension.fromEnvelope(lesson)!;
+      expect(music.course, 'gtr');
+      expect(music.toJson(), validMusic());
+    });
+
+    test('unknown key beside an otherwise valid object is rejected', () {
+      expect(
+        musicFailure(validMusic()..['bogus'] = 1),
+        ContentErrorCode.schema,
+      );
+    });
+
+    test('unknown or missing key inside referenceAudio is rejected', () {
+      expect(
+        musicFailure(
+          validMusic()..['referenceAudio'] = {'kinds': <String>[], 'x': 1},
+        ),
+        ContentErrorCode.schema,
+      );
+      expect(
+        musicFailure(validMusic()..['referenceAudio'] = <String, Object?>{}),
+        ContentErrorCode.schema,
+      );
+    });
+
+    test('level below 1, missing pass and bad pass type are rejected', () {
+      expect(
+        musicFailure(validMusic()..['level'] = 0),
+        ContentErrorCode.schema,
+      );
+      final noPass = validMusic();
+      (noPass['practice']! as Map<String, Object?>).remove('pass');
+      expect(musicFailure(noPass), ContentErrorCode.schema);
+      final badPass = validMusic();
+      (badPass['practice']! as Map<String, Object?>)['pass'] = 'yes';
+      expect(musicFailure(badPass), ContentErrorCode.schema);
+    });
+
+    test('Ostinato minutes rule 2-30 lives in the music extension', () {
+      final one = MotionLessonEnvelope.decode(
+        bytes(withMusic(validMusic())..['minutes'] = 1),
+      );
+      expect(one.minutes, 1);
+      expect(
+        () => MusicLessonExtension.fromEnvelope(one),
+        throwsA(isA<ContentException>()),
+      );
+      final ok = MotionLessonEnvelope.decode(
+        bytes(withMusic(validMusic())..['minutes'] = 30),
+      );
+      expect(MusicLessonExtension.fromEnvelope(ok), isNotNull);
+    });
   });
 
   for (final name in ['gtr-s1-m01-01', 'gtr-s1-m02-02']) {
     test('real Ostinato lesson $name splits into envelope + music', () {
-      final flat = MotionLessonEnvelope.splitMusicLesson(fixture(name));
-      final music = flat.musicExtension!;
-      expect(flat.id, name);
-      expect(flat.title['en'], isNotEmpty);
-      expect(flat.minutes, inInclusiveRange(2, 30));
+      final lesson = MusicLessonExtension.splitFlat(fixture(name));
+      final music = MusicLessonExtension.fromEnvelope(lesson)!;
+      expect(lesson.id, name);
+      expect(lesson.minutes, inInclusiveRange(2, 30));
       expect(music.course, 'gtr');
       expect(music.level, 1);
-      expect(music.fallback, isNotEmpty);
-      expect(music.practice['measurement'], isA<List<Object?>>());
-      // music-only keys are not on the envelope surface.
-      expect(flat.toJson().containsKey('practice'), isFalse);
-      expect(flat.toJson().containsKey('fallback'), isFalse);
+      expect(lesson.toJson().containsKey('practice'), isFalse);
+      expect(lesson.toJson().containsKey('fallback'), isFalse);
+      expect(lesson.toJson().containsKey('legacy'), isFalse);
+      // split -> flat is deeply equal to the source JSON
+      expect(reflatten(lesson), jsonDecode(utf8.decode(fixture(name))));
       // gidis-donus
-      final again = MotionLessonEnvelope.decode(bytes(flat.toJson()));
-      expect(again.toJson(), flat.toJson());
-      expect(again.musicExtension!.course, 'gtr');
+      final again = MotionLessonEnvelope.decode(bytes(lesson.toJson()));
+      expect(again.toJson(), lesson.toJson());
     });
   }
 
   test('split keeps tempo of a measured lesson', () {
-    final lesson = MotionLessonEnvelope.splitMusicLesson(
-      fixture('gtr-s1-m02-02'),
-    );
-    final practice = lesson.musicExtension!.practice;
+    final lesson = MusicLessonExtension.splitFlat(fixture('gtr-s1-m02-02'));
+    final practice = MusicLessonExtension.fromEnvelope(lesson)!.practice;
     expect(practice['sequence'], isA<String>());
     expect(practice['tempo'], {'open': 50, 'target': 60});
+  });
+
+  test('decoded lessons are deeply unmodifiable', () {
+    final lesson = MusicLessonExtension.splitFlat(fixture('gtr-s1-m02-02'));
+    final music = MusicLessonExtension.fromEnvelope(lesson)!;
+    expect(() => lesson.title['x'] = 'y', throwsUnsupportedError);
+    expect(() => lesson.explanation.add({'en': 'x'}), throwsUnsupportedError);
+    expect(
+      () => (lesson.extensions['music']! as Map<String, Object?>)['a'] = 1,
+      throwsUnsupportedError,
+    );
+    expect(() => music.practice['x'] = 1, throwsUnsupportedError);
+    expect(
+      () => (music.practice['tempo']! as Map<String, Object?>)['open'] = 1,
+      throwsUnsupportedError,
+    );
+  });
+
+  test('splitFlat rejects non-music ids and non-object roots', () {
+    expect(
+      () => MusicLessonExtension.splitFlat(bytes([1])),
+      throwsA(isA<ContentException>()),
+    );
+    expect(
+      () => MusicLessonExtension.splitFlat(bytes(minimal())),
+      throwsA(isA<ContentException>()),
+    );
   });
 }
