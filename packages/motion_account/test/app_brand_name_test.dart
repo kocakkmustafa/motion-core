@@ -6,7 +6,10 @@ void main() {
   test('membership title uses each app store brand spelling', () {
     expect(motionAppBrandName('jablab'), 'JabLab');
     expect(
-      {for (final app in MotionApp.values) app.name: motionAppBrandName(app.name)},
+      {
+        for (final app in MotionApp.values)
+          app.name: motionAppBrandName(app.name),
+      },
       {
         'ostinato': 'Ostinato',
         'gravita': 'Gravita',

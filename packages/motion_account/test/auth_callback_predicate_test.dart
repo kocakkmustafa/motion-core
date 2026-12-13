@@ -102,13 +102,16 @@ void main() {
       expect(_accepts('$_base?#access_token=a'), isFalse);
     });
 
-    test('invalid UTF-8 or percent escapes return false instead of throwing', () {
-      expect(_accepts('$_base?code=%FF'), isFalse);
-      expect(_accepts('$_base#access_token=%FF'), isFalse);
-      // A malformed percent escape is read literally; the property is only
-      // that the predicate never throws.
-      expect(() => _accepts('$_base?code=abc%zz'), returnsNormally);
-    });
+    test(
+      'invalid UTF-8 or percent escapes return false instead of throwing',
+      () {
+        expect(_accepts('$_base?code=%FF'), isFalse);
+        expect(_accepts('$_base#access_token=%FF'), isFalse);
+        // A malformed percent escape is read literally; the property is only
+        // that the predicate never throws.
+        expect(() => _accepts('$_base?code=abc%zz'), returnsNormally);
+      },
+    );
   });
 
   group('PKCE code and error returns are accepted', () {
@@ -117,7 +120,10 @@ void main() {
     });
 
     test('error return in the query', () {
-      expect(_accepts('$_base?error=access_denied&error_code=otp_expired'), isTrue);
+      expect(
+        _accepts('$_base?error=access_denied&error_code=otp_expired'),
+        isTrue,
+      );
     });
 
     test('error return in the fragment', () {
@@ -142,7 +148,10 @@ void main() {
 
     test('wrong path, host or scheme', () {
       expect(_accepts('com.yulalab.ostinato://auth/other?code=abc'), isFalse);
-      expect(_accepts('com.yulalab.ostinato://evil/callback?code=abc'), isFalse);
+      expect(
+        _accepts('com.yulalab.ostinato://evil/callback?code=abc'),
+        isFalse,
+      );
       expect(_accepts('https://auth/callback?code=abc'), isFalse);
     });
 
@@ -154,12 +163,15 @@ void main() {
   group('end to end through the Supabase client', () {
     const link = '$_base#$_tokens';
 
-    test('control: Supabase alone adopts the session from such a link', () async {
-      final client = _client();
-      addTearDown(client.dispose);
-      await client.auth.getSessionFromUrl(Uri.parse(link));
-      expect(client.auth.currentSession, isNotNull);
-    });
+    test(
+      'control: Supabase alone adopts the session from such a link',
+      () async {
+        final client = _client();
+        addTearDown(client.dispose);
+        await client.auth.getSessionFromUrl(Uri.parse(link));
+        expect(client.auth.currentSession, isNotNull);
+      },
+    );
 
     test('the predicate keeps a forged link from opening a session', () async {
       final client = _client();

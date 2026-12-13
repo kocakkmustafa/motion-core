@@ -41,10 +41,8 @@ http.Response _user(String id) => _json({
   'app_metadata': <String, dynamic>{},
 });
 
-http.Response _denied({String code = 'invalid_token'}) => _json({
-  'error_code': code,
-  'message': 'synthetic denial',
-}, status: 403);
+http.Response _denied({String code = 'invalid_token'}) =>
+    _json({'error_code': code, 'message': 'synthetic denial'}, status: 403);
 
 class _FixtureRetired implements Exception {
   const _FixtureRetired();
@@ -52,12 +50,15 @@ class _FixtureRetired implements Exception {
 
 class _ObservedWork {
   _ObservedWork(Future<dynamic> work) {
-    settled = work.then<void>((_) {
-      done = true;
-    }, onError: (Object error, StackTrace stack) {
-      failure = error;
-      done = true;
-    });
+    settled = work.then<void>(
+      (_) {
+        done = true;
+      },
+      onError: (Object error, StackTrace stack) {
+        failure = error;
+        done = true;
+      },
+    );
   }
   late final Future<void> settled;
   bool done = false;
@@ -70,7 +71,10 @@ class _OwnedActions {
   bool retired = false;
   final work = <_ObservedWork>[];
 
-  Future<T> start<T>(Future<T> Function() action, {bool admittedCleanup = false}) {
+  Future<T> start<T>(
+    Future<T> Function() action, {
+    bool admittedCleanup = false,
+  }) {
     if (retired && !admittedCleanup) throw const _FixtureRetired();
     final future = zone.run(action);
     zone.run(() => work.add(_ObservedWork(future)));
@@ -118,12 +122,16 @@ class _HeldUser {
   void succeed(String id) {
     if (!response.isCompleted) response.complete(_user(id));
   }
+
   void deny() {
     if (!response.isCompleted) response.complete(_denied());
   }
+
   void missing() {
-    if (!response.isCompleted) response.complete(_denied(code: 'user_not_found'));
+    if (!response.isCompleted)
+      response.complete(_denied(code: 'user_not_found'));
   }
+
   void fail() {
     if (!response.isCompleted) {
       response.completeError(const SocketException('synthetic offline'));
@@ -167,7 +175,9 @@ class _UserRequests {
     }
     if (request.url.path.endsWith('/verify')) {
       recoveryRequests++;
-      return _json(jsonDecode(_session(userId, token: 'recovery-$recoveryRequests')));
+      return _json(
+        jsonDecode(_session(userId, token: 'recovery-$recoveryRequests')),
+      );
     }
     if (request.url.path.endsWith('/logout')) {
       logoutRequests++;
@@ -176,12 +186,18 @@ class _UserRequests {
     if (request.url.path.endsWith('/token') &&
         request.url.queryParameters['grant_type'] == 'refresh_token') {
       refreshRequests++;
-      return _json(jsonDecode(_session(userId, token: 'refreshed-session-$refreshRequests')));
+      return _json(
+        jsonDecode(
+          _session(userId, token: 'refreshed-session-$refreshRequests'),
+        ),
+      );
     }
     if (request.url.path.endsWith('/token') &&
         request.url.queryParameters['grant_type'] == 'password') {
       passwordRequests++;
-      return _json(jsonDecode(_session(userId, token: 'password-$passwordRequests')));
+      return _json(
+        jsonDecode(_session(userId, token: 'password-$passwordRequests')),
+      );
     }
     throw StateError('Unexpected synthetic request: ${request.url.path}');
   }
@@ -206,8 +222,8 @@ class _UserRequests {
     _arrival = null;
   }
 
-  bool get done => allHeld.every((h) => h.response.isCompleted) &&
-      work.every((w) => w.done);
+  bool get done =>
+      allHeld.every((h) => h.response.isCompleted) && work.every((w) => w.done);
   Iterable<Future<void>> get settlements => work.map((w) => w.settled);
 }
 
@@ -247,6 +263,7 @@ class _HeldRemoveStorage extends GotrueAsyncStorage {
     hold = false;
     gate.drain();
   }
+
   Iterable<Future<void>> get settlements sync* {
     yield* work.map((w) => w.settled);
     yield* gate.settlements;
@@ -385,7 +402,10 @@ class _Harness {
       );
       Future<void> installSession() => h.actions.start(() async {
         await h.client.auth.setInitialSession(
-          _session(userId, token: userId == _alice ? 'alice-session' : 'bob-session'),
+          _session(
+            userId,
+            token: userId == _alice ? 'alice-session' : 'bob-session',
+          ),
         );
       });
       if (signedIn && sessionBeforeRuntime) await installSession();
@@ -406,7 +426,10 @@ class _Harness {
       await h.scan();
       if (signedIn && !sessionBeforeRuntime) await installSession();
       if (signedIn && verifyOnBoot) {
-        await h.until(() => h.runtime.isCurrentSessionVerified, failUnavailable: true);
+        await h.until(
+          () => h.runtime.isCurrentSessionVerified,
+          failUnavailable: true,
+        );
       }
       await Future<void>.delayed(Duration.zero);
       return h;
@@ -445,12 +468,14 @@ class _Harness {
   });
   Future<void> refreshFor(MotionAccountRuntime owner) =>
       actions.start(owner.refreshIdentity);
-  Future<void> untilFor(MotionAccountRuntime owner, bool Function() condition) =>
-      actions.start(() {
-        final waiter = _ProofWait(owner, condition);
-        _waiters.add(waiter);
-        return waiter.future;
-      });
+  Future<void> untilFor(
+    MotionAccountRuntime owner,
+    bool Function() condition,
+  ) => actions.start(() {
+    final waiter = _ProofWait(owner, condition);
+    _waiters.add(waiter);
+    return waiter.future;
+  });
   Future<void> refreshCredentials() => actions.start(() async {
     await client.auth.refreshSession();
   });
@@ -460,29 +485,33 @@ class _Harness {
       tokenHash: 'synthetic-recovery-hash',
     );
   });
-  Future<void> signOut() => actions.start(
-    () => client.auth.signOut(scope: SignOutScope.local),
-  );
-  Future<AuthState> replay() => actions.start(
-    () => client.auth.onAuthStateChange.first,
-  );
-  Future<_HeldUser> reply() => actions.start(
-    () => requests.take().timeout(const Duration(seconds: 3)),
-  );
+  Future<void> signOut() =>
+      actions.start(() => client.auth.signOut(scope: SignOutScope.local));
+  Future<AuthState> replay() =>
+      actions.start(() => client.auth.onAuthStateChange.first);
+  Future<_HeldUser> reply() =>
+      actions.start(() => requests.take().timeout(const Duration(seconds: 3)));
   _OwnedHold ownHold() => actions.zone.run(() {
     final hold = _OwnedHold();
     _extraHolds.add(hold);
     return hold;
   });
-  Future<void> entered(_OwnedHold hold) => actions.start(() => hold.entered.future);
+  Future<void> entered(_OwnedHold hold) =>
+      actions.start(() => hold.entered.future);
   Future<void> storageEntered() => actions.start(() => storage!.entered);
 
-  Future<void> until(bool Function() condition, {bool failUnavailable = false}) =>
-      actions.start(() {
-        final waiter = _ProofWait(runtime, condition, failUnavailable: failUnavailable);
-        _waiters.add(waiter);
-        return waiter.future;
-      });
+  Future<void> until(
+    bool Function() condition, {
+    bool failUnavailable = false,
+  }) => actions.start(() {
+    final waiter = _ProofWait(
+      runtime,
+      condition,
+      failUnavailable: failUnavailable,
+    );
+    _waiters.add(waiter);
+    return waiter.future;
+  });
 
   _OwnedSubscription listen(void Function(AuthState) listener) {
     final owned = actions.zone.run(
@@ -491,6 +520,7 @@ class _Harness {
     _subscriptions.add(owned);
     return owned;
   }
+
   Future<void> cancel(_OwnedSubscription subscription) =>
       actions.start(subscription.cancel);
 
@@ -507,6 +537,7 @@ class _Harness {
         await _closeWithoutMaskingPrimary();
       }
     }
+
     final widgetTester = tester;
     if (widgetTester == null) {
       await operation();
@@ -563,7 +594,8 @@ class _Harness {
     _closeFuture = done.future.whenComplete(() => _closeDriver!);
     _closeDriver = _closeBody().then<void>(
       (_) => done.complete(),
-      onError: (Object error, StackTrace stack) => done.completeError(error, stack),
+      onError: (Object error, StackTrace stack) =>
+          done.completeError(error, stack),
     );
     return _closeFuture!;
   }
@@ -591,7 +623,9 @@ class _Harness {
     requests.drain();
     storage?.drain();
     cleanupHold?.drain();
-    for (final hold in _extraHolds) { hold.drain(); }
+    for (final hold in _extraHolds) {
+      hold.drain();
+    }
     for (final waiter in _waiters) {
       waiter.cancel();
     }
@@ -603,17 +637,21 @@ class _Harness {
     try {
       while (true) {
         final ownedCount = actions.work.length + requests.work.length;
-        await bounded(Future.wait<void>([
-          ...actions.settlements,
-          ...requests.settlements,
-          ...?storage?.settlements,
-          ...?cleanupHold?.settlements,
-          ..._extraHolds.expand((hold) => hold.settlements),
-          ...cancellation.map((w) => w.settled),
-        ]));
+        await bounded(
+          Future.wait<void>([
+            ...actions.settlements,
+            ...requests.settlements,
+            ...?storage?.settlements,
+            ...?cleanupHold?.settlements,
+            ..._extraHolds.expand((hold) => hold.settlements),
+            ...cancellation.map((w) => w.settled),
+          ]),
+        );
         await bounded(Future<void>.delayed(Duration.zero));
-        if (actions.done && requests.done &&
-            ownedCount == actions.work.length + requests.work.length) break;
+        if (actions.done &&
+            requests.done &&
+            ownedCount == actions.work.length + requests.work.length)
+          break;
       }
       for (final cancelled in cancellation) {
         if (cancelled.failure != null) cleanupErrors.add(cancelled.failure!);
@@ -644,7 +682,9 @@ class _Harness {
       _resourcesClosed = cleanupErrors.isEmpty;
     }
     if (cleanupErrors.isNotEmpty) {
-      throw StateError('Fixture cleanup failed: ${cleanupErrors.length} error(s)');
+      throw StateError(
+        'Fixture cleanup failed: ${cleanupErrors.length} error(s)',
+      );
     }
   }
 
@@ -667,7 +707,6 @@ bool _legacyAdmits(MotionAccountRuntime runtime, Session? captured) =>
     identical(runtime.account.supabase.auth.currentSession, captured) &&
     runtime.userId.value == captured.user.id &&
     runtime.phase.value == MotionIdentityPhase.verified;
-
 
 // Synchronous lifecycle/resource/route spies. Their handles are scoped to the
 // existing host ticket. They perform no camera, filesystem or provider work.
@@ -720,18 +759,27 @@ class _ScopeSpyState extends State<_ScopeSpy> {
     ledger.init++;
     ledger.opens++;
     ledger.states.add(this);
-    ledger.acceptedAtInit.add(widget.runtime.isCurrentSessionVerified ||
-        (!widget.runtime.isDisposed &&
-            widget.runtime.account.supabase.auth.currentSession == null &&
-            widget.runtime.phase.value == MotionIdentityPhase.signedOut));
+    ledger.acceptedAtInit.add(
+      widget.runtime.isCurrentSessionVerified ||
+          (!widget.runtime.isDisposed &&
+              widget.runtime.account.supabase.auth.currentSession == null &&
+              widget.runtime.phase.value == MotionIdentityPhase.signedOut),
+    );
   }
 
-  bool _canPublish(MotionAccountRuntime runtime, Session? captured, Object ticket) =>
-      mounted && !closed && !runtime.isDisposed &&
+  bool _canPublish(
+    MotionAccountRuntime runtime,
+    Session? captured,
+    Object ticket,
+  ) =>
+      mounted &&
+      !closed &&
+      !runtime.isDisposed &&
       identical(ticket, widget.ledger.liveTicket) &&
       identical(ticket, openedTicket) &&
       identical(runtime, widget.runtime) &&
-      captured != null && runtime.isCurrentSessionVerified &&
+      captured != null &&
+      runtime.isCurrentSessionVerified &&
       identical(captured, runtime.account.supabase.auth.currentSession);
 
   bool acquire() {
@@ -787,7 +835,11 @@ class _ScopeSpyState extends State<_ScopeSpy> {
 }
 
 class _RouteSpy extends StatefulWidget {
-  const _RouteSpy({super.key, required this.ledger, required this.configuration});
+  const _RouteSpy({
+    super.key,
+    required this.ledger,
+    required this.configuration,
+  });
   final _ScopeLedger ledger;
   final String configuration;
   @override
@@ -801,6 +853,7 @@ class _RouteSpyState extends State<_RouteSpy> {
     super.initState();
     widget.ledger.routes.add(this);
   }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     body: Focus(
@@ -845,14 +898,26 @@ Future<void> _pumpGate(
   String configuration = 'initial',
   bool useTicketKey = true,
 }) async {
-  await tester.pumpWidget(_gate(h, ledger,
-    runtime: runtime, configuration: configuration, useTicketKey: useTicketKey));
+  await tester.pumpWidget(
+    _gate(
+      h,
+      ledger,
+      runtime: runtime,
+      configuration: configuration,
+      useTicketKey: useTicketKey,
+    ),
+  );
   await tester.pump();
-  await tester.pump(); // Cold retirement's removal frame precedes new admission.
+  await tester
+      .pump(); // Cold retirement's removal frame precedes new admission.
 }
 
-void _expectRetained(_ScopeLedger ledger, _ScopeSpyState state,
-    NavigatorState? navigator, _RouteSpyState? route) {
+void _expectRetained(
+  _ScopeLedger ledger,
+  _ScopeSpyState state,
+  NavigatorState? navigator,
+  _RouteSpyState? route,
+) {
   expect(ledger.init, 1);
   expect(ledger.opens, 1);
   expect(ledger.dispose, 0);
@@ -862,64 +927,73 @@ void _expectRetained(_ScopeLedger ledger, _ScopeSpyState state,
   expect(identical(ledger.latest.openedTicket, ledger.liveTicket), isTrue);
   expect(identical(state.navigator.currentState, navigator), isTrue);
   expect(identical(state.route.currentState, route), isTrue);
-  expect(navigator?.canPop(), isTrue); // Existing non-home route stack is retained.
+  expect(
+    navigator?.canPop(),
+    isTrue,
+  ); // Existing non-home route stack is retained.
 }
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('silent same-token replacement has no inherited current proof', () async {
-    final h = await _Harness.boot();
-    final original = h.client.auth.currentSession;
-    h.requests.hold = true;
-    final oldCall = h.refresh();
-    final oldReply = await h.reply();
-    var events = 0;
-    final subscription = h.listen((_) => events++);
-    await Future<void>.delayed(Duration.zero);
-    events = 0;
-    await h.recover(_session(_alice));
-    final replacement = h.client.auth.currentSession;
-    await Future<void>.delayed(Duration.zero);
-    expect(events, 0);
-    expect(identical(original, replacement), isFalse);
-    expect(original?.accessToken, replacement?.accessToken);
-    expect(h.runtime.phase.value, MotionIdentityPhase.verified);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
+  test(
+    'silent same-token replacement has no inherited current proof',
+    () async {
+      final h = await _Harness.boot();
+      final original = h.client.auth.currentSession;
+      h.requests.hold = true;
+      final oldCall = h.refresh();
+      final oldReply = await h.reply();
+      var events = 0;
+      final subscription = h.listen((_) => events++);
+      await Future<void>.delayed(Duration.zero);
+      events = 0;
+      await h.recover(_session(_alice));
+      final replacement = h.client.auth.currentSession;
+      await Future<void>.delayed(Duration.zero);
+      expect(events, 0);
+      expect(identical(original, replacement), isFalse);
+      expect(original?.accessToken, replacement?.accessToken);
+      expect(h.runtime.phase.value, MotionIdentityPhase.verified);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
 
-    oldReply.succeed(_alice);
-    await oldCall; // A normal void return is not fresh proof for replacement.
-    expect(_legacyAdmits(h.runtime, replacement), isTrue);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    final freshCall = h.refresh();
-    final freshReply = await h.reply();
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    freshReply.succeed(_alice);
-    await freshCall;
-    expect(identical(h.client.auth.currentSession, replacement), isTrue);
-    expect(h.runtime.isCurrentSessionVerified, isTrue);
-    expect(h.clearedIds, isEmpty);
-    await h.cancel(subscription);
-  });
+      oldReply.succeed(_alice);
+      await oldCall; // A normal void return is not fresh proof for replacement.
+      expect(_legacyAdmits(h.runtime, replacement), isTrue);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      final freshCall = h.refresh();
+      final freshReply = await h.reply();
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      freshReply.succeed(_alice);
+      await freshCall;
+      expect(identical(h.client.auth.currentSession, replacement), isTrue);
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
+      expect(h.clearedIds, isEmpty);
+      await h.cancel(subscription);
+    },
+  );
 
-  test('captured replacement plus stale void call cannot admit pending G2', () async {
-    final h = await _Harness.boot();
-    await h.recover(_session(_alice));
-    final captured = h.client.auth.currentSession;
-    h.requests.hold = true;
-    final g1 = h.refresh();
-    final r1 = await h.reply();
-    final g2 = h.refresh();
-    final r2 = await h.reply();
-    r1.succeed(_alice);
-    await g1;
-    expect(_legacyAdmits(h.runtime, captured), isTrue);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    r2.succeed(_alice);
-    await g2;
-    expect(h.runtime.isCurrentSessionVerified, isTrue);
-    expect(identical(h.client.auth.currentSession, captured), isTrue);
-  });
+  test(
+    'captured replacement plus stale void call cannot admit pending G2',
+    () async {
+      final h = await _Harness.boot();
+      await h.recover(_session(_alice));
+      final captured = h.client.auth.currentSession;
+      h.requests.hold = true;
+      final g1 = h.refresh();
+      final r1 = await h.reply();
+      final g2 = h.refresh();
+      final r2 = await h.reply();
+      r1.succeed(_alice);
+      await g1;
+      expect(_legacyAdmits(h.runtime, captured), isTrue);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      r2.succeed(_alice);
+      await g2;
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
+      expect(identical(h.client.auth.currentSession, captured), isTrue);
+    },
+  );
 
   test('latest same-Session denial stays closed after older success', () async {
     final h = await _Harness.boot();
@@ -978,112 +1052,135 @@ void main() {
     }
   }
 
-  test('exact accepted Session keeps positive proof during pending refresh', () async {
-    final h = await _Harness.boot();
-    final accepted = h.client.auth.currentSession;
-    final observations = <bool>[];
-    h.runtime.identityVerification.addListener(
-      () => observations.add(h.runtime.isCurrentSessionVerified),
-    );
-    h.requests.hold = true;
-    final call = h.refresh();
-    final reply = await h.reply();
-    expect(h.runtime.phase.value, MotionIdentityPhase.verified);
-    expect(h.runtime.userId.value, _alice);
-    expect(h.runtime.isCurrentSessionVerified, isTrue);
-    expect(observations, isEmpty);
-    reply.succeed(_alice);
-    await call;
-    expect(identical(h.client.auth.currentSession, accepted), isTrue);
-    expect(h.runtime.isCurrentSessionVerified, isTrue);
-    expect(observations, contains(true));
-  });
+  test(
+    'exact accepted Session keeps positive proof during pending refresh',
+    () async {
+      final h = await _Harness.boot();
+      final accepted = h.client.auth.currentSession;
+      final observations = <bool>[];
+      h.runtime.identityVerification.addListener(
+        () => observations.add(h.runtime.isCurrentSessionVerified),
+      );
+      h.requests.hold = true;
+      final call = h.refresh();
+      final reply = await h.reply();
+      expect(h.runtime.phase.value, MotionIdentityPhase.verified);
+      expect(h.runtime.userId.value, _alice);
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
+      expect(observations, isEmpty);
+      reply.succeed(_alice);
+      await call;
+      expect(identical(h.client.auth.currentSession, accepted), isTrue);
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
+      expect(observations, contains(true));
+    },
+  );
 
-  test('same UUID and token accepted replacement sends proof notification', () async {
-    final h = await _Harness.boot();
-    final original = h.client.auth.currentSession;
-    final observations = <bool>[];
-    h.runtime.identityVerification.addListener(
-      () => observations.add(h.runtime.isCurrentSessionVerified),
-    );
-    await h.recover(_session(_alice));
-    final replacement = h.client.auth.currentSession;
-    expect(original?.user.id, replacement?.user.id);
-    expect(original?.accessToken, replacement?.accessToken);
-    expect(identical(original, replacement), isFalse);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    h.requests.hold = true;
-    final call = h.refresh();
-    final reply = await h.reply();
-    expect(observations, contains(false));
-    reply.succeed(_alice);
-    await call;
-    expect(h.runtime.userId.value, _alice);
-    expect(h.runtime.phase.value, MotionIdentityPhase.verified);
-    expect(observations.last, isTrue);
-  });
+  test(
+    'same UUID and token accepted replacement sends proof notification',
+    () async {
+      final h = await _Harness.boot();
+      final original = h.client.auth.currentSession;
+      final observations = <bool>[];
+      h.runtime.identityVerification.addListener(
+        () => observations.add(h.runtime.isCurrentSessionVerified),
+      );
+      await h.recover(_session(_alice));
+      final replacement = h.client.auth.currentSession;
+      expect(original?.user.id, replacement?.user.id);
+      expect(original?.accessToken, replacement?.accessToken);
+      expect(identical(original, replacement), isFalse);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      h.requests.hold = true;
+      final call = h.refresh();
+      final reply = await h.reply();
+      expect(observations, contains(false));
+      reply.succeed(_alice);
+      await call;
+      expect(h.runtime.userId.value, _alice);
+      expect(h.runtime.phase.value, MotionIdentityPhase.verified);
+      expect(observations.last, isTrue);
+    },
+  );
 
-  test('actual A to B to A requires fresh proof and rejects delayed B verification', () async {
-    final h = await _Harness.boot();
-    final firstA = h.client.auth.currentSession;
-    h.requests.hold = true;
-    await h.signIn(userId: _bob);
-    final delayedB = await h.reply();
-    final actualB = h.client.auth.currentSession;
-    expect(identical(firstA, actualB), isFalse);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    await h.signIn(userId: _alice);
-    final finalAReply = await h.reply();
-    final finalA = h.client.auth.currentSession;
-    expect(identical(firstA, finalA), isFalse);
-    expect(finalA?.user.id, _alice);
-    delayedB.succeed(_bob);
-    await Future<void>.delayed(Duration.zero);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    finalAReply.succeed(_alice);
-    await h.until(() => h.runtime.isCurrentSessionVerified);
-    expect(identical(h.client.auth.currentSession, finalA), isTrue);
-    expect(h.runtime.userId.value, _alice);
-    expect(h.clearedIds, isEmpty);
-  });
+  test(
+    'actual A to B to A requires fresh proof and rejects delayed B verification',
+    () async {
+      final h = await _Harness.boot();
+      final firstA = h.client.auth.currentSession;
+      h.requests.hold = true;
+      await h.signIn(userId: _bob);
+      final delayedB = await h.reply();
+      final actualB = h.client.auth.currentSession;
+      expect(identical(firstA, actualB), isFalse);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      await h.signIn(userId: _alice);
+      final finalAReply = await h.reply();
+      final finalA = h.client.auth.currentSession;
+      expect(identical(firstA, finalA), isFalse);
+      expect(finalA?.user.id, _alice);
+      delayedB.succeed(_bob);
+      await Future<void>.delayed(Duration.zero);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      finalAReply.succeed(_alice);
+      await h.until(() => h.runtime.isCurrentSessionVerified);
+      expect(identical(h.client.auth.currentSession, finalA), isTrue);
+      expect(h.runtime.userId.value, _alice);
+      expect(h.clearedIds, isEmpty);
+    },
+  );
 
-  test('public cached auth replay with unchanged actual Session keeps proof', () async {
-    final h = await _Harness.boot();
-    final accepted = h.client.auth.currentSession;
-    final replay = await h.replay();
-    expect(identical(replay.session, accepted), isTrue);
-    expect(identical(h.client.auth.currentSession, accepted), isTrue);
-    expect(h.runtime.isCurrentSessionVerified, isTrue);
-    expect(h.clearedIds, isEmpty);
-  });
+  test(
+    'public cached auth replay with unchanged actual Session keeps proof',
+    () async {
+      final h = await _Harness.boot();
+      final accepted = h.client.auth.currentSession;
+      final replay = await h.replay();
+      expect(identical(replay.session, accepted), isTrue);
+      expect(identical(h.client.auth.currentSession, accepted), isTrue);
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
+      expect(h.clearedIds, isEmpty);
+    },
+  );
 
-  test('public credential refresh replaces proof without erasing UUID storage', () async {
-    final h = await _Harness.boot();
-    final original = h.client.auth.currentSession;
-    h.requests.hold = true;
-    await h.refreshCredentials();
-    final reply = await h.reply();
-    final replacement = h.client.auth.currentSession;
-    expect(h.requests.refreshRequests, 1);
-    expect(identical(original, replacement), isFalse);
-    expect(original?.user.id, replacement?.user.id);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    expect(h.clearedIds, isEmpty);
-    reply.succeed(_alice);
-    await h.until(() => h.runtime.isCurrentSessionVerified);
-    expect(identical(h.client.auth.currentSession, replacement), isTrue);
-    expect(h.clearedIds, isEmpty);
-    // The host storage epoch is outside Core; no filesystem behavior is claimed.
-  });
+  test(
+    'public credential refresh replaces proof without erasing UUID storage',
+    () async {
+      final h = await _Harness.boot();
+      final original = h.client.auth.currentSession;
+      h.requests.hold = true;
+      await h.refreshCredentials();
+      final reply = await h.reply();
+      final replacement = h.client.auth.currentSession;
+      expect(h.requests.refreshRequests, 1);
+      expect(identical(original, replacement), isFalse);
+      expect(original?.user.id, replacement?.user.id);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      expect(h.clearedIds, isEmpty);
+      reply.succeed(_alice);
+      await h.until(() => h.runtime.isCurrentSessionVerified);
+      expect(identical(h.client.auth.currentSession, replacement), isTrue);
+      expect(h.clearedIds, isEmpty);
+      // The host storage epoch is outside Core; no filesystem behavior is claimed.
+    },
+  );
 
-  testWidgets('latest real-zone timeout clears proof and ignores late success', (tester) async {
+  testWidgets('latest real-zone timeout clears proof and ignores late success', (
+    tester,
+  ) async {
     final h = await _real(
       tester,
-      () => _Harness.boot(tester: tester, timeout: const Duration(milliseconds: 100)),
+      () => _Harness.boot(
+        tester: tester,
+        timeout: const Duration(milliseconds: 100),
+      ),
     );
     await _real(tester, () async {
       h.requests.hold = true;
-      final failed = h.expectFailure(h.refresh(), throwsA(isA<TimeoutException>()));
+      final failed = h.expectFailure(
+        h.refresh(),
+        throwsA(isA<TimeoutException>()),
+      );
       final reply = await h.reply();
       expect(h.runtime.isCurrentSessionVerified, isTrue);
       await failed; // A bounded real-zone deadline; teardown needs no fake pump.
@@ -1096,93 +1193,105 @@ void main() {
     });
   });
 
-  test('latest same-Session offline failure clears proof without cleanup', () async {
-    final h = await _Harness.boot();
-    h.requests.hold = true;
-    final failed = h.expectFailure(h.refresh(), throwsA(anything));
-    final reply = await h.reply();
-    reply.fail();
-    await failed;
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    expect(h.runtime.phase.value, MotionIdentityPhase.unavailable);
-    expect(h.clearedIds, isEmpty);
-  });
+  test(
+    'latest same-Session offline failure clears proof without cleanup',
+    () async {
+      final h = await _Harness.boot();
+      h.requests.hold = true;
+      final failed = h.expectFailure(h.refresh(), throwsA(anything));
+      final reply = await h.reply();
+      reply.fail();
+      await failed;
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      expect(h.runtime.phase.value, MotionIdentityPhase.unavailable);
+      expect(h.clearedIds, isEmpty);
+    },
+  );
 
-  test('guest invalidates before held SDK signout and rejects old verification', () async {
-    final storage = _HeldRemoveStorage();
-    final h = await _Harness.boot(storage: storage);
-    final accepted = h.client.auth.currentSession;
-    final observations = <bool>[];
-    final actualAtNotification = <Session?>[];
-    h.runtime.identityVerification.addListener(() {
-      observations.add(h.runtime.isCurrentSessionVerified);
-      actualAtNotification.add(h.client.auth.currentSession);
-    });
-    h.requests.hold = true;
-    final old = h.refresh();
-    final oldReply = await h.reply();
-    storage.hold = true;
-    final guest = h.guest();
-    await h.storageEntered();
-    // The first invalidation pulse preceded the SDK's synchronous local removal.
-    expect(observations.first, isFalse);
-    expect(identical(actualAtNotification.first, accepted), isTrue);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    oldReply.succeed(_alice);
-    await old;
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    storage.release();
-    await guest;
-    expect(h.client.auth.currentSession, isNull);
-    expect(h.runtime.phase.value, MotionIdentityPhase.signedOut);
-    expect(h.clearedIds, isEmpty);
-  });
+  test(
+    'guest invalidates before held SDK signout and rejects old verification',
+    () async {
+      final storage = _HeldRemoveStorage();
+      final h = await _Harness.boot(storage: storage);
+      final accepted = h.client.auth.currentSession;
+      final observations = <bool>[];
+      final actualAtNotification = <Session?>[];
+      h.runtime.identityVerification.addListener(() {
+        observations.add(h.runtime.isCurrentSessionVerified);
+        actualAtNotification.add(h.client.auth.currentSession);
+      });
+      h.requests.hold = true;
+      final old = h.refresh();
+      final oldReply = await h.reply();
+      storage.hold = true;
+      final guest = h.guest();
+      await h.storageEntered();
+      // The first invalidation pulse preceded the SDK's synchronous local removal.
+      expect(observations.first, isFalse);
+      expect(identical(actualAtNotification.first, accepted), isTrue);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      oldReply.succeed(_alice);
+      await old;
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      storage.release();
+      await guest;
+      expect(h.client.auth.currentSession, isNull);
+      expect(h.runtime.phase.value, MotionIdentityPhase.signedOut);
+      expect(h.clearedIds, isEmpty);
+    },
+  );
 
-  test('dispose invalidates before held success and never republishes proof', () async {
-    final h = await _Harness.boot();
-    final observations = <bool>[];
-    h.runtime.identityVerification.addListener(
-      () => observations.add(h.runtime.isCurrentSessionVerified),
-    );
-    h.requests.hold = true;
-    final call = h.refresh();
-    final reply = await h.reply();
-    h.runtime.dispose();
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    expect(observations.last, isFalse);
-    reply.succeed(_alice);
-    await call;
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-  });
+  test(
+    'dispose invalidates before held success and never republishes proof',
+    () async {
+      final h = await _Harness.boot();
+      final observations = <bool>[];
+      h.runtime.identityVerification.addListener(
+        () => observations.add(h.runtime.isCurrentSessionVerified),
+      );
+      h.requests.hold = true;
+      final call = h.refresh();
+      final reply = await h.reply();
+      h.runtime.dispose();
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      expect(observations.last, isFalse);
+      reply.succeed(_alice);
+      await call;
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+    },
+  );
 
-  test('dispose while guest signout is held completes without new proof', () async {
-    final storage = _HeldRemoveStorage();
-    final h = await _Harness.boot(storage: storage);
-    storage.hold = true;
-    final guest = h.guest();
-    await h.storageEntered();
-    h.runtime.dispose();
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    storage.release();
-    await guest;
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    expect(h.clearedIds, isEmpty);
-  });
+  test(
+    'dispose while guest signout is held completes without new proof',
+    () async {
+      final storage = _HeldRemoveStorage();
+      final h = await _Harness.boot(storage: storage);
+      storage.hold = true;
+      final guest = h.guest();
+      await h.storageEntered();
+      h.runtime.dispose();
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      storage.release();
+      await guest;
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      expect(h.clearedIds, isEmpty);
+    },
+  );
 
-  test('latest UUID mismatch invalidates accepted proof without cleanup', () async {
-    final h = await _Harness.boot();
-    h.requests.hold = true;
-    final failed = h.expectFailure(
-      h.refresh(),
-      throwsA(isA<StateError>()),
-    );
-    final reply = await h.reply();
-    reply.succeed(_bob);
-    await failed;
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    expect(h.runtime.phase.value, MotionIdentityPhase.unavailable);
-    expect(h.clearedIds, isEmpty);
-  });
+  test(
+    'latest UUID mismatch invalidates accepted proof without cleanup',
+    () async {
+      final h = await _Harness.boot();
+      h.requests.hold = true;
+      final failed = h.expectFailure(h.refresh(), throwsA(isA<StateError>()));
+      final reply = await h.reply();
+      reply.succeed(_bob);
+      await failed;
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      expect(h.runtime.phase.value, MotionIdentityPhase.unavailable);
+      expect(h.clearedIds, isEmpty);
+    },
+  );
 
   test('current UUID receipt invalidates proof before held cleanup', () async {
     var admittedReceipt = false;
@@ -1227,52 +1336,66 @@ void main() {
     expect(h.requests.logoutRequests, 0);
   });
 
-  test('user-not-found clears proof before cleanup and protects replacement', () async {
-    final cleanupHold = _OwnedHold();
-    final h = await _Harness.boot(
-      cleanupHold: cleanupHold,
-    );
-    h.requests.hold = true;
-    final call = h.refresh();
-    final reply = await h.reply();
-    reply.missing();
-    await h.entered(cleanupHold);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    await h.recover(_session(_alice));
-    final replacement = h.client.auth.currentSession;
-    cleanupHold.release();
-    await call;
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    expect(identical(h.client.auth.currentSession, replacement), isTrue);
-    expect(h.requests.logoutRequests, 0);
-    expect(h.clearedIds, [_alice]);
-  });
-
-  test('explicit guest and ordinary logout never supply erasure proof', () async {
-    final h = await _Harness.boot();
-    await h.guest();
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    expect(h.runtime.phase.value, MotionIdentityPhase.signedOut);
-    expect(h.client.auth.currentSession, isNull);
-    expect(h.clearedIds, isEmpty);
-  });
-
-  test('userId listener retirement drains value notification without later phase write', () async {
-    final h = await _Harness.boot(verifyOnBoot: false, holdInitialVerification: true);
-    final errors = <FlutterErrorDetails>[];
-    final previous = FlutterError.onError;
-    FlutterError.onError = errors.add;
-    try {
-      h.runtime.userId.addListener(() { h.runtime.dispose(); });
+  test(
+    'user-not-found clears proof before cleanup and protects replacement',
+    () async {
+      final cleanupHold = _OwnedHold();
+      final h = await _Harness.boot(cleanupHold: cleanupHold);
+      h.requests.hold = true;
+      final call = h.refresh();
       final reply = await h.reply();
-      reply.succeed(_alice);
-      await h.until(() => h.runtime.isDisposed);
-      expect(h.runtime.isDisposed, isTrue);
+      reply.missing();
+      await h.entered(cleanupHold);
       expect(h.runtime.isCurrentSessionVerified, isFalse);
-      expect(errors, isEmpty);
-      await h.close();
-    } finally { FlutterError.onError = previous; }
-  });
+      await h.recover(_session(_alice));
+      final replacement = h.client.auth.currentSession;
+      cleanupHold.release();
+      await call;
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      expect(identical(h.client.auth.currentSession, replacement), isTrue);
+      expect(h.requests.logoutRequests, 0);
+      expect(h.clearedIds, [_alice]);
+    },
+  );
+
+  test(
+    'explicit guest and ordinary logout never supply erasure proof',
+    () async {
+      final h = await _Harness.boot();
+      await h.guest();
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      expect(h.runtime.phase.value, MotionIdentityPhase.signedOut);
+      expect(h.client.auth.currentSession, isNull);
+      expect(h.clearedIds, isEmpty);
+    },
+  );
+
+  test(
+    'userId listener retirement drains value notification without later phase write',
+    () async {
+      final h = await _Harness.boot(
+        verifyOnBoot: false,
+        holdInitialVerification: true,
+      );
+      final errors = <FlutterErrorDetails>[];
+      final previous = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      try {
+        h.runtime.userId.addListener(() {
+          h.runtime.dispose();
+        });
+        final reply = await h.reply();
+        reply.succeed(_alice);
+        await h.until(() => h.runtime.isDisposed);
+        expect(h.runtime.isDisposed, isTrue);
+        expect(h.runtime.isCurrentSessionVerified, isFalse);
+        expect(errors, isEmpty);
+        await h.close();
+      } finally {
+        FlutterError.onError = previous;
+      }
+    },
+  );
 
   test('value listener retirement prevents new verification request', () async {
     final h = await _Harness.boot();
@@ -1285,72 +1408,88 @@ void main() {
     expect(h.requests.userRequests, before);
   });
 
-  test('phase listener retirement prevents pre-verification HTTP admission', () async {
-    final h = await _Harness.boot(signedIn: false);
-    final before = h.requests.userRequests;
-    h.runtime.phase.addListener(h.runtime.dispose);
-    await h.signIn();
-    await h.until(() => h.runtime.isDisposed);
-    expect(h.requests.userRequests, before);
-  });
+  test(
+    'phase listener retirement prevents pre-verification HTTP admission',
+    () async {
+      final h = await _Harness.boot(signedIn: false);
+      final before = h.requests.userRequests;
+      h.runtime.phase.addListener(h.runtime.dispose);
+      await h.signIn();
+      await h.until(() => h.runtime.isDisposed);
+      expect(h.requests.userRequests, before);
+    },
+  );
 
   for (final listenerCount in [1, 2]) {
-    test('proof listener disposal with $listenerCount listeners drains notification stack', () async {
-      final h = await _Harness.boot();
-      final errors = <FlutterErrorDetails>[];
-      final previous = FlutterError.onError;
-      FlutterError.onError = errors.add;
-      try {
-        var firstCalls = 0;
-        var secondCalls = 0;
-        h.runtime.identityVerification.addListener(() {
-          firstCalls++;
-          h.runtime.dispose();
-          expect(h.runtime.isCurrentSessionVerified, isFalse);
-        });
-        if (listenerCount == 2) {
+    test(
+      'proof listener disposal with $listenerCount listeners drains notification stack',
+      () async {
+        final h = await _Harness.boot();
+        final errors = <FlutterErrorDetails>[];
+        final previous = FlutterError.onError;
+        FlutterError.onError = errors.add;
+        try {
+          var firstCalls = 0;
+          var secondCalls = 0;
           h.runtime.identityVerification.addListener(() {
-            secondCalls++;
+            firstCalls++;
+            h.runtime.dispose();
             expect(h.runtime.isCurrentSessionVerified, isFalse);
           });
+          if (listenerCount == 2) {
+            h.runtime.identityVerification.addListener(() {
+              secondCalls++;
+              expect(h.runtime.isCurrentSessionVerified, isFalse);
+            });
+          }
+          await h.refresh(); // Current success pulses the public Listenable.
+          expect(firstCalls, 2); // Outer success and nested final-false pulse.
+          expect(
+            secondCalls,
+            listenerCount == 2 ? 2 : 0,
+          ); // Retained outer iteration.
+          expect(h.runtime.isCurrentSessionVerified, isFalse);
+          expect(
+            h.resourcesClosed,
+            isFalse,
+          ); // Runtime fence is not client closure.
+          final admitted = h.requests.userRequests;
+          await h.refresh();
+          await h.guest();
+          expect(h.requests.userRequests, admitted);
+          expect(h.requests.logoutRequests, 0);
+          await h.close();
+          expect(h.resourcesClosed, isTrue);
+          expect(h.clientDisposeRuns, 1);
+          expect(errors, isEmpty);
+        } finally {
+          FlutterError.onError = previous;
         }
-        await h.refresh(); // Current success pulses the public Listenable.
-        expect(firstCalls, 2); // Outer success and nested final-false pulse.
-        expect(secondCalls, listenerCount == 2 ? 2 : 0); // Retained outer iteration.
-        expect(h.runtime.isCurrentSessionVerified, isFalse);
-        expect(h.resourcesClosed, isFalse); // Runtime fence is not client closure.
-        final admitted = h.requests.userRequests;
-        await h.refresh();
-        await h.guest();
-        expect(h.requests.userRequests, admitted);
-        expect(h.requests.logoutRequests, 0);
-        await h.close();
-        expect(h.resourcesClosed, isTrue);
-        expect(h.clientDisposeRuns, 1);
-        expect(errors, isEmpty);
-      } finally {
-        FlutterError.onError = previous;
-      }
-    });
+      },
+    );
   }
 
-  test('replacement pulse retirement admits no new request or late proof', () async {
-    final h = await _Harness.boot();
-    h.requests.hold = true;
-    final old = h.refresh();
-    final held = await h.reply();
-    await h.recover(_session(_alice));
-    final admitted = h.requests.userRequests;
-    h.runtime.identityVerification.addListener(h.runtime.dispose);
-    await h.refresh(); // Observe replacement; listener retires before getUser.
-    expect(h.requests.userRequests, admitted);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    held.succeed(_alice);
-    await old;
-    await h.guest();
-    expect(h.requests.logoutRequests, 0);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-  });
+  test(
+    'replacement pulse retirement admits no new request or late proof',
+    () async {
+      final h = await _Harness.boot();
+      h.requests.hold = true;
+      final old = h.refresh();
+      final held = await h.reply();
+      await h.recover(_session(_alice));
+      final admitted = h.requests.userRequests;
+      h.runtime.identityVerification.addListener(h.runtime.dispose);
+      await h
+          .refresh(); // Observe replacement; listener retires before getUser.
+      expect(h.requests.userRequests, admitted);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      held.succeed(_alice);
+      await old;
+      await h.guest();
+      expect(h.requests.logoutRequests, 0);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+    },
+  );
 
   test('guest proof pulse retirement prevents SDK signout admission', () async {
     final h = await _Harness.boot();
@@ -1366,7 +1505,43 @@ void main() {
   });
 
   for (final authority in ['receipt', 'user_not_found']) {
-    test('confirmed $authority cleanup survives proof-listener retirement', () async {
+    test(
+      'confirmed $authority cleanup survives proof-listener retirement',
+      () async {
+        var admittedReceipt = false;
+        final cleanupHold = _OwnedHold();
+        final h = await _Harness.boot(
+          cleanupHold: cleanupHold,
+          localAccountIds: () async => admittedReceipt ? [_alice] : [],
+          receipt: (_) async => true,
+        );
+        h.runtime.identityVerification.addListener(h.runtime.dispose);
+        late Future<void> cleanup;
+        if (authority == 'receipt') {
+          admittedReceipt = true;
+          cleanup = h.scan();
+        } else {
+          h.requests.hold = true;
+          cleanup = h.refresh();
+          final reply = await h.reply();
+          reply.missing();
+        }
+        await h.entered(cleanupHold);
+        expect(h.runtime.isCurrentSessionVerified, isFalse);
+        expect(h.clearedIds, [
+          _alice,
+        ]); // UUID authority is independent of proof.
+        cleanupHold.release();
+        await cleanup;
+        expect(h.requests.logoutRequests, 0);
+        expect(h.runtime.isCurrentSessionVerified, isFalse);
+      },
+    );
+  }
+
+  test(
+    'confirmed receipt keeps UUID cleanup after replacement pulse retirement',
+    () async {
       var admittedReceipt = false;
       final cleanupHold = _OwnedHold();
       final h = await _Harness.boot(
@@ -1374,149 +1549,135 @@ void main() {
         localAccountIds: () async => admittedReceipt ? [_alice] : [],
         receipt: (_) async => true,
       );
+      await h.recover(_session(_alice)); // Eventless exact-UUID replacement.
+      final replacement = h.client.auth.currentSession;
       h.runtime.identityVerification.addListener(h.runtime.dispose);
-      late Future<void> cleanup;
-      if (authority == 'receipt') {
-        admittedReceipt = true;
-        cleanup = h.scan();
-      } else {
-        h.requests.hold = true;
-        cleanup = h.refresh();
-        final reply = await h.reply();
-        reply.missing();
-      }
+      admittedReceipt = true;
+      final cleanup = h.scan();
       await h.entered(cleanupHold);
       expect(h.runtime.isCurrentSessionVerified, isFalse);
-      expect(h.clearedIds, [_alice]); // UUID authority is independent of proof.
+      expect(h.clearedIds, [_alice]);
       cleanupHold.release();
       await cleanup;
-      expect(h.requests.logoutRequests, 0);
-      expect(h.runtime.isCurrentSessionVerified, isFalse);
-    });
-  }
-
-  test('confirmed receipt keeps UUID cleanup after replacement pulse retirement', () async {
-    var admittedReceipt = false;
-    final cleanupHold = _OwnedHold();
-    final h = await _Harness.boot(
-      cleanupHold: cleanupHold,
-      localAccountIds: () async => admittedReceipt ? [_alice] : [],
-      receipt: (_) async => true,
-    );
-    await h.recover(_session(_alice)); // Eventless exact-UUID replacement.
-    final replacement = h.client.auth.currentSession;
-    h.runtime.identityVerification.addListener(h.runtime.dispose);
-    admittedReceipt = true;
-    final cleanup = h.scan();
-    await h.entered(cleanupHold);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    expect(h.clearedIds, [_alice]);
-    cleanupHold.release();
-    await cleanup;
-    expect(identical(h.client.auth.currentSession, replacement), isTrue);
-    expect(h.requests.logoutRequests, 0);
-  });
-
-  test('late public signedOut pulse retirement stops recovery bookkeeping', () async {
-    final storage = _HeldRemoveStorage();
-    final h = await _Harness.boot(storage: storage);
-    storage.hold = true;
-    final logout = h.signOut();
-    await h.storageEntered();
-    await h.startRecovery(); // Supported public recovery event creates S2.
-    await h.until(() => h.runtime.isCurrentSessionVerified);
-    expect(h.runtime.isPasswordRecovery, isTrue);
-    final replacement = h.client.auth.currentSession;
-    final admitted = h.requests.userRequests;
-    final errors = <FlutterErrorDetails>[];
-    final previous = FlutterError.onError;
-    FlutterError.onError = errors.add;
-    try {
-      h.runtime.identityVerification.addListener(h.runtime.dispose);
-      storage.release(); // SDK publishes signedOut with actual S2 unchanged.
-      await logout;
-      await Future<void>.delayed(Duration.zero);
-      expect(h.runtime.phase.value, MotionIdentityPhase.signedOut);
-      expect(h.runtime.isCurrentSessionVerified, isFalse);
       expect(identical(h.client.auth.currentSession, replacement), isTrue);
-      expect(h.runtime.isPasswordRecovery, isTrue); // No post-retirement write.
-      final alreadyAdmittedLogout = h.requests.logoutRequests;
-      await h.refresh();
-      await h.guest();
-      expect(h.requests.userRequests, admitted);
-      expect(h.requests.logoutRequests, alreadyAdmittedLogout);
-      expect(h.clearedIds, isEmpty);
-      await h.close();
+      expect(h.requests.logoutRequests, 0);
+    },
+  );
+
+  test(
+    'late public signedOut pulse retirement stops recovery bookkeeping',
+    () async {
+      final storage = _HeldRemoveStorage();
+      final h = await _Harness.boot(storage: storage);
+      storage.hold = true;
+      final logout = h.signOut();
+      await h.storageEntered();
+      await h.startRecovery(); // Supported public recovery event creates S2.
+      await h.until(() => h.runtime.isCurrentSessionVerified);
+      expect(h.runtime.isPasswordRecovery, isTrue);
+      final replacement = h.client.auth.currentSession;
+      final admitted = h.requests.userRequests;
+      final errors = <FlutterErrorDetails>[];
+      final previous = FlutterError.onError;
+      FlutterError.onError = errors.add;
+      try {
+        h.runtime.identityVerification.addListener(h.runtime.dispose);
+        storage.release(); // SDK publishes signedOut with actual S2 unchanged.
+        await logout;
+        await Future<void>.delayed(Duration.zero);
+        expect(h.runtime.phase.value, MotionIdentityPhase.signedOut);
+        expect(h.runtime.isCurrentSessionVerified, isFalse);
+        expect(identical(h.client.auth.currentSession, replacement), isTrue);
+        expect(
+          h.runtime.isPasswordRecovery,
+          isTrue,
+        ); // No post-retirement write.
+        final alreadyAdmittedLogout = h.requests.logoutRequests;
+        await h.refresh();
+        await h.guest();
+        expect(h.requests.userRequests, admitted);
+        expect(h.requests.logoutRequests, alreadyAdmittedLogout);
+        expect(h.clearedIds, isEmpty);
+        await h.close();
+        expect(h.resourcesClosed, isTrue);
+        expect(errors, isEmpty);
+      } finally {
+        FlutterError.onError = previous;
+      }
+    },
+  );
+
+  test(
+    'early assertion drains taken reply storage callback and subscription once',
+    () async {
+      var admittedReceipt = false;
+      final storage = _HeldRemoveStorage();
+      final cleanupHold = _OwnedHold();
+      final h = await _Harness.boot(
+        storage: storage,
+        cleanupHold: cleanupHold,
+        localAccountIds: () async => admittedReceipt ? [_alice] : [],
+        receipt: (_) async => true,
+      );
+      h.listen((_) {});
+      h.requests.hold = true;
+      h.refresh(); // Owned even when an assertion prevents its explicit await.
+      final taken = await h.reply();
+      storage.hold = true;
+      h.guest();
+      await h.storageEntered();
+      admittedReceipt = true;
+      h.scan();
+      await h.entered(cleanupHold);
+      Object? primary;
+      StackTrace? primaryStack;
+      try {
+        expect(false, isTrue, reason: 'intentional owned-fixture failure');
+      } catch (error, stack) {
+        primary = error;
+        primaryStack = stack;
+      }
+      expect(primary, isA<TestFailure>());
+      await expectLater(
+        h.closePreservingPrimary(primary!, primaryStack!),
+        throwsA(same(primary)),
+      );
+      expect(taken.response.isCompleted, isTrue);
+      expect(h.requests.allHeld.every((r) => r.response.isCompleted), isTrue);
+      expect(storage.released, isTrue);
+      expect(cleanupHold.released, isTrue);
+      expect(h.actions.done, isTrue);
+      expect(h.requests.done, isTrue);
+      expect(h.cleanupErrors, isEmpty);
       expect(h.resourcesClosed, isTrue);
-      expect(errors, isEmpty);
-    } finally {
-      FlutterError.onError = previous;
-    }
-  });
+      await h.close();
+      expect(h.closeRuns, 1);
+      expect(h.clientDisposeRuns, 1);
+      expect(h.httpCloseRuns, 1);
+    },
+  );
 
-  test('early assertion drains taken reply storage callback and subscription once', () async {
-    var admittedReceipt = false;
-    final storage = _HeldRemoveStorage();
-    final cleanupHold = _OwnedHold();
-    final h = await _Harness.boot(
-      storage: storage,
-      cleanupHold: cleanupHold,
-      localAccountIds: () async => admittedReceipt ? [_alice] : [],
-      receipt: (_) async => true,
-    );
-    h.listen((_) {});
-    h.requests.hold = true;
-    h.refresh(); // Owned even when an assertion prevents its explicit await.
-    final taken = await h.reply();
-    storage.hold = true;
-    h.guest();
-    await h.storageEntered();
-    admittedReceipt = true;
-    h.scan();
-    await h.entered(cleanupHold);
-    Object? primary;
-    StackTrace? primaryStack;
-    try {
-      expect(false, isTrue, reason: 'intentional owned-fixture failure');
-    } catch (error, stack) {
-      primary = error;
-      primaryStack = stack;
-    }
-    expect(primary, isA<TestFailure>());
-    await expectLater(
-      h.closePreservingPrimary(primary!, primaryStack!),
-      throwsA(same(primary)),
-    );
-    expect(taken.response.isCompleted, isTrue);
-    expect(h.requests.allHeld.every((r) => r.response.isCompleted), isTrue);
-    expect(storage.released, isTrue);
-    expect(cleanupHold.released, isTrue);
-    expect(h.actions.done, isTrue);
-    expect(h.requests.done, isTrue);
-    expect(h.cleanupErrors, isEmpty);
-    expect(h.resourcesClosed, isTrue);
-    await h.close();
-    expect(h.closeRuns, 1);
-    expect(h.clientDisposeRuns, 1);
-    expect(h.httpCloseRuns, 1);
-  });
-
-  test('bootstrap error closes acquired resources and preserves original error', () async {
-    final primary = StateError('synthetic bootstrap failure');
-    late _Harness acquired;
-    await expectLater(
-      _Harness.boot(onOwned: (owned) {
-        acquired = owned;
-        throw primary;
-      }),
-      throwsA(same(primary)),
-    );
-    expect(acquired.resourcesClosed, isTrue);
-    expect(acquired.closeRuns, 1);
-    expect(acquired.clientDisposeRuns, 1);
-    expect(acquired.httpCloseRuns, 1);
-    expect(acquired.cleanupErrors, isEmpty);
-  });
+  test(
+    'bootstrap error closes acquired resources and preserves original error',
+    () async {
+      final primary = StateError('synthetic bootstrap failure');
+      late _Harness acquired;
+      await expectLater(
+        _Harness.boot(
+          onOwned: (owned) {
+            acquired = owned;
+            throw primary;
+          },
+        ),
+        throwsA(same(primary)),
+      );
+      expect(acquired.resourcesClosed, isTrue);
+      expect(acquired.closeRuns, 1);
+      expect(acquired.clientDisposeRuns, 1);
+      expect(acquired.httpCloseRuns, 1);
+      expect(acquired.cleanupErrors, isEmpty);
+    },
+  );
 
   test('bootstrap Auth mismatch closes resources before rethrow', () async {
     late _Harness acquired;
@@ -1534,34 +1695,37 @@ void main() {
     expect(acquired.cleanupErrors, isEmpty);
   });
 
-  testWidgets('early widget assertion joins real-zone work without fake clock pumping', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    Object? primary;
-    StackTrace? primaryStack;
-    try {
+  testWidgets(
+    'early widget assertion joins real-zone work without fake clock pumping',
+    (tester) async {
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
+      Object? primary;
+      StackTrace? primaryStack;
+      try {
+        await _real(tester, () async {
+          h.requests.hold = true;
+          h.refresh();
+          await h.reply();
+          expect(false, isTrue, reason: 'intentional widget fixture failure');
+        });
+      } catch (error, stack) {
+        primary = error;
+        primaryStack = stack;
+      }
+      expect(primary, isA<TestFailure>());
       await _real(tester, () async {
-        h.requests.hold = true;
-        h.refresh();
-        await h.reply();
-        expect(false, isTrue, reason: 'intentional widget fixture failure');
+        await expectLater(
+          h.closePreservingPrimary(primary!, primaryStack!),
+          throwsA(same(primary)),
+        );
       });
-    } catch (error, stack) {
-      primary = error;
-      primaryStack = stack;
-    }
-    expect(primary, isA<TestFailure>());
-    await _real(tester, () async {
-      await expectLater(
-        h.closePreservingPrimary(primary!, primaryStack!),
-        throwsA(same(primary)),
-      );
-    });
-    expect(h.resourcesClosed, isTrue);
-    expect(h.actions.done, isTrue);
-    expect(h.requests.done, isTrue);
-    expect(h.cleanupErrors, isEmpty);
-    expect(h.clientDisposeRuns, 1);
-  });
+      expect(h.resourcesClosed, isTrue);
+      expect(h.actions.done, isTrue);
+      expect(h.requests.done, isTrue);
+      expect(h.cleanupErrors, isEmpty);
+      expect(h.clientDisposeRuns, 1);
+    },
+  );
 
   // Uses the pinned SDK's own error broadcaster; all HTTP remains synthetic.
   Future<void> authStreamError(_Harness h) async {
@@ -1570,19 +1734,28 @@ void main() {
     await Future<void>.delayed(Duration.zero);
   }
 
-  testWidgets('explicit successful guest recovers auth stream blocker', (tester) async {
+  testWidgets('explicit successful guest recovers auth stream blocker', (
+    tester,
+  ) async {
     final h = await _real(tester, () => _Harness.boot(tester: tester));
-    await tester.pumpWidget(MotionIdentityGate(
-      runtime: h.runtime,
-      child: const MaterialApp(home: Text('GUEST_HISTORY')),
-    ));
+    await tester.pumpWidget(
+      MotionIdentityGate(
+        runtime: h.runtime,
+        child: const MaterialApp(home: Text('GUEST_HISTORY')),
+      ),
+    );
     await _real(tester, () => authStreamError(h));
     await tester.pump();
     expect(find.text('GUEST_HISTORY'), findsNothing);
     await _real(tester, () => tester.tap(find.text('Continue as guest')));
-    await _real(tester, () => h.until(() =>
-        h.client.auth.currentSession == null &&
-        h.runtime.phase.value == MotionIdentityPhase.signedOut));
+    await _real(
+      tester,
+      () => h.until(
+        () =>
+            h.client.auth.currentSession == null &&
+            h.runtime.phase.value == MotionIdentityPhase.signedOut,
+      ),
+    );
     await tester.pump();
     await tester.pump();
     expect(find.text('GUEST_HISTORY'), findsOneWidget);
@@ -1590,12 +1763,16 @@ void main() {
     expect(h.clearedIds, isEmpty);
   });
 
-  testWidgets('ordinary null signedOut does not recover auth stream blocker', (tester) async {
+  testWidgets('ordinary null signedOut does not recover auth stream blocker', (
+    tester,
+  ) async {
     final h = await _real(tester, () => _Harness.boot(tester: tester));
-    await tester.pumpWidget(MotionIdentityGate(
-      runtime: h.runtime,
-      child: const MaterialApp(home: Text('GUEST_HISTORY')),
-    ));
+    await tester.pumpWidget(
+      MotionIdentityGate(
+        runtime: h.runtime,
+        child: const MaterialApp(home: Text('GUEST_HISTORY')),
+      ),
+    );
     await _real(tester, () => authStreamError(h));
     await tester.pump();
     await _real(tester, h.signOut);
@@ -1607,40 +1784,51 @@ void main() {
     expect(h.clearedIds, isEmpty);
   });
 
-  testWidgets('failed guest signout keeps blocker even with null actual Session', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(
-      tester: tester, storage: _HeldRemoveStorage(),
-    ));
-    await tester.pumpWidget(MotionIdentityGate(
-      runtime: h.runtime,
-      child: const MaterialApp(home: Text('GUEST_HISTORY')),
-    ));
-    await _real(tester, () => authStreamError(h));
-    await tester.pump();
-    h.storage!.failRemoval = true;
-    await _real(tester, () => tester.tap(find.text('Continue as guest')));
-    await _real(tester, () async {
-      await Future<void>.delayed(Duration.zero);
-    });
-    await tester.pump();
-    await tester.pump();
-    // The SDK clears in-memory Session before awaited storage removal fails.
-    expect(h.client.auth.currentSession, isNull);
-    expect(find.text('GUEST_HISTORY'), findsNothing);
-    expect(find.text('Continue as guest'), findsOneWidget);
-    expect(h.clearedIds, isEmpty);
-    h.storage!.failRemoval = false;
-  });
+  testWidgets(
+    'failed guest signout keeps blocker even with null actual Session',
+    (tester) async {
+      final h = await _real(
+        tester,
+        () => _Harness.boot(tester: tester, storage: _HeldRemoveStorage()),
+      );
+      await tester.pumpWidget(
+        MotionIdentityGate(
+          runtime: h.runtime,
+          child: const MaterialApp(home: Text('GUEST_HISTORY')),
+        ),
+      );
+      await _real(tester, () => authStreamError(h));
+      await tester.pump();
+      h.storage!.failRemoval = true;
+      await _real(tester, () => tester.tap(find.text('Continue as guest')));
+      await _real(tester, () async {
+        await Future<void>.delayed(Duration.zero);
+      });
+      await tester.pump();
+      await tester.pump();
+      // The SDK clears in-memory Session before awaited storage removal fails.
+      expect(h.client.auth.currentSession, isNull);
+      expect(find.text('GUEST_HISTORY'), findsNothing);
+      expect(find.text('Continue as guest'), findsOneWidget);
+      expect(h.clearedIds, isEmpty);
+      h.storage!.failRemoval = false;
+    },
+  );
 
   for (final supersession in ['error', 'owner', 'dispose', 'gate']) {
-    testWidgets('held guest cannot recover after newer $supersession', (tester) async {
-      final h = await _real(tester, () => _Harness.boot(
-        tester: tester, storage: _HeldRemoveStorage(),
-      ));
-      await tester.pumpWidget(MotionIdentityGate(
-        runtime: h.runtime,
-        child: const MaterialApp(home: Text('GUEST_HISTORY')),
-      ));
+    testWidgets('held guest cannot recover after newer $supersession', (
+      tester,
+    ) async {
+      final h = await _real(
+        tester,
+        () => _Harness.boot(tester: tester, storage: _HeldRemoveStorage()),
+      );
+      await tester.pumpWidget(
+        MotionIdentityGate(
+          runtime: h.runtime,
+          child: const MaterialApp(home: Text('GUEST_HISTORY')),
+        ),
+      );
       await _real(tester, () => authStreamError(h));
       await tester.pump();
       h.storage!.hold = true;
@@ -1671,199 +1859,253 @@ void main() {
     });
   }
 
-  testWidgets('gate requires cold ticket reset after eventless same UUID acceptance', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    await tester.pumpWidget(MotionIdentityGate(
-      runtime: h.runtime,
-      child: const MaterialApp(home: Text('ACCOUNT_HISTORY')),
-    ));
-    expect(find.text('ACCOUNT_HISTORY'), findsOneWidget);
-    await _real(tester, () => h.recover(_session(_alice)));
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    // Eventless mutation has no automatic UI-notification promise.
-    h.requests.hold = true;
-    late Future<void> call;
-    final reply = await _real(tester, () async {
-      call = h.refresh();
-      return h.reply();
-    });
-    await tester.pump();
-    expect(h.runtime.phase.value, MotionIdentityPhase.verified);
-    expect(find.text('ACCOUNT_HISTORY'), findsNothing);
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await call;
-    });
-    await tester.pump();
-    expect(h.runtime.isCurrentSessionVerified, isTrue);
-    expect(find.text('ACCOUNT_HISTORY'), findsNothing);
-    // Exact proof is not an owner/E ticket. Explicit cold key reset starts a new
-    // scope for this eventless replacement instead of revealing retained State.
-    await tester.pumpWidget(MotionIdentityGate(
-      key: const ValueKey('replacement-ticket'),
-      runtime: h.runtime,
-      child: const MaterialApp(home: Text('ACCOUNT_HISTORY')),
-    ));
-    await tester.pump();
-    expect(find.text('ACCOUNT_HISTORY'), findsOneWidget);
-    expect(h.clearedIds, isEmpty);
-  });
-
-  testWidgets('gate denies guest when late public signedOut retains actual Session', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(
-      tester: tester,
-      storage: _HeldRemoveStorage(), // Hold Completers are born in this real zone.
-    ));
-    final storage = h.storage!;
-    h.requests.hold = true;
-    storage.hold = true;
-    final reply = await _real(tester, () async {
-      final logout = h.signOut();
-      await h.storageEntered();
-      await h.recover(_session(_alice));
-      final held = await h.reply();
-      storage.release();
-      await logout;
-      await Future<void>.delayed(Duration.zero);
-      return held;
-    });
-    expect(h.runtime.phase.value, MotionIdentityPhase.signedOut);
-    expect(h.client.auth.currentSession, isNotNull);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    await tester.pumpWidget(MotionIdentityGate(
-      runtime: h.runtime,
-      child: const MaterialApp(home: Text('GUEST_HISTORY')),
-    ));
-    expect(find.text('GUEST_HISTORY'), findsNothing);
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await Future<void>.delayed(Duration.zero);
-    });
-    await tester.pump();
-    expect(find.text('GUEST_HISTORY'), findsNothing);
-    h.requests.hold = false;
-    await _real(tester, h.refresh);
-    await tester.pump();
-    expect(h.runtime.isCurrentSessionVerified, isTrue);
-    expect(find.text('GUEST_HISTORY'), findsOneWidget);
-    expect(h.clearedIds, isEmpty);
-  });
-
-
-  testWidgets('public tokenRefreshed preserves admitted State route and resource ticket while proof is held', (tester) async {
-    var semanticsOwned = false;
-    var semanticsCloseRuns = 0;
-    // Registered before the harness: its teardown runs after owned UI cleanup.
-    addTearDown(() {
-      if (semanticsOwned) expect(semanticsCloseRuns, 1);
-    });
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    final ledger = _ScopeLedger();
-    final semantics = tester.ensureSemantics(); // Public enabled tree handle.
-    h.ownUiCleanup(() {
-      semanticsCloseRuns++;
-      semantics.dispose();
-    });
-    semanticsOwned = true;
-    await _pumpGate(tester, h, ledger);
-    final state = ledger.latest;
-    final navigator = state.navigator.currentState;
-    final route = state.route.currentState;
-    final s1 = h.client.auth.currentSession;
-    expect(find.semantics.byLabel('PRIVATE_ACCOUNT'), findsOneWidget);
-    expect(state.acquire(), isTrue);
-    final events = <AuthState>[];
-    final ownedAuth = h.listen(events.add);
-    final reply = await _real(tester, () async {
+  testWidgets(
+    'gate requires cold ticket reset after eventless same UUID acceptance',
+    (tester) async {
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
+      await tester.pumpWidget(
+        MotionIdentityGate(
+          runtime: h.runtime,
+          child: const MaterialApp(home: Text('ACCOUNT_HISTORY')),
+        ),
+      );
+      expect(find.text('ACCOUNT_HISTORY'), findsOneWidget);
+      await _real(tester, () => h.recover(_session(_alice)));
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      // Eventless mutation has no automatic UI-notification promise.
       h.requests.hold = true;
-      await h.refreshCredentials(); // Real public SDK refreshSession -> tokenRefreshed.
-      return h.reply();
-    });
-    final s2 = h.client.auth.currentSession;
-    expect(identical(s1, s2), isFalse);
-    expect(s2?.user.id, s1?.user.id);
-    expect(events.any((e) => e.event == AuthChangeEvent.tokenRefreshed &&
-        identical(e.session, s2)), isTrue);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    await tester.pump();
-    await tester.pump();
-    _expectRetained(ledger, state, navigator, route);
-    expect(find.text('ACCOUNT_PRIVATE initial'), findsNothing);
-    expect(find.text('ACCOUNT_PRIVATE initial', skipOffstage: false), findsOneWidget);
-    expect(find.semantics.byLabel('PRIVATE_ACCOUNT'), findsNothing);
-    expect(route?.focus.canRequestFocus, isFalse);
-    expect(state.acquire(), isFalse); // Mounted resource is not new admission.
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await h.until(() => h.runtime.isCurrentSessionVerified);
-      await h.cancel(ownedAuth);
-    });
-    await tester.pump();
-    _expectRetained(ledger, state, navigator, route);
-    expect(find.text('ACCOUNT_PRIVATE initial'), findsOneWidget);
-    expect(find.semantics.byLabel('PRIVATE_ACCOUNT'), findsOneWidget);
-    expect(state.acquire(), isTrue);
-    expect(h.clearedIds, isEmpty);
-    await h.closeFromTest(); // Before Flutter's end-of-body semantics verification.
-  });
+      late Future<void> call;
+      final reply = await _real(tester, () async {
+        call = h.refresh();
+        return h.reply();
+      });
+      await tester.pump();
+      expect(h.runtime.phase.value, MotionIdentityPhase.verified);
+      expect(find.text('ACCOUNT_HISTORY'), findsNothing);
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await call;
+      });
+      await tester.pump();
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
+      expect(find.text('ACCOUNT_HISTORY'), findsNothing);
+      // Exact proof is not an owner/E ticket. Explicit cold key reset starts a new
+      // scope for this eventless replacement instead of revealing retained State.
+      await tester.pumpWidget(
+        MotionIdentityGate(
+          key: const ValueKey('replacement-ticket'),
+          runtime: h.runtime,
+          child: const MaterialApp(home: Text('ACCOUNT_HISTORY')),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('ACCOUNT_HISTORY'), findsOneWidget);
+      expect(h.clearedIds, isEmpty);
+    },
+  );
 
-  testWidgets('same actual Session refreshIdentity preserves visible admitted scope as a separate control', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    final ledger = _ScopeLedger();
-    await _pumpGate(tester, h, ledger);
-    final state = ledger.latest;
-    final navigator = state.navigator.currentState;
-    final route = state.route.currentState;
-    final accepted = h.client.auth.currentSession;
-    late Future<void> call;
-    final reply = await _real(tester, () async {
+  testWidgets(
+    'gate denies guest when late public signedOut retains actual Session',
+    (tester) async {
+      final h = await _real(
+        tester,
+        () => _Harness.boot(
+          tester: tester,
+          storage:
+              _HeldRemoveStorage(), // Hold Completers are born in this real zone.
+        ),
+      );
+      final storage = h.storage!;
       h.requests.hold = true;
-      call = h.refresh();
-      return h.reply();
-    });
-    await tester.pump();
-    expect(identical(h.client.auth.currentSession, accepted), isTrue);
-    expect(h.runtime.isCurrentSessionVerified, isTrue);
-    expect(find.text('ACCOUNT_PRIVATE initial'), findsOneWidget);
-    _expectRetained(ledger, state, navigator, route);
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await call;
-    });
-    await tester.pump();
-    _expectRetained(ledger, state, navigator, route);
-  });
+      storage.hold = true;
+      final reply = await _real(tester, () async {
+        final logout = h.signOut();
+        await h.storageEntered();
+        await h.recover(_session(_alice));
+        final held = await h.reply();
+        storage.release();
+        await logout;
+        await Future<void>.delayed(Duration.zero);
+        return held;
+      });
+      expect(h.runtime.phase.value, MotionIdentityPhase.signedOut);
+      expect(h.client.auth.currentSession, isNotNull);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      await tester.pumpWidget(
+        MotionIdentityGate(
+          runtime: h.runtime,
+          child: const MaterialApp(home: Text('GUEST_HISTORY')),
+        ),
+      );
+      expect(find.text('GUEST_HISTORY'), findsNothing);
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await Future<void>.delayed(Duration.zero);
+      });
+      await tester.pump();
+      expect(find.text('GUEST_HISTORY'), findsNothing);
+      h.requests.hold = false;
+      await _real(tester, h.refresh);
+      await tester.pump();
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
+      expect(find.text('GUEST_HISTORY'), findsOneWidget);
+      expect(h.clearedIds, isEmpty);
+    },
+  );
 
-  testWidgets('first gate mount never builds private child until matching current proof', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(
-      tester: tester, verifyOnBoot: false, sessionBeforeRuntime: true,
-      holdInitialVerification: true,
-    ));
-    final reply = await _real(tester, h.reply);
-    final ledger = _ScopeLedger();
-    await _pumpGate(tester, h, ledger);
-    expect(ledger.init, 0);
-    expect(ledger.builds, 0);
-    expect(ledger.opens, 0);
-    expect(find.text('ACCOUNT_PRIVATE initial', skipOffstage: false), findsNothing);
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await h.until(() => h.runtime.isCurrentSessionVerified);
-    });
-    await tester.pump();
-    expect(ledger.init, 1);
-    expect(ledger.opens, 1);
-    expect(ledger.acceptedAtInit, [true]);
-  });
+  testWidgets(
+    'public tokenRefreshed preserves admitted State route and resource ticket while proof is held',
+    (tester) async {
+      var semanticsOwned = false;
+      var semanticsCloseRuns = 0;
+      // Registered before the harness: its teardown runs after owned UI cleanup.
+      addTearDown(() {
+        if (semanticsOwned) expect(semanticsCloseRuns, 1);
+      });
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
+      final ledger = _ScopeLedger();
+      final semantics = tester.ensureSemantics(); // Public enabled tree handle.
+      h.ownUiCleanup(() {
+        semanticsCloseRuns++;
+        semantics.dispose();
+      });
+      semanticsOwned = true;
+      await _pumpGate(tester, h, ledger);
+      final state = ledger.latest;
+      final navigator = state.navigator.currentState;
+      final route = state.route.currentState;
+      final s1 = h.client.auth.currentSession;
+      expect(find.semantics.byLabel('PRIVATE_ACCOUNT'), findsOneWidget);
+      expect(state.acquire(), isTrue);
+      final events = <AuthState>[];
+      final ownedAuth = h.listen(events.add);
+      final reply = await _real(tester, () async {
+        h.requests.hold = true;
+        await h
+            .refreshCredentials(); // Real public SDK refreshSession -> tokenRefreshed.
+        return h.reply();
+      });
+      final s2 = h.client.auth.currentSession;
+      expect(identical(s1, s2), isFalse);
+      expect(s2?.user.id, s1?.user.id);
+      expect(
+        events.any(
+          (e) =>
+              e.event == AuthChangeEvent.tokenRefreshed &&
+              identical(e.session, s2),
+        ),
+        isTrue,
+      );
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      await tester.pump();
+      await tester.pump();
+      _expectRetained(ledger, state, navigator, route);
+      expect(find.text('ACCOUNT_PRIVATE initial'), findsNothing);
+      expect(
+        find.text('ACCOUNT_PRIVATE initial', skipOffstage: false),
+        findsOneWidget,
+      );
+      expect(find.semantics.byLabel('PRIVATE_ACCOUNT'), findsNothing);
+      expect(route?.focus.canRequestFocus, isFalse);
+      expect(
+        state.acquire(),
+        isFalse,
+      ); // Mounted resource is not new admission.
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await h.until(() => h.runtime.isCurrentSessionVerified);
+        await h.cancel(ownedAuth);
+      });
+      await tester.pump();
+      _expectRetained(ledger, state, navigator, route);
+      expect(find.text('ACCOUNT_PRIVATE initial'), findsOneWidget);
+      expect(find.semantics.byLabel('PRIVATE_ACCOUNT'), findsOneWidget);
+      expect(state.acquire(), isTrue);
+      expect(h.clearedIds, isEmpty);
+      await h
+          .closeFromTest(); // Before Flutter's end-of-body semantics verification.
+    },
+  );
+
+  testWidgets(
+    'same actual Session refreshIdentity preserves visible admitted scope as a separate control',
+    (tester) async {
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
+      final ledger = _ScopeLedger();
+      await _pumpGate(tester, h, ledger);
+      final state = ledger.latest;
+      final navigator = state.navigator.currentState;
+      final route = state.route.currentState;
+      final accepted = h.client.auth.currentSession;
+      late Future<void> call;
+      final reply = await _real(tester, () async {
+        h.requests.hold = true;
+        call = h.refresh();
+        return h.reply();
+      });
+      await tester.pump();
+      expect(identical(h.client.auth.currentSession, accepted), isTrue);
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
+      expect(find.text('ACCOUNT_PRIVATE initial'), findsOneWidget);
+      _expectRetained(ledger, state, navigator, route);
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await call;
+      });
+      await tester.pump();
+      _expectRetained(ledger, state, navigator, route);
+    },
+  );
+
+  testWidgets(
+    'first gate mount never builds private child until matching current proof',
+    (tester) async {
+      final h = await _real(
+        tester,
+        () => _Harness.boot(
+          tester: tester,
+          verifyOnBoot: false,
+          sessionBeforeRuntime: true,
+          holdInitialVerification: true,
+        ),
+      );
+      final reply = await _real(tester, h.reply);
+      final ledger = _ScopeLedger();
+      await _pumpGate(tester, h, ledger);
+      expect(ledger.init, 0);
+      expect(ledger.builds, 0);
+      expect(ledger.opens, 0);
+      expect(
+        find.text('ACCOUNT_PRIVATE initial', skipOffstage: false),
+        findsNothing,
+      );
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await h.until(() => h.runtime.isCurrentSessionVerified);
+      });
+      await tester.pump();
+      expect(ledger.init, 1);
+      expect(ledger.opens, 1);
+      expect(ledger.acceptedAtInit, [true]);
+    },
+  );
 
   for (final failure in ['denial', 'mismatch', 'offline', 'timeout']) {
-    testWidgets('first gate mount remains unbuilt after latest $failure', (tester) async {
-      final h = await _real(tester, () => _Harness.boot(
-        tester: tester, verifyOnBoot: false, sessionBeforeRuntime: true,
-        holdInitialVerification: true,
-        timeout: failure == 'timeout'
-            ? const Duration(milliseconds: 100) : const Duration(seconds: 10),
-      ));
+    testWidgets('first gate mount remains unbuilt after latest $failure', (
+      tester,
+    ) async {
+      final h = await _real(
+        tester,
+        () => _Harness.boot(
+          tester: tester,
+          verifyOnBoot: false,
+          sessionBeforeRuntime: true,
+          holdInitialVerification: true,
+          timeout: failure == 'timeout'
+              ? const Duration(milliseconds: 100)
+              : const Duration(seconds: 10),
+        ),
+      );
       final reply = await _real(tester, h.reply);
       final ledger = _ScopeLedger();
       await _pumpGate(tester, h, ledger);
@@ -1874,7 +2116,9 @@ void main() {
         if (failure == 'denial') reply.deny();
         if (failure == 'mismatch') reply.succeed(_bob);
         if (failure == 'offline') reply.fail();
-        await h.until(() => h.runtime.phase.value == MotionIdentityPhase.unavailable);
+        await h.until(
+          () => h.runtime.phase.value == MotionIdentityPhase.unavailable,
+        );
       });
       await tester.pump();
       expect(h.runtime.isCurrentSessionVerified, isFalse);
@@ -1893,284 +2137,337 @@ void main() {
     });
   }
 
-  testWidgets('runtime reference reset never inherits same UUID Session or mounted admission', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    final ledger = _ScopeLedger();
-    await _pumpGate(tester, h, ledger, useTicketKey: false);
-    final oldState = ledger.latest;
-    final session = h.client.auth.currentSession;
-    late MotionAccountRuntime replacement;
-    final reply = await _real(tester, () async {
-      h.requests.hold = true;
-      replacement = h.additionalRuntime();
-      return h.reply();
-    });
-    expect(identical(h.client.auth.currentSession, session), isTrue);
-    expect(replacement.isCurrentSessionVerified, isFalse);
-    await _pumpGate(tester, h, ledger, runtime: replacement, useTicketKey: false);
-    expect(ledger.init, 1);
-    expect(ledger.dispose, 1);
-    expect(oldState.closed, isTrue);
-    expect(find.text('ACCOUNT_PRIVATE initial', skipOffstage: false), findsNothing);
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await h.untilFor(replacement, () => replacement.isCurrentSessionVerified);
-    });
-    await tester.pump();
-    expect(ledger.init, 2);
-    expect(ledger.opens, 2);
-    expect(ledger.closes, 1);
-    expect(identical(ledger.latest, oldState), isFalse);
-    final successorState = ledger.latest;
-    await _real(tester, () async {
-      final failed = h.expectFailure(h.refresh(), throwsA(anything));
-      final oldRuntimeReply = await h.reply();
-      oldRuntimeReply.deny();
-      await failed;
-    });
-    await tester.pump();
-    expect(replacement.isCurrentSessionVerified, isTrue);
-    expect(identical(ledger.latest, successorState), isTrue);
-    expect(ledger.closes, 1); // Detached R1 notification cannot retire R2.
-  });
-
-  testWidgets('fresh distinct signedIn retires same UUID default scope before new proof', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    final ledger = _ScopeLedger();
-    await _pumpGate(tester, h, ledger, useTicketKey: false);
-    final oldState = ledger.latest;
-    final s1 = h.client.auth.currentSession;
-    final reply = await _real(tester, () async {
-      h.requests.hold = true;
-      await h.signIn(); // Real public password sign-in emits signedIn for S2.
-      return h.reply();
-    });
-    expect(identical(s1, h.client.auth.currentSession), isFalse);
-    expect(h.client.auth.currentUser?.id, _alice);
-    await tester.pump();
-    await tester.pump();
-    expect(oldState.closed, isTrue);
-    expect(ledger.closes, 1);
-    expect(ledger.init, 1);
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await h.until(() => h.runtime.isCurrentSessionVerified);
-    });
-    await tester.pump();
-    expect(ledger.init, 2);
-    expect(ledger.closes, 1);
-    expect(identical(ledger.latest, oldState), isFalse);
-  });
-
-  testWidgets('initial public identical Session replay keeps default admitted scope stable', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    final ledger = _ScopeLedger();
-    final actual = h.client.auth.currentSession;
-    await _pumpGate(tester, h, ledger, useTicketKey: false);
-    final state = ledger.latest;
-    final navigator = state.navigator.currentState;
-    final route = state.route.currentState;
-    final replay = await _real(tester, h.replay);
-    expect(identical(replay.session, actual), isTrue);
-    await tester.pump();
-    _expectRetained(ledger, state, navigator, route);
-    expect(h.runtime.isCurrentSessionVerified, isTrue);
-  });
-
-  for (final producer in ['signedIn', 'tokenRefreshed']) {
-    testWidgets('different UUID $producer retires old scope before successor proof', (tester) async {
+  testWidgets(
+    'runtime reference reset never inherits same UUID Session or mounted admission',
+    (tester) async {
       final h = await _real(tester, () => _Harness.boot(tester: tester));
       final ledger = _ScopeLedger();
       await _pumpGate(tester, h, ledger, useTicketKey: false);
       final oldState = ledger.latest;
+      final session = h.client.auth.currentSession;
+      late MotionAccountRuntime replacement;
       final reply = await _real(tester, () async {
         h.requests.hold = true;
-        if (producer == 'signedIn') {
-          await h.signIn(userId: _bob);
-        } else {
-          // A synthetic provider reply changes actual owner despite event label.
-          h.requests.userId = _bob;
-          await h.refreshCredentials();
-        }
+        replacement = h.additionalRuntime();
         return h.reply();
       });
-      expect(h.client.auth.currentUser?.id, _bob);
+      expect(identical(h.client.auth.currentSession, session), isTrue);
+      expect(replacement.isCurrentSessionVerified, isFalse);
+      await _pumpGate(
+        tester,
+        h,
+        ledger,
+        runtime: replacement,
+        useTicketKey: false,
+      );
+      expect(ledger.init, 1);
+      expect(ledger.dispose, 1);
+      expect(oldState.closed, isTrue);
+      expect(
+        find.text('ACCOUNT_PRIVATE initial', skipOffstage: false),
+        findsNothing,
+      );
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await h.untilFor(
+          replacement,
+          () => replacement.isCurrentSessionVerified,
+        );
+      });
+      await tester.pump();
+      expect(ledger.init, 2);
+      expect(ledger.opens, 2);
+      expect(ledger.closes, 1);
+      expect(identical(ledger.latest, oldState), isFalse);
+      final successorState = ledger.latest;
+      await _real(tester, () async {
+        final failed = h.expectFailure(h.refresh(), throwsA(anything));
+        final oldRuntimeReply = await h.reply();
+        oldRuntimeReply.deny();
+        await failed;
+      });
+      await tester.pump();
+      expect(replacement.isCurrentSessionVerified, isTrue);
+      expect(identical(ledger.latest, successorState), isTrue);
+      expect(ledger.closes, 1); // Detached R1 notification cannot retire R2.
+    },
+  );
+
+  testWidgets(
+    'fresh distinct signedIn retires same UUID default scope before new proof',
+    (tester) async {
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
+      final ledger = _ScopeLedger();
+      await _pumpGate(tester, h, ledger, useTicketKey: false);
+      final oldState = ledger.latest;
+      final s1 = h.client.auth.currentSession;
+      final reply = await _real(tester, () async {
+        h.requests.hold = true;
+        await h.signIn(); // Real public password sign-in emits signedIn for S2.
+        return h.reply();
+      });
+      expect(identical(s1, h.client.auth.currentSession), isFalse);
+      expect(h.client.auth.currentUser?.id, _alice);
+      await tester.pump();
+      await tester.pump();
+      expect(oldState.closed, isTrue);
+      expect(ledger.closes, 1);
+      expect(ledger.init, 1);
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await h.until(() => h.runtime.isCurrentSessionVerified);
+      });
+      await tester.pump();
+      expect(ledger.init, 2);
+      expect(ledger.closes, 1);
+      expect(identical(ledger.latest, oldState), isFalse);
+    },
+  );
+
+  testWidgets(
+    'initial public identical Session replay keeps default admitted scope stable',
+    (tester) async {
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
+      final ledger = _ScopeLedger();
+      final actual = h.client.auth.currentSession;
+      await _pumpGate(tester, h, ledger, useTicketKey: false);
+      final state = ledger.latest;
+      final navigator = state.navigator.currentState;
+      final route = state.route.currentState;
+      final replay = await _real(tester, h.replay);
+      expect(identical(replay.session, actual), isTrue);
+      await tester.pump();
+      _expectRetained(ledger, state, navigator, route);
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
+    },
+  );
+
+  for (final producer in ['signedIn', 'tokenRefreshed']) {
+    testWidgets(
+      'different UUID $producer retires old scope before successor proof',
+      (tester) async {
+        final h = await _real(tester, () => _Harness.boot(tester: tester));
+        final ledger = _ScopeLedger();
+        await _pumpGate(tester, h, ledger, useTicketKey: false);
+        final oldState = ledger.latest;
+        final reply = await _real(tester, () async {
+          h.requests.hold = true;
+          if (producer == 'signedIn') {
+            await h.signIn(userId: _bob);
+          } else {
+            // A synthetic provider reply changes actual owner despite event label.
+            h.requests.userId = _bob;
+            await h.refreshCredentials();
+          }
+          return h.reply();
+        });
+        expect(h.client.auth.currentUser?.id, _bob);
+        await tester.pump();
+        await tester.pump();
+        expect(oldState.closed, isTrue);
+        expect(ledger.init, 1);
+        expect(ledger.closes, 1);
+        await _real(tester, () async {
+          reply.succeed(_bob);
+          await h.until(() => h.runtime.isCurrentSessionVerified);
+        });
+        await tester.pump();
+        expect(ledger.init, 2);
+        expect(ledger.latest.widget.runtime.userId.value, _bob);
+        expect(ledger.closes, 1);
+        expect(h.clearedIds, isEmpty);
+      },
+    );
+  }
+
+  testWidgets(
+    'guest and account transitions retire each old scope once with actual Session checks',
+    (tester) async {
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
+      final ledger = _ScopeLedger();
+      await _pumpGate(tester, h, ledger, useTicketKey: false);
+      final accountState = ledger.latest;
+      await _real(tester, h.guest);
+      await tester.pump();
+      await tester.pump();
+      expect(h.client.auth.currentSession, isNull);
+      expect(h.runtime.phase.value, MotionIdentityPhase.signedOut);
+      expect(accountState.closed, isTrue);
+      expect(ledger.init, 2);
+      expect(ledger.closes, 1);
+      final guestState = ledger.latest;
+      expect(guestState.acquire(), isFalse);
+      final reply = await _real(tester, () async {
+        h.requests.hold = true;
+        await h.signIn();
+        return h.reply();
+      });
+      await tester.pump();
+      await tester.pump();
+      expect(guestState.closed, isTrue);
+      expect(ledger.init, 2);
+      expect(ledger.closes, 2);
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await h.until(() => h.runtime.isCurrentSessionVerified);
+      });
+      await tester.pump();
+      expect(ledger.init, 3);
+      expect(ledger.acceptedAtInit, [true, true, true]);
+      expect(h.clearedIds, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'public recovery Session retires old scope and waits for matching proof',
+    (tester) async {
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
+      final ledger = _ScopeLedger();
+      await _pumpGate(tester, h, ledger, useTicketKey: false);
+      final oldState = ledger.latest;
+      final prior = h.client.auth.currentSession;
+      final reply = await _real(tester, () async {
+        h.requests.hold = true;
+        await h.startRecovery(); // Public verifyOTP emits passwordRecovery.
+        return h.reply();
+      });
+      expect(h.runtime.isPasswordRecovery, isTrue);
+      expect(identical(prior, h.client.auth.currentSession), isFalse);
       await tester.pump();
       await tester.pump();
       expect(oldState.closed, isTrue);
       expect(ledger.init, 1);
       expect(ledger.closes, 1);
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
       await _real(tester, () async {
-        reply.succeed(_bob);
+        reply.succeed(_alice);
         await h.until(() => h.runtime.isCurrentSessionVerified);
       });
       await tester.pump();
       expect(ledger.init, 2);
-      expect(ledger.latest.widget.runtime.userId.value, _bob);
+      expect(h.runtime.isPasswordRecovery, isTrue);
       expect(ledger.closes, 1);
       expect(h.clearedIds, isEmpty);
-    });
-  }
-
-  testWidgets('guest and account transitions retire each old scope once with actual Session checks', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    final ledger = _ScopeLedger();
-    await _pumpGate(tester, h, ledger, useTicketKey: false);
-    final accountState = ledger.latest;
-    await _real(tester, h.guest);
-    await tester.pump();
-    await tester.pump();
-    expect(h.client.auth.currentSession, isNull);
-    expect(h.runtime.phase.value, MotionIdentityPhase.signedOut);
-    expect(accountState.closed, isTrue);
-    expect(ledger.init, 2);
-    expect(ledger.closes, 1);
-    final guestState = ledger.latest;
-    expect(guestState.acquire(), isFalse);
-    final reply = await _real(tester, () async {
-      h.requests.hold = true;
-      await h.signIn();
-      return h.reply();
-    });
-    await tester.pump();
-    await tester.pump();
-    expect(guestState.closed, isTrue);
-    expect(ledger.init, 2);
-    expect(ledger.closes, 2);
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await h.until(() => h.runtime.isCurrentSessionVerified);
-    });
-    await tester.pump();
-    expect(ledger.init, 3);
-    expect(ledger.acceptedAtInit, [true, true, true]);
-    expect(h.clearedIds, isEmpty);
-  });
-
-  testWidgets('public recovery Session retires old scope and waits for matching proof', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    final ledger = _ScopeLedger();
-    await _pumpGate(tester, h, ledger, useTicketKey: false);
-    final oldState = ledger.latest;
-    final prior = h.client.auth.currentSession;
-    final reply = await _real(tester, () async {
-      h.requests.hold = true;
-      await h.startRecovery(); // Public verifyOTP emits passwordRecovery.
-      return h.reply();
-    });
-    expect(h.runtime.isPasswordRecovery, isTrue);
-    expect(identical(prior, h.client.auth.currentSession), isFalse);
-    await tester.pump();
-    await tester.pump();
-    expect(oldState.closed, isTrue);
-    expect(ledger.init, 1);
-    expect(ledger.closes, 1);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await h.until(() => h.runtime.isCurrentSessionVerified);
-    });
-    await tester.pump();
-    expect(ledger.init, 2);
-    expect(h.runtime.isPasswordRecovery, isTrue);
-    expect(ledger.closes, 1);
-    expect(h.clearedIds, isEmpty);
-  });
+    },
+  );
 
   for (final failure in ['denial', 'offline', 'timeout']) {
-    testWidgets('latest $failure hides admitted State without erasure and matching retry reveals it', (tester) async {
-      final h = await _real(tester, () => _Harness.boot(
-        tester: tester, timeout: failure == 'timeout'
-            ? const Duration(milliseconds: 100) : const Duration(seconds: 10),
-      ));
-      final ledger = _ScopeLedger();
-      await _pumpGate(tester, h, ledger);
-      final state = ledger.latest;
-      final navigator = state.navigator.currentState;
-      final route = state.route.currentState;
-      await _real(tester, () async {
-        h.requests.hold = true;
-        final failed = h.expectFailure(h.refresh(), throwsA(anything));
-        final reply = await h.reply();
-        if (failure == 'denial') reply.deny();
-        if (failure == 'offline') reply.fail();
-        await failed;
-        if (failure == 'timeout') reply.succeed(_alice);
-      });
-      await tester.pump();
-      expect(h.runtime.isCurrentSessionVerified, isFalse);
-      _expectRetained(ledger, state, navigator, route);
-      expect(state.acquire(), isFalse);
-      expect(find.text('ACCOUNT_PRIVATE initial'), findsNothing);
-      expect(h.clearedIds, isEmpty);
-      await _real(tester, () async {
-        h.requests.hold = false;
-        await h.refresh();
-      });
-      await tester.pump();
-      _expectRetained(ledger, state, navigator, route);
-      expect(find.text('ACCOUNT_PRIVATE initial'), findsOneWidget);
-      expect(h.clearedIds, isEmpty);
-    });
+    testWidgets(
+      'latest $failure hides admitted State without erasure and matching retry reveals it',
+      (tester) async {
+        final h = await _real(
+          tester,
+          () => _Harness.boot(
+            tester: tester,
+            timeout: failure == 'timeout'
+                ? const Duration(milliseconds: 100)
+                : const Duration(seconds: 10),
+          ),
+        );
+        final ledger = _ScopeLedger();
+        await _pumpGate(tester, h, ledger);
+        final state = ledger.latest;
+        final navigator = state.navigator.currentState;
+        final route = state.route.currentState;
+        await _real(tester, () async {
+          h.requests.hold = true;
+          final failed = h.expectFailure(h.refresh(), throwsA(anything));
+          final reply = await h.reply();
+          if (failure == 'denial') reply.deny();
+          if (failure == 'offline') reply.fail();
+          await failed;
+          if (failure == 'timeout') reply.succeed(_alice);
+        });
+        await tester.pump();
+        expect(h.runtime.isCurrentSessionVerified, isFalse);
+        _expectRetained(ledger, state, navigator, route);
+        expect(state.acquire(), isFalse);
+        expect(find.text('ACCOUNT_PRIVATE initial'), findsNothing);
+        expect(h.clearedIds, isEmpty);
+        await _real(tester, () async {
+          h.requests.hold = false;
+          await h.refresh();
+        });
+        await tester.pump();
+        _expectRetained(ledger, state, navigator, route);
+        expect(find.text('ACCOUNT_PRIVATE initial'), findsOneWidget);
+        expect(h.clearedIds, isEmpty);
+      },
+    );
   }
 
   for (final evidence in ['receipt', 'user_not_found']) {
-    testWidgets('confirmed $evidence UUID cleanup still completes after host ticket and runtime retirement', (tester) async {
-      final ledger = _ScopeLedger();
-      var receipt = false;
-      late _OwnedHold cleanup;
-      late _Harness h;
-      h = await _real(tester, () => _Harness.boot(
-        tester: tester,
-        cleanupHold: cleanup = _OwnedHold(),
-        localAccountIds: () async => [_alice],
-        receipt: (_) async => receipt,
-        onCleanupAdmission: (id) {
-          if (id == _alice) {
-            ledger.retireTicket(); // Synthetic host erase admission fence.
-            h.runtime.dispose();
+    testWidgets(
+      'confirmed $evidence UUID cleanup still completes after host ticket and runtime retirement',
+      (tester) async {
+        final ledger = _ScopeLedger();
+        var receipt = false;
+        late _OwnedHold cleanup;
+        late _Harness h;
+        h = await _real(
+          tester,
+          () => _Harness.boot(
+            tester: tester,
+            cleanupHold: cleanup = _OwnedHold(),
+            localAccountIds: () async => [_alice],
+            receipt: (_) async => receipt,
+            onCleanupAdmission: (id) {
+              if (id == _alice) {
+                ledger.retireTicket(); // Synthetic host erase admission fence.
+                h.runtime.dispose();
+              }
+            },
+          ),
+        );
+        await _pumpGate(tester, h, ledger);
+        final state = ledger.latest;
+        late Future<void> operation;
+        await _real(tester, () async {
+          if (evidence == 'receipt') {
+            receipt = true;
+            operation = h.scan();
+          } else {
+            h.requests.hold = true;
+            operation = h.refresh();
+            (await h.reply()).missing();
           }
-        },
-      ));
-      await _pumpGate(tester, h, ledger);
-      final state = ledger.latest;
-      late Future<void> operation;
-      await _real(tester, () async {
-        if (evidence == 'receipt') {
-          receipt = true;
-          operation = h.scan();
-        } else {
-          h.requests.hold = true;
-          operation = h.refresh();
-          (await h.reply()).missing();
-        }
-        await h.entered(cleanup);
-      });
-      expect(h.runtime.isDisposed, isTrue);
-      expect(h.runtime.isCurrentSessionVerified, isFalse);
-      expect(state.acquire(), isFalse);
-      await _pumpGate(tester, h, ledger);
-      expect(state.closed, isTrue);
-      expect(ledger.closes, 1);
-      expect(ledger.init, 1);
-      await _real(tester, () async {
-        cleanup.release();
-        await operation;
-      });
-      await tester.pump();
-      expect(h.clearedIds, [_alice]);
-      expect(ledger.init, 1);
-      expect(ledger.closes, 1);
-      expect(h.requests.logoutRequests, 0); // Retired runtime admits no signout.
-    });
+          await h.entered(cleanup);
+        });
+        expect(h.runtime.isDisposed, isTrue);
+        expect(h.runtime.isCurrentSessionVerified, isFalse);
+        expect(state.acquire(), isFalse);
+        await _pumpGate(tester, h, ledger);
+        expect(state.closed, isTrue);
+        expect(ledger.closes, 1);
+        expect(ledger.init, 1);
+        await _real(tester, () async {
+          cleanup.release();
+          await operation;
+        });
+        await tester.pump();
+        expect(h.clearedIds, [_alice]);
+        expect(ledger.init, 1);
+        expect(ledger.closes, 1);
+        expect(
+          h.requests.logoutRequests,
+          0,
+        ); // Retired runtime admits no signout.
+      },
+    );
   }
 
-  testWidgets('other UUID receipt preserves current proof State and ticket', (tester) async {
+  testWidgets('other UUID receipt preserves current proof State and ticket', (
+    tester,
+  ) async {
     var receipt = false;
-    final h = await _real(tester, () => _Harness.boot(
-      tester: tester, localAccountIds: () async => [_bob],
-      receipt: (_) async => receipt,
-    ));
+    final h = await _real(
+      tester,
+      () => _Harness.boot(
+        tester: tester,
+        localAccountIds: () async => [_bob],
+        receipt: (_) async => receipt,
+      ),
+    );
     final ledger = _ScopeLedger();
     await _pumpGate(tester, h, ledger);
     final state = ledger.latest;
@@ -2186,285 +2483,338 @@ void main() {
     _expectRetained(ledger, state, navigator, route);
   });
 
-  testWidgets('fast same UUID signedIn proof cannot erase pending distinct Auth retirement', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    final ledger = _ScopeLedger();
-    await _pumpGate(tester, h, ledger, useTicketKey: false);
-    final state = ledger.latest;
-    final s1 = h.client.auth.currentSession;
-    await _real(tester, () async {
-      await h.signIn();
-      await h.until(() => h.runtime.isCurrentSessionVerified);
-    });
-    expect(identical(s1, h.client.auth.currentSession), isFalse);
-    expect(h.runtime.isCurrentSessionVerified, isTrue);
-    // Actual fast proof succeeded before the test pumps public fake-zone Auth.
-    await tester.pump();
-    await tester.pump();
-    await tester.pump();
-    expect(state.closed, isTrue);
-    expect(ledger.init, 2);
-    expect(ledger.closes, 1);
-    expect(identical(ledger.latest, state), isFalse);
-  });
+  testWidgets(
+    'fast same UUID signedIn proof cannot erase pending distinct Auth retirement',
+    (tester) async {
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
+      final ledger = _ScopeLedger();
+      await _pumpGate(tester, h, ledger, useTicketKey: false);
+      final state = ledger.latest;
+      final s1 = h.client.auth.currentSession;
+      await _real(tester, () async {
+        await h.signIn();
+        await h.until(() => h.runtime.isCurrentSessionVerified);
+      });
+      expect(identical(s1, h.client.auth.currentSession), isFalse);
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
+      // Actual fast proof succeeded before the test pumps public fake-zone Auth.
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(state.closed, isTrue);
+      expect(ledger.init, 2);
+      expect(ledger.closes, 1);
+      expect(identical(ledger.latest, state), isFalse);
+    },
+  );
 
-  testWidgets('unverified child configuration waits and host ticket key independently retires scope', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    final ledger = _ScopeLedger();
-    await _pumpGate(tester, h, ledger, configuration: 'admitted');
-    final state = ledger.latest;
-    final reply = await _real(tester, () async {
-      h.requests.hold = true;
-      await h.refreshCredentials();
-      return h.reply();
-    });
-    final updates = ledger.updates;
-    await _pumpGate(tester, h, ledger, configuration: 'unverified-new-config');
-    expect(state.widget.configuration, 'admitted');
-    expect(ledger.updates, updates);
-    expect(ledger.configurations, isNot(contains('unverified-new-config')));
-    ledger.retireTicket();
-    await _pumpGate(tester, h, ledger, configuration: 'successor-config');
-    expect(state.closed, isTrue);
-    expect(ledger.closes, 1);
-    expect(ledger.init, 1); // New ticket cannot first-mount while proof is absent.
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await h.until(() => h.runtime.isCurrentSessionVerified);
-    });
-    await tester.pump();
-    expect(ledger.init, 2);
-    expect(ledger.latest.widget.configuration, 'successor-config');
-    expect(identical(ledger.latest.openedTicket, ledger.liveTicket), isTrue);
-  });
+  testWidgets(
+    'unverified child configuration waits and host ticket key independently retires scope',
+    (tester) async {
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
+      final ledger = _ScopeLedger();
+      await _pumpGate(tester, h, ledger, configuration: 'admitted');
+      final state = ledger.latest;
+      final reply = await _real(tester, () async {
+        h.requests.hold = true;
+        await h.refreshCredentials();
+        return h.reply();
+      });
+      final updates = ledger.updates;
+      await _pumpGate(
+        tester,
+        h,
+        ledger,
+        configuration: 'unverified-new-config',
+      );
+      expect(state.widget.configuration, 'admitted');
+      expect(ledger.updates, updates);
+      expect(ledger.configurations, isNot(contains('unverified-new-config')));
+      ledger.retireTicket();
+      await _pumpGate(tester, h, ledger, configuration: 'successor-config');
+      expect(state.closed, isTrue);
+      expect(ledger.closes, 1);
+      expect(
+        ledger.init,
+        1,
+      ); // New ticket cannot first-mount while proof is absent.
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await h.until(() => h.runtime.isCurrentSessionVerified);
+      });
+      await tester.pump();
+      expect(ledger.init, 2);
+      expect(ledger.latest.widget.configuration, 'successor-config');
+      expect(identical(ledger.latest.openedTicket, ledger.liveTicket), isTrue);
+    },
+  );
 
-  testWidgets('retained resource rejects old Session publication and admits new proven Session action', (tester) async {
-    final ledger = _ScopeLedger();
-    late _OwnedHold oldHold;
-    late _OwnedHold newHold;
-    final h = await _real(tester, () async {
-      final owner = await _Harness.boot(tester: tester);
-      oldHold = owner.ownHold();
-      newHold = owner.ownHold();
-      return owner;
-    });
-    await _pumpGate(tester, h, ledger);
-    final state = ledger.latest;
-    late Future<bool> oldPublication;
-    final reply = await _real(tester, () async {
-      oldPublication = h.actions.start(() => state.publishAfter(oldHold));
-      await h.entered(oldHold);
-      h.requests.hold = true;
-      await h.refreshCredentials();
-      return h.reply();
-    });
-    await tester.pump();
-    expect(state.acquire(), isFalse);
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await h.until(() => h.runtime.isCurrentSessionVerified);
-      oldHold.release();
-      expect(await oldPublication, isFalse);
-    });
-    await tester.pump();
-    expect(ledger.init, 1);
-    expect(ledger.closes, 0);
-    expect(ledger.publications, 0);
-    await _real(tester, () async {
-      final current = h.actions.start(() => state.publishAfter(newHold));
-      await h.entered(newHold);
-      newHold.release();
-      expect(await current, isTrue);
-    });
-    expect(ledger.publications, 1);
-  });
+  testWidgets(
+    'retained resource rejects old Session publication and admits new proven Session action',
+    (tester) async {
+      final ledger = _ScopeLedger();
+      late _OwnedHold oldHold;
+      late _OwnedHold newHold;
+      final h = await _real(tester, () async {
+        final owner = await _Harness.boot(tester: tester);
+        oldHold = owner.ownHold();
+        newHold = owner.ownHold();
+        return owner;
+      });
+      await _pumpGate(tester, h, ledger);
+      final state = ledger.latest;
+      late Future<bool> oldPublication;
+      final reply = await _real(tester, () async {
+        oldPublication = h.actions.start(() => state.publishAfter(oldHold));
+        await h.entered(oldHold);
+        h.requests.hold = true;
+        await h.refreshCredentials();
+        return h.reply();
+      });
+      await tester.pump();
+      expect(state.acquire(), isFalse);
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await h.until(() => h.runtime.isCurrentSessionVerified);
+        oldHold.release();
+        expect(await oldPublication, isFalse);
+      });
+      await tester.pump();
+      expect(ledger.init, 1);
+      expect(ledger.closes, 0);
+      expect(ledger.publications, 0);
+      await _real(tester, () async {
+        final current = h.actions.start(() => state.publishAfter(newHold));
+        await h.entered(newHold);
+        newHold.release();
+        expect(await current, isTrue);
+      });
+      expect(ledger.publications, 1);
+    },
+  );
 
   for (final order in ['older-first', 'newer-first']) {
     for (final stale in ['success', 'denial']) {
-      testWidgets('overlapping credential refresh $order stale $stale keeps one scope and latest proof', (tester) async {
-        final h = await _real(tester, () => _Harness.boot(tester: tester));
-        final ledger = _ScopeLedger();
-        await _pumpGate(tester, h, ledger);
-        final state = ledger.latest;
-        final navigator = state.navigator.currentState;
-        final route = state.route.currentState;
-        late _HeldUser s2Reply;
-        late _HeldUser s3Reply;
-        late Session? s2;
-        await _real(tester, () async {
-          h.requests.hold = true;
-          await h.refreshCredentials();
-          s2 = h.client.auth.currentSession;
-          s2Reply = await h.reply();
-          await h.refreshCredentials();
-          s3Reply = await h.reply();
-        });
-        final s3 = h.client.auth.currentSession;
-        expect(identical(s2, s3), isFalse);
-        expect(s3?.user.id, _alice);
-        await tester.pump();
-        await tester.pump();
-        _expectRetained(ledger, state, navigator, route);
-        Future<void> finishOlder() => h.actions.start(() async {
-          if (stale == 'success') s2Reply.succeed(_alice);
-          if (stale == 'denial') s2Reply.deny();
-          await Future<void>.delayed(Duration.zero);
-        });
-        await _real(tester, () async {
-          if (order == 'older-first') {
-            await finishOlder();
-            expect(h.runtime.isCurrentSessionVerified, isFalse);
-          }
-          s3Reply.succeed(_alice);
-          await h.until(() => h.runtime.isCurrentSessionVerified);
-          if (order == 'newer-first') await finishOlder();
-          expect(h.runtime.isCurrentSessionVerified, isTrue);
-        });
-        await tester.pump();
-        _expectRetained(ledger, state, navigator, route);
-        expect(identical(h.client.auth.currentSession, s3), isTrue);
-        expect(find.text('ACCOUNT_PRIVATE initial'), findsOneWidget);
-      });
+      testWidgets(
+        'overlapping credential refresh $order stale $stale keeps one scope and latest proof',
+        (tester) async {
+          final h = await _real(tester, () => _Harness.boot(tester: tester));
+          final ledger = _ScopeLedger();
+          await _pumpGate(tester, h, ledger);
+          final state = ledger.latest;
+          final navigator = state.navigator.currentState;
+          final route = state.route.currentState;
+          late _HeldUser s2Reply;
+          late _HeldUser s3Reply;
+          late Session? s2;
+          await _real(tester, () async {
+            h.requests.hold = true;
+            await h.refreshCredentials();
+            s2 = h.client.auth.currentSession;
+            s2Reply = await h.reply();
+            await h.refreshCredentials();
+            s3Reply = await h.reply();
+          });
+          final s3 = h.client.auth.currentSession;
+          expect(identical(s2, s3), isFalse);
+          expect(s3?.user.id, _alice);
+          await tester.pump();
+          await tester.pump();
+          _expectRetained(ledger, state, navigator, route);
+          Future<void> finishOlder() => h.actions.start(() async {
+            if (stale == 'success') s2Reply.succeed(_alice);
+            if (stale == 'denial') s2Reply.deny();
+            await Future<void>.delayed(Duration.zero);
+          });
+          await _real(tester, () async {
+            if (order == 'older-first') {
+              await finishOlder();
+              expect(h.runtime.isCurrentSessionVerified, isFalse);
+            }
+            s3Reply.succeed(_alice);
+            await h.until(() => h.runtime.isCurrentSessionVerified);
+            if (order == 'newer-first') await finishOlder();
+            expect(h.runtime.isCurrentSessionVerified, isTrue);
+          });
+          await tester.pump();
+          _expectRetained(ledger, state, navigator, route);
+          expect(identical(h.client.auth.currentSession, s3), isTrue);
+          expect(find.text('ACCOUNT_PRIVATE initial'), findsOneWidget);
+        },
+      );
     }
   }
 
-  testWidgets('runtime final disposed pulse retires retained scope once and late success stays closed', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    final ledger = _ScopeLedger();
-    await _pumpGate(tester, h, ledger);
-    final state = ledger.latest;
-    final disposalObservations = <bool>[];
-    h.runtime.identityVerification.addListener(() {
-      if (h.runtime.isDisposed) disposalObservations.add(h.runtime.isCurrentSessionVerified);
-    });
-    late Future<void> call;
-    final reply = await _real(tester, () async {
-      h.requests.hold = true;
-      call = h.refresh();
-      return h.reply();
-    });
-    final requestCount = h.requests.userRequests;
-    await _real(tester, () async { h.runtime.dispose(); });
-    expect(disposalObservations, [false]);
-    await tester.pump();
-    await tester.pump();
-    expect(state.closed, isTrue);
-    expect(ledger.closes, 1);
-    expect(ledger.init, 1);
-    expect(state.acquire(), isFalse);
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await call;
-      await h.refresh();
-      await h.guest();
-    });
-    await tester.pump();
-    expect(h.runtime.isDisposed, isTrue);
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    expect(h.requests.userRequests, requestCount);
-    expect(h.requests.logoutRequests, 0);
-    expect(ledger.init, 1);
-    expect(ledger.closes, 1);
-    expect(h.clearedIds, isEmpty);
-  });
-
-  for (final owner in ['account', 'guest']) {
-    testWidgets('disposed first mount $owner never builds child or subscribes disposed notifiers', (tester) async {
-      final h = await _real(tester, () => _Harness.boot(
-        tester: tester, signedIn: owner == 'account',
-      ));
-      await _real(tester, () async { h.runtime.dispose(); });
+  testWidgets(
+    'runtime final disposed pulse retires retained scope once and late success stays closed',
+    (tester) async {
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
       final ledger = _ScopeLedger();
       await _pumpGate(tester, h, ledger);
-      expect(tester.takeException(), isNull);
+      final state = ledger.latest;
+      final disposalObservations = <bool>[];
+      h.runtime.identityVerification.addListener(() {
+        if (h.runtime.isDisposed)
+          disposalObservations.add(h.runtime.isCurrentSessionVerified);
+      });
+      late Future<void> call;
+      final reply = await _real(tester, () async {
+        h.requests.hold = true;
+        call = h.refresh();
+        return h.reply();
+      });
+      final requestCount = h.requests.userRequests;
+      await _real(tester, () async {
+        h.runtime.dispose();
+      });
+      expect(disposalObservations, [false]);
+      await tester.pump();
+      await tester.pump();
+      expect(state.closed, isTrue);
+      expect(ledger.closes, 1);
+      expect(ledger.init, 1);
+      expect(state.acquire(), isFalse);
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await call;
+        await h.refresh();
+        await h.guest();
+      });
+      await tester.pump();
       expect(h.runtime.isDisposed, isTrue);
-      expect(ledger.init, 0);
-      expect(ledger.builds, 0);
-      expect(ledger.opens, 0);
-      expect(find.text('ACCOUNT_PRIVATE initial', skipOffstage: false), findsNothing);
-    });
+      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      expect(h.requests.userRequests, requestCount);
+      expect(h.requests.logoutRequests, 0);
+      expect(ledger.init, 1);
+      expect(ledger.closes, 1);
+      expect(h.clearedIds, isEmpty);
+    },
+  );
+
+  for (final owner in ['account', 'guest']) {
+    testWidgets(
+      'disposed first mount $owner never builds child or subscribes disposed notifiers',
+      (tester) async {
+        final h = await _real(
+          tester,
+          () => _Harness.boot(tester: tester, signedIn: owner == 'account'),
+        );
+        await _real(tester, () async {
+          h.runtime.dispose();
+        });
+        final ledger = _ScopeLedger();
+        await _pumpGate(tester, h, ledger);
+        expect(tester.takeException(), isNull);
+        expect(h.runtime.isDisposed, isTrue);
+        expect(ledger.init, 0);
+        expect(ledger.builds, 0);
+        expect(ledger.opens, 0);
+        expect(
+          find.text('ACCOUNT_PRIVATE initial', skipOffstage: false),
+          findsNothing,
+        );
+      },
+    );
   }
 
-  testWidgets('new runtime after disposed first mount requires fresh exact Session proof', (tester) async {
-    final h = await _real(tester, () => _Harness.boot(tester: tester));
-    await _real(tester, () async { h.runtime.dispose(); });
-    final ledger = _ScopeLedger();
-    await _pumpGate(tester, h, ledger, useTicketKey: false);
-    expect(ledger.init, 0);
-    final actual = h.client.auth.currentSession;
-    late MotionAccountRuntime fresh;
-    final reply = await _real(tester, () async {
-      h.requests.hold = true;
-      fresh = h.additionalRuntime();
-      return h.reply();
-    });
-    await _pumpGate(tester, h, ledger, runtime: fresh, useTicketKey: false);
-    expect(identical(actual, h.client.auth.currentSession), isTrue);
-    expect(fresh.isCurrentSessionVerified, isFalse);
-    expect(ledger.init, 0);
-    await _real(tester, () async {
-      reply.succeed(_alice);
-      await h.untilFor(fresh, () => fresh.isCurrentSessionVerified);
-    });
-    await tester.pump();
-    expect(ledger.init, 1);
-    expect(ledger.acceptedAtInit, [true]);
-    expect(h.runtime.isDisposed, isTrue);
-  });
-
-  testWidgets('early widget failure unmounts resource once before real-zone reply storage and receipt drain', (tester) async {
-    var receipt = false;
-    late _OwnedHold cleanup;
-    final h = await _real(tester, () => _Harness.boot(
-      tester: tester, storage: _HeldRemoveStorage(),
-      cleanupHold: cleanup = _OwnedHold(),
-      localAccountIds: () async => [_alice], receipt: (_) async => receipt,
-    ));
-    final ledger = _ScopeLedger();
-    await _pumpGate(tester, h, ledger);
-    final state = ledger.latest;
-    Object? primary;
-    StackTrace? primaryStack;
-    try {
+  testWidgets(
+    'new runtime after disposed first mount requires fresh exact Session proof',
+    (tester) async {
+      final h = await _real(tester, () => _Harness.boot(tester: tester));
       await _real(tester, () async {
-        h.requests.hold = true;
-        h.refresh(); // Observed/owned even though assertion precedes its release.
-        await h.reply(); // Taken reply remains in allHeld.
-        h.storage!.hold = true;
-        h.signOut();
-        await h.storageEntered();
-        receipt = true;
-        h.scan();
-        await h.entered(cleanup);
-        expect(false, isTrue, reason: 'intentional owned Gate fixture failure');
+        h.runtime.dispose();
       });
-    } catch (error, stack) {
-      primary = error;
-      primaryStack = stack;
-    }
-    expect(primary, isA<TestFailure>());
-    // The test binding does not promise to unmount after a pending exception.
-    // No real callback waits on a fake-zone hold or private Auth cancellation.
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump();
-    expect(state.closed, isTrue);
-    expect(ledger.closes, 1);
-    await _real(tester, () async {
-      await expectLater(h.closePreservingPrimary(primary!, primaryStack!),
-          throwsA(same(primary)));
-      await h.close(); // Idempotent join, never an orphan disposal.
-    });
-    expect(h.resourcesClosed, isTrue);
-    expect(h.actions.done, isTrue);
-    expect(h.requests.done, isTrue);
-    expect(h.storage!.released, isTrue);
-    expect(cleanup.released, isTrue);
-    expect(h.closeRuns, 1);
-    expect(h.clientDisposeRuns, 1);
-    expect(h.httpCloseRuns, 1);
-    expect(ledger.init, 1);
-    expect(ledger.closes, 1);
-    expect(h.cleanupErrors, isEmpty);
-  });
+      final ledger = _ScopeLedger();
+      await _pumpGate(tester, h, ledger, useTicketKey: false);
+      expect(ledger.init, 0);
+      final actual = h.client.auth.currentSession;
+      late MotionAccountRuntime fresh;
+      final reply = await _real(tester, () async {
+        h.requests.hold = true;
+        fresh = h.additionalRuntime();
+        return h.reply();
+      });
+      await _pumpGate(tester, h, ledger, runtime: fresh, useTicketKey: false);
+      expect(identical(actual, h.client.auth.currentSession), isTrue);
+      expect(fresh.isCurrentSessionVerified, isFalse);
+      expect(ledger.init, 0);
+      await _real(tester, () async {
+        reply.succeed(_alice);
+        await h.untilFor(fresh, () => fresh.isCurrentSessionVerified);
+      });
+      await tester.pump();
+      expect(ledger.init, 1);
+      expect(ledger.acceptedAtInit, [true]);
+      expect(h.runtime.isDisposed, isTrue);
+    },
+  );
 
+  testWidgets(
+    'early widget failure unmounts resource once before real-zone reply storage and receipt drain',
+    (tester) async {
+      var receipt = false;
+      late _OwnedHold cleanup;
+      final h = await _real(
+        tester,
+        () => _Harness.boot(
+          tester: tester,
+          storage: _HeldRemoveStorage(),
+          cleanupHold: cleanup = _OwnedHold(),
+          localAccountIds: () async => [_alice],
+          receipt: (_) async => receipt,
+        ),
+      );
+      final ledger = _ScopeLedger();
+      await _pumpGate(tester, h, ledger);
+      final state = ledger.latest;
+      Object? primary;
+      StackTrace? primaryStack;
+      try {
+        await _real(tester, () async {
+          h.requests.hold = true;
+          h.refresh(); // Observed/owned even though assertion precedes its release.
+          await h.reply(); // Taken reply remains in allHeld.
+          h.storage!.hold = true;
+          h.signOut();
+          await h.storageEntered();
+          receipt = true;
+          h.scan();
+          await h.entered(cleanup);
+          expect(
+            false,
+            isTrue,
+            reason: 'intentional owned Gate fixture failure',
+          );
+        });
+      } catch (error, stack) {
+        primary = error;
+        primaryStack = stack;
+      }
+      expect(primary, isA<TestFailure>());
+      // The test binding does not promise to unmount after a pending exception.
+      // No real callback waits on a fake-zone hold or private Auth cancellation.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(state.closed, isTrue);
+      expect(ledger.closes, 1);
+      await _real(tester, () async {
+        await expectLater(
+          h.closePreservingPrimary(primary!, primaryStack!),
+          throwsA(same(primary)),
+        );
+        await h.close(); // Idempotent join, never an orphan disposal.
+      });
+      expect(h.resourcesClosed, isTrue);
+      expect(h.actions.done, isTrue);
+      expect(h.requests.done, isTrue);
+      expect(h.storage!.released, isTrue);
+      expect(cleanup.released, isTrue);
+      expect(h.closeRuns, 1);
+      expect(h.clientDisposeRuns, 1);
+      expect(h.httpCloseRuns, 1);
+      expect(ledger.init, 1);
+      expect(ledger.closes, 1);
+      expect(h.cleanupErrors, isEmpty);
+    },
+  );
 }

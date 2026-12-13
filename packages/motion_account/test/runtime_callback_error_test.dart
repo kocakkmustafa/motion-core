@@ -129,20 +129,23 @@ class _Fixture {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('1. flow error with a verified session keeps the account open', () async {
-    final f = await _Fixture.boot();
-    await f.flowError(
-      const AuthApiException('invalid flow state', statusCode: '400'),
-    );
-    await f.until(
-      () =>
-          f.runtime.phase.value == MotionIdentityPhase.verified &&
-          f.runtime.isCurrentSessionVerified,
-    );
-    expect(f.phases, isNot(contains(MotionIdentityPhase.unavailable)));
-    expect(f.runtime.userId.value, _alice);
-    expect(f.client.auth.currentUser?.id, _alice);
-  });
+  test(
+    '1. flow error with a verified session keeps the account open',
+    () async {
+      final f = await _Fixture.boot();
+      await f.flowError(
+        const AuthApiException('invalid flow state', statusCode: '400'),
+      );
+      await f.until(
+        () =>
+            f.runtime.phase.value == MotionIdentityPhase.verified &&
+            f.runtime.isCurrentSessionVerified,
+      );
+      expect(f.phases, isNot(contains(MotionIdentityPhase.unavailable)));
+      expect(f.runtime.userId.value, _alice);
+      expect(f.client.auth.currentUser?.id, _alice);
+    },
+  );
 
   test('2. missing PKCE verifier error keeps the account open', () async {
     final f = await _Fixture.boot();
@@ -159,24 +162,31 @@ void main() {
     expect(f.runtime.userId.value, _alice);
   });
 
-  test('3. flow error while the server answers 5xx stays honestly unavailable',
-      () async {
-    final f = await _Fixture.boot();
-    f.userCheck = () async => _json({'message': 'down'}, status: 503);
-    await f.flowError(const AuthException('exchange failed'));
-    await f.until(() => f.runtime.phase.value == MotionIdentityPhase.unavailable);
-    expect(f.runtime.isCurrentSessionVerified, isFalse);
-    expect(f.runtime.userId.value, isNull);
-  });
+  test(
+    '3. flow error while the server answers 5xx stays honestly unavailable',
+    () async {
+      final f = await _Fixture.boot();
+      f.userCheck = () async => _json({'message': 'down'}, status: 503);
+      await f.flowError(const AuthException('exchange failed'));
+      await f.until(
+        () => f.runtime.phase.value == MotionIdentityPhase.unavailable,
+      );
+      expect(f.runtime.isCurrentSessionVerified, isFalse);
+      expect(f.runtime.userId.value, isNull);
+    },
+  );
 
-  test('4. a non-auth stream error keeps the old unavailable behaviour', () async {
-    final f = await _Fixture.boot();
-    final checksBefore = f.userChecks;
-    await f.flowError(StateError('synthetic stream failure'));
-    expect(f.runtime.phase.value, MotionIdentityPhase.unavailable);
-    expect(f.runtime.isCurrentSessionVerified, isFalse);
-    expect(f.userChecks, checksBefore); // the old path asks no server
-  });
+  test(
+    '4. a non-auth stream error keeps the old unavailable behaviour',
+    () async {
+      final f = await _Fixture.boot();
+      final checksBefore = f.userChecks;
+      await f.flowError(StateError('synthetic stream failure'));
+      expect(f.runtime.phase.value, MotionIdentityPhase.unavailable);
+      expect(f.runtime.isCurrentSessionVerified, isFalse);
+      expect(f.userChecks, checksBefore); // the old path asks no server
+    },
+  );
 
   test('5. flow error on a signed-out device stays signed out', () async {
     final f = await _Fixture.boot(signedIn: false);
@@ -187,34 +197,45 @@ void main() {
     expect(f.userChecks, 0);
   });
 
-  test('6. a retryable (network) auth error keeps the old unavailable behaviour',
-      () async {
-    final f = await _Fixture.boot();
-    final checksBefore = f.userChecks;
-    await f.flowError(AuthRetryableFetchException(message: 'offline'));
-    expect(f.runtime.phase.value, MotionIdentityPhase.unavailable);
-    expect(f.runtime.isCurrentSessionVerified, isFalse);
-    expect(f.userChecks, checksBefore);
-  });
+  test(
+    '6. a retryable (network) auth error keeps the old unavailable behaviour',
+    () async {
+      final f = await _Fixture.boot();
+      final checksBefore = f.userChecks;
+      await f.flowError(AuthRetryableFetchException(message: 'offline'));
+      expect(f.runtime.phase.value, MotionIdentityPhase.unavailable);
+      expect(f.runtime.isCurrentSessionVerified, isFalse);
+      expect(f.userChecks, checksBefore);
+    },
+  );
 
-  test('7. flow error while the server names another account never verifies it',
-      () async {
-    final f = await _Fixture.boot();
-    f.userCheck = () async => _user(_bob);
-    await f.flowError(const AuthException('exchange failed'));
-    await f.until(() => f.runtime.phase.value == MotionIdentityPhase.unavailable);
-    expect(f.runtime.isCurrentSessionVerified, isFalse);
-    expect(f.runtime.userId.value, isNot(_bob));
-    expect(f.runtime.userId.value, isNull);
-  });
+  test(
+    '7. flow error while the server names another account never verifies it',
+    () async {
+      final f = await _Fixture.boot();
+      f.userCheck = () async => _user(_bob);
+      await f.flowError(const AuthException('exchange failed'));
+      await f.until(
+        () => f.runtime.phase.value == MotionIdentityPhase.unavailable,
+      );
+      expect(f.runtime.isCurrentSessionVerified, isFalse);
+      expect(f.runtime.userId.value, isNot(_bob));
+      expect(f.runtime.userId.value, isNull);
+    },
+  );
 
-  test('8. flow error while the network fails stays honestly unavailable',
-      () async {
-    final f = await _Fixture.boot();
-    f.userCheck = () async => throw const SocketException('synthetic offline');
-    await f.flowError(const AuthException('exchange failed'));
-    await f.until(() => f.runtime.phase.value == MotionIdentityPhase.unavailable);
-    expect(f.runtime.isCurrentSessionVerified, isFalse);
-    expect(f.runtime.userId.value, isNull);
-  });
+  test(
+    '8. flow error while the network fails stays honestly unavailable',
+    () async {
+      final f = await _Fixture.boot();
+      f.userCheck = () async =>
+          throw const SocketException('synthetic offline');
+      await f.flowError(const AuthException('exchange failed'));
+      await f.until(
+        () => f.runtime.phase.value == MotionIdentityPhase.unavailable,
+      );
+      expect(f.runtime.isCurrentSessionVerified, isFalse);
+      expect(f.runtime.userId.value, isNull);
+    },
+  );
 }
