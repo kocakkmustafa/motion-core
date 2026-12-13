@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (post-review notes for #69, #70)
+
+- Dependencies (#69): `supabase_flutter` is pinned exactly to 2.18.4 and `url_launcher` to 6.3.3. A consumer that pins this revision must pull its own `supabase_flutter` and `url_launcher` lines to the same versions, or version resolution fails.
+- OST-093 slice 1: `deleteAccount` refreshes the session before deleting. On a definite 4xx from the refresh the error is surfaced as is; when the outcome is unknown it throws `MotionOperationUnknown` and no delete request is sent. Consumer test fakes must answer the `refresh_token` request.
+- YENİ-33: the user-facing account brand is "Yula Lab" in all 14 languages; "Motion+" is unchanged and the string keys are unchanged. Consumer tests that assert on these texts must be updated.
+
 ## Unreleased (OST-204)
 
 Additive, optional recommended minimum version from the server. Defaults keep today's behavior exactly.

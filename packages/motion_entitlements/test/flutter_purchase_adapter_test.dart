@@ -222,5 +222,17 @@ void main() {
 
     signedInUser = 'not-a-uuid';
     await expectLater(adapter.startPurchase(offers.single), throwsStateError);
+
+    // K-76: the message may reach the user; no old "Motion" brand.
+    await expectLater(
+      adapter.startPurchase(offers.single),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          allOf(isNot(contains('Motion')), contains('Yula Lab')),
+        ),
+      ),
+    );
   });
 }
