@@ -12,7 +12,7 @@ const _operationUnknown =
 const _emailUnknown =
     "We couldn't confirm the request. An email may still arrive, so check your inbox and spam folder before asking for another.";
 const _deletionUnknown =
-    "We couldn't confirm whether your Motion account was deleted. History on this device was kept. Open the app online later to check again.";
+    "We couldn't confirm whether your Yula Lab account was deleted. History on this device was kept. Open the app online later to check again.";
 const _saveUnknown =
     "We couldn't confirm the save, and the profile couldn't be checked. Your entry is kept.";
 const _saveMatches = 'Your profile now shows the name you entered.';
@@ -79,7 +79,7 @@ void main() {
     await _pump(tester, account);
     account.reads.single.complete({'display_name': 'A'});
     await tester.pump();
-    await tester.tap(find.text('Delete Motion account'));
+    await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Delete account'));
     await tester.pump();
@@ -164,7 +164,7 @@ void main() {
     await _pump(tester, account);
     account.reads.single.complete({'display_name': 'A'});
     await tester.pump();
-    await tester.tap(find.text('Delete Motion account'));
+    await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(FilledButton, 'Delete account'));
     await tester.pump();
@@ -174,10 +174,10 @@ void main() {
     await tester.pump();
     expect(find.text(_deletionUnknown), findsOneWidget);
     expect(account.cleared, isEmpty);
-    expect(_textButton(tester, 'Delete Motion account').onPressed, isNull);
+    expect(_textButton(tester, 'Delete Yula Lab account').onPressed, isNull);
     await tester.tap(find.text('OK'));
     await tester.pump();
-    expect(_textButton(tester, 'Delete Motion account').onPressed, isNotNull);
+    expect(_textButton(tester, 'Delete Yula Lab account').onPressed, isNotNull);
     expect(account.deletions, 1);
     expect(tester.takeException(), isNull);
   });

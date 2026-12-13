@@ -631,7 +631,7 @@ void main() {
 }
 
 const _blockedText =
-    "Sorry, you can't create a Motion account. Motion accounts are for "
+    "Sorry, you can't create a Yula Lab account. Yula Lab accounts are for "
     'people 13 and older.';
 
 Future<void> _pump(

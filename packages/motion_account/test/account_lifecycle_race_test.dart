@@ -165,8 +165,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Delete Motion account'));
-    await tester.tap(find.text('Delete Motion account'));
+    await tester.ensureVisible(find.text('Delete Yula Lab account'));
+    await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
     final openingSession = client.auth.currentSession;
     account.value = replacementAccount;
@@ -205,8 +205,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Delete Motion account'));
-    await tester.tap(find.text('Delete Motion account'));
+    await tester.ensureVisible(find.text('Delete Yula Lab account'));
+    await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
     final openingSession = client.auth.currentSession;
     await tester.runAsync(

@@ -41,8 +41,8 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.ensureVisible(find.text('Delete Motion account'));
-        await tester.tap(find.text('Delete Motion account'));
+        await tester.ensureVisible(find.text('Delete Yula Lab account'));
+        await tester.tap(find.text('Delete Yula Lab account'));
         if (!beforeFirstBuild) await tester.pumpAndSettle();
         visible.value = false;
         await tester.pump();
@@ -200,12 +200,12 @@ void main() {
       ),
     );
 
-    expect(find.text('Motion hesabı'), findsOneWidget);
+    expect(find.text('Yula Lab hesabı'), findsOneWidget);
     expect(find.text('Giriş yap'), findsWidgets);
     expect(find.text('Yeni hesap oluştur'), findsOneWidget);
     expect(find.text('Gizlilik politikası'), findsOneWidget);
     expect(find.textContaining('Satın al'), findsNothing);
-    expect(find.text('Motion hesabını sil'), findsNothing);
+    expect(find.text('Yula Lab hesabını sil'), findsNothing);
 
     await tester.tap(find.text('Yeni hesap oluştur'));
     await tester.pump();
@@ -236,9 +236,9 @@ void main() {
           ),
         ),
       );
-      await tester.ensureVisible(find.text('Delete Motion account'));
+      await tester.ensureVisible(find.text('Delete Yula Lab account'));
       expect(find.text('Privacy policy'), findsOneWidget);
-      await tester.tap(find.text('Delete Motion account'));
+      await tester.tap(find.text('Delete Yula Lab account'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Delete account'));
       await tester.pumpAndSettle();
@@ -267,8 +267,8 @@ void main() {
         ),
       ),
     );
-    await tester.ensureVisible(find.text('Delete Motion account'));
-    await tester.tap(find.text('Delete Motion account'));
+    await tester.ensureVisible(find.text('Delete Yula Lab account'));
+    await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete account'));
     await tester.pumpAndSettle();
@@ -296,15 +296,15 @@ void main() {
         ),
       ),
     );
-    await tester.ensureVisible(find.text('Delete Motion account'));
-    await tester.tap(find.text('Delete Motion account'));
+    await tester.ensureVisible(find.text('Delete Yula Lab account'));
+    await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete account'));
     await tester.pumpAndSettle();
     expect(account.deleted, isTrue);
     expect(account.currentUser, isNull);
     expect(
-      find.textContaining('Your Motion account was deleted.'),
+      find.textContaining('Your Yula Lab account was deleted.'),
       findsOneWidget,
     );
   });
@@ -394,8 +394,8 @@ void main() {
         ),
       ),
     );
-    await tester.ensureVisible(find.text('Delete Motion account'));
-    await tester.tap(find.text('Delete Motion account'));
+    await tester.ensureVisible(find.text('Delete Yula Lab account'));
+    await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
     account.switchTo('user-b');
     await tester.pump();
@@ -431,9 +431,9 @@ void main() {
           ),
         ),
       );
-      await tester.ensureVisible(find.text('Delete Motion account'));
+      await tester.ensureVisible(find.text('Delete Yula Lab account'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Delete Motion account'));
+      await tester.tap(find.text('Delete Yula Lab account'));
       await tester.pumpAndSettle();
     }
 
