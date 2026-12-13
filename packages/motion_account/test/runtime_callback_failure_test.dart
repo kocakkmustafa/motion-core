@@ -92,19 +92,21 @@ void main() {
     final (client, runtime) = await _boot();
     await _publish(client, const AuthException('x', code: 'otp_expired'));
     expect(runtime.callbackFailure.value, isNotNull);
-    await client.auth.setInitialSession(jsonEncode({
-      'access_token': 'session-of-alice',
-      'refresh_token': 'synthetic-refresh',
-      'token_type': 'bearer',
-      'expires_at': 4102444800,
-      'expires_in': 3600,
-      'user': {
-        'id': _alice,
-        'aud': 'authenticated',
-        'created_at': '2026-09-24T00:00:00Z',
-        'app_metadata': <String, dynamic>{},
-      },
-    }));
+    await client.auth.setInitialSession(
+      jsonEncode({
+        'access_token': 'session-of-alice',
+        'refresh_token': 'synthetic-refresh',
+        'token_type': 'bearer',
+        'expires_at': 4102444800,
+        'expires_in': 3600,
+        'user': {
+          'id': _alice,
+          'aud': 'authenticated',
+          'created_at': '2026-09-24T00:00:00Z',
+          'app_metadata': <String, dynamic>{},
+        },
+      }),
+    );
     await Future<void>.delayed(Duration.zero);
     await Future<void>.delayed(Duration.zero);
     expect(runtime.callbackFailure.value, isNull);

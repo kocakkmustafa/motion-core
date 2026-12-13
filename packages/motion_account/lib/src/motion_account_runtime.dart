@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'auth_callback_error.dart';
+import 'auth_callback_failure.dart';
 import 'motion_account_client.dart';
 import 'motion_account_deadline.dart';
 import 'motion_auth_callback.dart';
@@ -115,13 +116,21 @@ class MotionAccountRuntime with WidgetsBindingObserver {
             ? MotionIdentityPhase.signedOut
             : MotionIdentityPhase.verifying,
       ),
-      _passwordRecovery = _OwnedValueNotifier<bool>(false) {
+      _passwordRecovery = _OwnedValueNotifier<bool>(false),
+      _callbackFailure = _OwnedValueNotifier<MotionAuthCallbackFailure?>(null) {
     _observedSession = _client.auth.currentSession;
     _membershipOwner = _client.auth.currentUser?.id;
     _subscription = _client.auth.onAuthStateChange.listen(
       (state) {
         if (_disposed) return;
         _observeCurrentSession();
+        if (_disposed) return;
+        if (state.event == AuthChangeEvent.signedIn ||
+            state.event == AuthChangeEvent.passwordRecovery ||
+            (state.event == AuthChangeEvent.initialSession &&
+                state.session != null)) {
+          _callbackFailure.value = null;
+        }
         if (_disposed) return;
         _syncMembershipOwner(
           signedOut: state.event == AuthChangeEvent.signedOut,
@@ -155,6 +164,12 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       },
       onError: (Object error, StackTrace __) {
         if (_disposed) return;
+        if (isCallbackAuthError(error)) {
+          _callbackFailure.value = classifyAuthCallbackFailure(
+            error as AuthException,
+          );
+          if (_disposed) return;
+        }
         _observeCurrentSession();
         if (_disposed) return;
         _syncMembershipOwner();
@@ -210,6 +225,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   final _OwnedValueNotifier<String?> _userId;
   final _OwnedValueNotifier<MotionIdentityPhase> _phase;
   final _OwnedValueNotifier<bool> _passwordRecovery;
+  final _OwnedValueNotifier<MotionAuthCallbackFailure?> _callbackFailure;
   final _IdentityVerificationNotifier _identityVerification =
       _IdentityVerificationNotifier();
   Session? _acceptedSession;
@@ -352,6 +368,16 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   /// Successful password updates, sign-out, and account changes clear it.
   ValueListenable<bool> get passwordRecovery => _passwordRecovery;
   bool get isPasswordRecovery => _passwordRecovery.value;
+
+  /// OST-094: the class of the last failed auth-callback link (expired,
+  /// invalid, access denied), or null. Never the raw server text. Cleared by
+  /// [clearCallbackFailure] and by the next successful sign-in.
+  ValueListenable<MotionAuthCallbackFailure?> get callbackFailure =>
+      _callbackFailure;
+  void clearCallbackFailure() {
+    if (_disposed) return;
+    _callbackFailure.value = null;
+  }
 
   /// An offline user may use guest-only data after discarding the unverified
   /// cached session. Local account files are preserved for a later sign-in.
@@ -751,6 +777,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     _userId.close();
     _phase.close();
     _passwordRecovery.close();
+    _callbackFailure.close();
     _cleanupPending.close();
   }
 }

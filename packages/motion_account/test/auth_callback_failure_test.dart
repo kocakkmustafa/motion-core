@@ -38,8 +38,12 @@ void main() {
     );
     // The SDK puts the URL's error_code into statusCode.
     expect(
-      classify(const AuthException('Email link is invalid or has expired',
-          statusCode: 'otp_expired')),
+      classify(
+        const AuthException(
+          'Email link is invalid or has expired',
+          statusCode: 'otp_expired',
+        ),
+      ),
       MotionAuthCallbackFailure.expired,
     );
     expect(
@@ -54,8 +58,11 @@ void main() {
       MotionAuthCallbackFailure.expired,
     );
     expect(
-      classify(const AuthException(
-          'Code verifier could not be found in local storage.')),
+      classify(
+        const AuthException(
+          'Code verifier could not be found in local storage.',
+        ),
+      ),
       MotionAuthCallbackFailure.invalid,
     );
     expect(
