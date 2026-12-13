@@ -124,7 +124,8 @@ class MotionMigratingSessionStorage extends LocalStorage {
       _fallBackTo('primary_read_failed');
       return MotionSessionMigrationOutcome.fellBackToLegacy;
     }
-    final primaryUsable = primaryRecord != null && _isUsableSession(primaryRecord);
+    final primaryUsable =
+        primaryRecord != null && _isUsableSession(primaryRecord);
 
     // Legacy: usable record, garbage record, or none/unreadable.
     String? legacyRecord;
