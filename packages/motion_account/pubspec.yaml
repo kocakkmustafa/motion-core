@@ -11,7 +11,7 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
-  supabase_flutter: 2.17.2
+  supabase_flutter: 2.18.4
   url_launcher: 6.3.3
   motion_entitlements:
     path: ../motion_entitlements
