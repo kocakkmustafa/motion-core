@@ -66,9 +66,8 @@ void main() {
         addTearDown(client.dispose);
         await client.auth.setInitialSession(_session());
         final initiating = client.auth.currentSession;
-        final verifying = SupabasePurchaseServerAdapter(
-          client,
-        ).verify(_evidence());
+        final verifying = SupabasePurchaseServerAdapter(client)
+            .verify(_evidence());
         await entered.future;
         if (silent) {
           await client.auth.recoverSession(_session());
@@ -104,9 +103,8 @@ void main() {
         }),
       );
       await client.auth.setInitialSession(_session());
-      final status = await SupabasePurchaseServerAdapter(
-        client,
-      ).verify(_evidence());
+      final status = await SupabasePurchaseServerAdapter(client)
+          .verify(_evidence());
       expect(status?.source, EntitlementSource.server);
       expect(
         status?.grantsAccessAt(
@@ -132,9 +130,8 @@ void main() {
         httpClient: MockClient((_) async => response),
       );
       await client.auth.setInitialSession(_session());
-      final status = await SupabasePurchaseServerAdapter(
-        client,
-      ).verify(_evidence());
+      final status = await SupabasePurchaseServerAdapter(client)
+          .verify(_evidence());
       expect(
         status?.grantsAccessAt(
               DateTime.utc(2026, 9, 25),
@@ -303,26 +300,28 @@ void main() {
       });
     }
 
-    test('user switch during a conflict reply keeps the old behavior', () async {
-      final pending = Completer<http.Response>();
-      final client = clientFor(() => pending.future);
-      addTearDown(client.dispose);
-      await client.auth.setInitialSession(_session());
-      final verifying = SupabasePurchaseServerAdapter(
-        client,
-      ).verify(_evidence());
-      final outcome = expectLater(
-        verifying,
-        throwsA(
-          allOf(
-            isA<FunctionsHttpException>(),
-            isNot(isA<MotionPurchaseAccountConflict>()),
+    test(
+      'user switch during a conflict reply keeps the old behavior',
+      () async {
+        final pending = Completer<http.Response>();
+        final client = clientFor(() => pending.future);
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session());
+        final verifying = SupabasePurchaseServerAdapter(client)
+            .verify(_evidence());
+        final outcome = expectLater(
+          verifying,
+          throwsA(
+            allOf(
+              isA<FunctionsHttpException>(),
+              isNot(isA<MotionPurchaseAccountConflict>()),
+            ),
           ),
-        ),
-      );
-      await client.auth.setInitialSession(_session(_bob));
-      pending.complete(json(409, {'error': 'purchase_account_conflict'}));
-      await outcome;
-    });
+        );
+        await client.auth.setInitialSession(_session(_bob));
+        pending.complete(json(409, {'error': 'purchase_account_conflict'}));
+        await outcome;
+      },
+    );
   });
 }
