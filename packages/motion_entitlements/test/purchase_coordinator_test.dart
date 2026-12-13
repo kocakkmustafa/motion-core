@@ -117,6 +117,29 @@ void main() {
     },
   );
 
+  test(
+    'account conflict reaches the caller as its own type, no cache, no ack',
+    () async {
+      final server = _Server((_) async {
+        throw const MotionPurchaseAccountConflict();
+      });
+      await expectLater(
+        coordinator(server).verifyAndComplete(_event()),
+        throwsA(isA<MotionPurchaseAccountConflict>()),
+      );
+      expect(server.calls, 1);
+      expect(store.completed, isEmpty);
+      expect(
+        cache.read(
+          userId: 'user-a',
+          appId: motionPlusScope,
+          productId: 'com.yulalab.jablab.motionplus.monthly',
+        ),
+        isNull,
+      );
+    },
+  );
+
   test('pending and failed store events never reach verification', () async {
     final server = _Server((_) async => _verified());
     for (final kind in [StorePurchaseKind.pending, StorePurchaseKind.failed]) {
@@ -173,9 +196,8 @@ void main() {
       final previous = _verified();
       cache.write(previous);
       expect(
-        await coordinator(
-          _Server((_) async => null),
-        ).verifyAndComplete(_event()),
+        await coordinator(_Server((_) async => null))
+            .verifyAndComplete(_event()),
         isNull,
       );
       await expectLater(
@@ -201,9 +223,8 @@ void main() {
     () async {
       final server = _Server((_) async => _verified(expiresAt: _now));
       expect(
-        await coordinator(
-          server,
-        ).verifyAndComplete(_event(kind: StorePurchaseKind.restored)),
+        await coordinator(server)
+            .verifyAndComplete(_event(kind: StorePurchaseKind.restored)),
         isNull,
       );
       expect(store.completed, ['local-1']);
