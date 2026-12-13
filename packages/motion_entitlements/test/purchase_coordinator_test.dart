@@ -117,6 +117,29 @@ void main() {
     },
   );
 
+  test(
+    'account conflict reaches the caller as its own type, no cache, no ack',
+    () async {
+      final server = _Server((_) async {
+        throw const MotionPurchaseAccountConflict();
+      });
+      await expectLater(
+        coordinator(server).verifyAndComplete(_event()),
+        throwsA(isA<MotionPurchaseAccountConflict>()),
+      );
+      expect(server.calls, 1);
+      expect(store.completed, isEmpty);
+      expect(
+        cache.read(
+          userId: 'user-a',
+          appId: motionPlusScope,
+          productId: 'com.yulalab.jablab.motionplus.monthly',
+        ),
+        isNull,
+      );
+    },
+  );
+
   test('pending and failed store events never reach verification', () async {
     final server = _Server((_) async => _verified());
     for (final kind in [StorePurchaseKind.pending, StorePurchaseKind.failed]) {
