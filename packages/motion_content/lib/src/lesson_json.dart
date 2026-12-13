@@ -16,6 +16,10 @@ Map<String, Object?> lessonObject(
   if (value is! Map<String, Object?>) lessonSchemaFail();
   if (!value.keys.toSet().containsAll(required)) lessonSchemaFail();
   if (!required.union(optional).containsAll(value.keys)) lessonSchemaFail();
+  // Policy: an explicit null on an optional key is rejected, never dropped.
+  for (final key in optional) {
+    if (value.containsKey(key) && value[key] == null) lessonSchemaFail();
+  }
   return value;
 }
 
