@@ -1,5 +1,6 @@
 library;
 
+export 'src/auth_callback_failure.dart';
 export 'src/motion_account_client.dart';
 export 'src/motion_account_page.dart';
 export 'src/motion_membership_page.dart';

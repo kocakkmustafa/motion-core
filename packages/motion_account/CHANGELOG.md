@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (OST-094)
+
+- Additive: `MotionAuthCallbackFailure` (expired, invalid, accessDenied, unknown), `classifyAuthCallbackFailure`, and `MotionAccountRuntime.callbackFailure` / `clearCallbackFailure()` publish the class of a failed auth-callback link (never the raw server text). Phases and the OST-059 path are unchanged.
+
 ## Unreleased (post-review notes for #69, #70)
 
 - Dependencies (#69): `supabase_flutter` is pinned exactly to 2.18.4 and `url_launcher` to 6.3.3. A consumer that pins this revision must pull its own `supabase_flutter` and `url_launcher` lines to the same versions, or version resolution fails.
