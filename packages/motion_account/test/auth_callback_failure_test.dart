@@ -81,4 +81,27 @@ void main() {
       MotionAuthCallbackFailure.unknown,
     );
   });
+
+  test('real SDK combination: code carries error, statusCode error_code', () {
+    expect(
+      classify(
+        const AuthException(
+          'Email link is invalid or has expired',
+          code: 'access_denied',
+          statusCode: 'otp_expired',
+        ),
+      ),
+      MotionAuthCallbackFailure.expired,
+    );
+    for (final sc in ['flow_state_not_found', 'bad_code_verifier']) {
+      expect(
+        classify(AuthException('x', code: 'access_denied', statusCode: sc)),
+        MotionAuthCallbackFailure.invalid,
+      );
+    }
+    expect(
+      classify(const AuthException('x', code: 'access_denied')),
+      MotionAuthCallbackFailure.accessDenied,
+    );
+  });
 }

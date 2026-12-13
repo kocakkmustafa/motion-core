@@ -111,4 +111,17 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(runtime.callbackFailure.value, isNull);
   });
+
+  test('expired email link (access_denied + otp_expired) is expired', () async {
+    final (client, runtime) = await _boot();
+    await _publish(
+      client,
+      const AuthException(
+        'Email link is invalid or has expired',
+        code: 'access_denied',
+        statusCode: 'otp_expired',
+      ),
+    );
+    expect(runtime.callbackFailure.value, MotionAuthCallbackFailure.expired);
+  });
 }
