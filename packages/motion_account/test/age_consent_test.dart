@@ -312,7 +312,7 @@ void main() {
       await tester.pump();
       expect(
         find.text(
-          "Sorry, you can't create a Motion account. Motion accounts are for people 13 and older.",
+          "Sorry, you can't create a Yula Lab account. Yula Lab accounts are for people 13 and older.",
         ),
         findsOneWidget,
       );
@@ -561,7 +561,7 @@ void main() {
       await tester.pump();
       expect(
         find.text(
-          'Confirm your birth month and year to keep using your Motion account.',
+          'Confirm your birth month and year to keep using your Yula Lab account.',
         ),
         findsOneWidget,
       );
@@ -577,11 +577,11 @@ void main() {
     ) async {
       final account = _AgeAccount(userId: 'adult-a');
       await _pump(tester, account);
-      await tester.tap(find.text('Delete Motion account'));
+      await tester.tap(find.text('Delete Yula Lab account'));
       await tester.pumpAndSettle();
       expect(
         find.text(
-          "Other Motion apps and devices remove this account's history the next time they open online.",
+          "Other Yula Lab apps and devices remove this account's history the next time they open online.",
         ),
         findsOneWidget,
       );
@@ -757,5 +757,5 @@ class _Auth implements GoTrueClient {
 }
 
 const _blockedText =
-    "Sorry, you can't create a Motion account. Motion accounts are for "
+    "Sorry, you can't create a Yula Lab account. Yula Lab accounts are for "
     'people 13 and older.';
