@@ -56,7 +56,7 @@ class FlutterPurchaseAdapter implements PurchaseAdapter {
       r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
     );
     if (userId == null || !uuid.hasMatch(userId)) {
-      throw StateError('Sign in to a Motion account before purchasing');
+      throw StateError('Sign in to your Yula Lab account before purchasing');
     }
     final normalized = userId.toLowerCase();
     if (_platform == StorePlatform.ios) return normalized;
