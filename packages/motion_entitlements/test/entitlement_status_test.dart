@@ -79,36 +79,30 @@ void main() {
       }
     });
 
-    test(
-      'subscription without expiry, expired, or future verification fails closed',
-      () {
-        expect(grants(_status(PurchaseState.entitled)), isFalse);
-        expect(
-          grants(_status(PurchaseState.entitled, expiresAt: now)),
-          isFalse,
-        );
-        expect(
-          grants(
-            _status(
-              PurchaseState.entitled,
-              expiresAt: now.subtract(const Duration(days: 1)),
-            ),
-          ),
-          isFalse,
-        );
-        expect(
+    test('subscription without expiry, expired, or future verification fails closed', () {
+      expect(grants(_status(PurchaseState.entitled)), isFalse);
+      expect(grants(_status(PurchaseState.entitled, expiresAt: now)), isFalse);
+      expect(
+        grants(
           _status(
             PurchaseState.entitled,
-            expiresAt: now.add(const Duration(days: 1)),
-          ).grantsAccessAt(
-            now.subtract(const Duration(days: 2)),
-            userId: 'user-a',
-            appId: 'jablab',
+            expiresAt: now.subtract(const Duration(days: 1)),
           ),
-          isFalse,
-        );
-      },
-    );
+        ),
+        isFalse,
+      );
+      expect(
+        _status(
+          PurchaseState.entitled,
+          expiresAt: now.add(const Duration(days: 1)),
+        ).grantsAccessAt(
+          now.subtract(const Duration(days: 2)),
+          userId: 'user-a',
+          appId: 'jablab',
+        ),
+        isFalse,
+      );
+    });
 
     test('every non-entitled state denies access', () {
       for (final state in PurchaseState.values.where(
