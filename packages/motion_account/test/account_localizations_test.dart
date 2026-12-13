@@ -44,7 +44,7 @@ void main() {
         MotionAccountString.motionPlusBenefit,
       ),
       'Unlocks the paid lessons and practice available today in all five '
-      'Motion apps. Camera coaching and lessons not yet released are not '
+      'Yula Lab apps. Camera coaching and lessons not yet released are not '
       'included.',
     );
     expect(
@@ -52,7 +52,7 @@ void main() {
         const Locale('tr'),
         MotionAccountString.motionPlusBenefit,
       ),
-      'Beş Motion uygulamasında bugün yayında olan ücretli dersleri ve '
+      'Beş Yula Lab uygulamasında bugün yayında olan ücretli dersleri ve '
       'alıştırmaları açar. Kamerayla koçluk ve henüz yayımlanmamış dersler '
       'dahil değildir.',
     );
@@ -182,7 +182,7 @@ void main() {
       MotionAccountLocalizations(
         const Locale('xx'),
       ).text(MotionAccountString.accountTitle),
-      'Motion account',
+      'Yula Lab account',
     );
   });
 
@@ -459,8 +459,8 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.ensureVisible(find.text('Delete Motion account'));
-    await tester.tap(find.text('Delete Motion account'));
+    await tester.ensureVisible(find.text('Delete Yula Lab account'));
+    await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
     visible.value = false;
     await tester.pump();
