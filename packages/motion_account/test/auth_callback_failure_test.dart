@@ -104,4 +104,26 @@ void main() {
       MotionAuthCallbackFailure.accessDenied,
     );
   });
+
+  test('characterization: legacy access_denied link without error_code', () {
+    // Old links carry only `error=access_denied` (+ error_description), so
+    // the SDK leaves statusCode empty.
+    expect(
+      classify(const AuthException('x', code: 'access_denied')),
+      MotionAuthCallbackFailure.accessDenied,
+    );
+    expect(
+      classify(
+        const AuthException(
+          'The user denied the request',
+          code: 'access_denied',
+        ),
+      ),
+      MotionAuthCallbackFailure.accessDenied,
+    );
+    expect(
+      classify(const AuthException('access_denied')),
+      MotionAuthCallbackFailure.accessDenied,
+    );
+  });
 }

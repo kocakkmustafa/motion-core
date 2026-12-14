@@ -264,22 +264,17 @@ void main() {
       );
     });
 
-    test(
-      'the dedicated type is still a FunctionsHttpException (and FunctionException)',
-      () async {
-        final client = clientFor(
-          () async => json(409, {'error': 'purchase_account_conflict'}),
-        );
-        addTearDown(client.dispose);
-        await client.auth.setInitialSession(_session());
-        await expectLater(
-          SupabasePurchaseServerAdapter(client).verify(_evidence()),
-          throwsA(
-            allOf(isA<FunctionsHttpException>(), isA<FunctionException>()),
-          ),
-        );
-      },
-    );
+    test('the dedicated type is still a FunctionsHttpException (and FunctionException)', () async {
+      final client = clientFor(
+        () async => json(409, {'error': 'purchase_account_conflict'}),
+      );
+      addTearDown(client.dispose);
+      await client.auth.setInitialSession(_session());
+      await expectLater(
+        SupabasePurchaseServerAdapter(client).verify(_evidence()),
+        throwsA(allOf(isA<FunctionsHttpException>(), isA<FunctionException>())),
+      );
+    });
 
     for (final c in <(int, Map<String, dynamic>)>[
       (409, {'error': 'something_else'}),
@@ -328,5 +323,33 @@ void main() {
         await outcome;
       },
     );
+
+    for (final c in <(String, String)>[
+      ('a replaced session object with the same token', 'local-test-token'),
+      ('a new access token for the same user', 'rotated-token'),
+    ]) {
+      test('same user with ${c.$1} keeps the original exception', () async {
+        final pending = Completer<http.Response>();
+        final client = clientFor(() => pending.future);
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session());
+        final initiating = client.auth.currentSession;
+        final verifying = SupabasePurchaseServerAdapter(client)
+            .verify(_evidence());
+        final outcome = expectLater(
+          verifying,
+          throwsA(
+            allOf(
+              isA<FunctionsHttpException>(),
+              isNot(isA<MotionPurchaseAccountConflict>()),
+            ),
+          ),
+        );
+        await client.auth.setInitialSession(_session(_alice, c.$2));
+        expect(identical(client.auth.currentSession, initiating), isFalse);
+        pending.complete(json(409, {'error': 'purchase_account_conflict'}));
+        await outcome;
+      });
+    }
   });
 }

@@ -51,6 +51,13 @@ Future<void> _publish(SupabaseClient client, Object error) async {
   await Future<void>.delayed(Duration.zero);
 }
 
+Future<void> _emit(SupabaseClient client, AuthChangeEvent event) async {
+  // ignore: invalid_use_of_internal_member
+  client.auth.notifyAllSubscribers(event);
+  await Future<void>.delayed(Duration.zero);
+  await Future<void>.delayed(Duration.zero);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -123,5 +130,21 @@ void main() {
       ),
     );
     expect(runtime.callbackFailure.value, MotionAuthCallbackFailure.expired);
+  });
+
+  test('a signedIn event resets a published failure to null', () async {
+    final (client, runtime) = await _boot();
+    await _publish(client, const AuthException('x', code: 'otp_expired'));
+    expect(runtime.callbackFailure.value, MotionAuthCallbackFailure.expired);
+    await _emit(client, AuthChangeEvent.signedIn);
+    expect(runtime.callbackFailure.value, isNull);
+  });
+
+  test('a passwordRecovery event resets a published failure to null', () async {
+    final (client, runtime) = await _boot();
+    await _publish(client, const AuthException('x', code: 'otp_expired'));
+    expect(runtime.callbackFailure.value, MotionAuthCallbackFailure.expired);
+    await _emit(client, AuthChangeEvent.passwordRecovery);
+    expect(runtime.callbackFailure.value, isNull);
   });
 }
