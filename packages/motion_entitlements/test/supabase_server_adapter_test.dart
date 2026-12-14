@@ -264,17 +264,22 @@ void main() {
       );
     });
 
-    test('the dedicated type is still a FunctionsHttpException (and FunctionException)', () async {
-      final client = clientFor(
-        () async => json(409, {'error': 'purchase_account_conflict'}),
-      );
-      addTearDown(client.dispose);
-      await client.auth.setInitialSession(_session());
-      await expectLater(
-        SupabasePurchaseServerAdapter(client).verify(_evidence()),
-        throwsA(allOf(isA<FunctionsHttpException>(), isA<FunctionException>())),
-      );
-    });
+    test(
+      'the dedicated type is still a FunctionsHttpException (and FunctionException)',
+      () async {
+        final client = clientFor(
+          () async => json(409, {'error': 'purchase_account_conflict'}),
+        );
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session());
+        await expectLater(
+          SupabasePurchaseServerAdapter(client).verify(_evidence()),
+          throwsA(
+            allOf(isA<FunctionsHttpException>(), isA<FunctionException>()),
+          ),
+        );
+      },
+    );
 
     for (final c in <(int, Map<String, dynamic>)>[
       (409, {'error': 'something_else'}),
@@ -334,8 +339,9 @@ void main() {
         addTearDown(client.dispose);
         await client.auth.setInitialSession(_session());
         final initiating = client.auth.currentSession;
-        final verifying = SupabasePurchaseServerAdapter(client)
-            .verify(_evidence());
+        final verifying = SupabasePurchaseServerAdapter(client).verify(
+          _evidence(),
+        );
         final outcome = expectLater(
           verifying,
           throwsA(
