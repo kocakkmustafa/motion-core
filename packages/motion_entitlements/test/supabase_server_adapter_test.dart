@@ -66,9 +66,8 @@ void main() {
         addTearDown(client.dispose);
         await client.auth.setInitialSession(_session());
         final initiating = client.auth.currentSession;
-        final verifying = SupabasePurchaseServerAdapter(
-          client,
-        ).verify(_evidence());
+        final verifying = SupabasePurchaseServerAdapter(client)
+            .verify(_evidence());
         await entered.future;
         if (silent) {
           await client.auth.recoverSession(_session());
@@ -104,9 +103,8 @@ void main() {
         }),
       );
       await client.auth.setInitialSession(_session());
-      final status = await SupabasePurchaseServerAdapter(
-        client,
-      ).verify(_evidence());
+      final status = await SupabasePurchaseServerAdapter(client)
+          .verify(_evidence());
       expect(status?.source, EntitlementSource.server);
       expect(
         status?.grantsAccessAt(
@@ -132,9 +130,8 @@ void main() {
         httpClient: MockClient((_) async => response),
       );
       await client.auth.setInitialSession(_session());
-      final status = await SupabasePurchaseServerAdapter(
-        client,
-      ).verify(_evidence());
+      final status = await SupabasePurchaseServerAdapter(client)
+          .verify(_evidence());
       expect(
         status?.grantsAccessAt(
               DateTime.utc(2026, 9, 25),
@@ -232,5 +229,133 @@ void main() {
     pending.complete(_verified());
     expect(await verifying, isNull);
     client.dispose();
+  });
+
+  group('account conflict (409 purchase_account_conflict)', () {
+    http.Response json(int status, Map<String, dynamic> body) => http.Response(
+      jsonEncode(body),
+      status,
+      headers: {'content-type': 'application/json'},
+    );
+
+    SupabaseClient clientFor(Future<http.Response> Function() respond) =>
+        SupabaseClient(
+          'https://motion.example.invalid',
+          'public-test-key',
+          authOptions: const AuthClientOptions(autoRefreshToken: false),
+          httpClient: MockClient((_) => respond()),
+        );
+
+    test('409 with the conflict code throws the dedicated type', () async {
+      final client = clientFor(
+        () async => json(409, {'error': 'purchase_account_conflict'}),
+      );
+      addTearDown(client.dispose);
+      await client.auth.setInitialSession(_session());
+      await expectLater(
+        SupabasePurchaseServerAdapter(client).verify(_evidence()),
+        throwsA(
+          isA<MotionPurchaseAccountConflict>().having(
+            (e) => e.status,
+            'status',
+            409,
+          ),
+        ),
+      );
+    });
+
+    test(
+      'the dedicated type is still a FunctionsHttpException (and FunctionException)',
+      () async {
+        final client = clientFor(
+          () async => json(409, {'error': 'purchase_account_conflict'}),
+        );
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session());
+        await expectLater(
+          SupabasePurchaseServerAdapter(client).verify(_evidence()),
+          throwsA(
+            allOf(isA<FunctionsHttpException>(), isA<FunctionException>()),
+          ),
+        );
+      },
+    );
+
+    for (final c in <(int, Map<String, dynamic>)>[
+      (409, {'error': 'something_else'}),
+      (409, <String, dynamic>{}),
+      (403, {'error': 'purchase_account_conflict'}),
+      (429, {'error': 'rate_limited'}),
+      (503, {'error': 'unavailable'}),
+    ]) {
+      test('${c.$1} ${c.$2} keeps the previous behavior', () async {
+        final client = clientFor(() async => json(c.$1, c.$2));
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session());
+        await expectLater(
+          SupabasePurchaseServerAdapter(client).verify(_evidence()),
+          throwsA(
+            allOf(
+              isA<FunctionsHttpException>(),
+              isNot(isA<MotionPurchaseAccountConflict>()),
+              predicate<FunctionException>((e) => e.status == c.$1),
+            ),
+          ),
+        );
+      });
+    }
+
+    test(
+      'user switch during a conflict reply keeps the old behavior',
+      () async {
+        final pending = Completer<http.Response>();
+        final client = clientFor(() => pending.future);
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session());
+        final verifying = SupabasePurchaseServerAdapter(client)
+            .verify(_evidence());
+        final outcome = expectLater(
+          verifying,
+          throwsA(
+            allOf(
+              isA<FunctionsHttpException>(),
+              isNot(isA<MotionPurchaseAccountConflict>()),
+            ),
+          ),
+        );
+        await client.auth.setInitialSession(_session(_bob));
+        pending.complete(json(409, {'error': 'purchase_account_conflict'}));
+        await outcome;
+      },
+    );
+
+    for (final c in <(String, String)>[
+      ('a replaced session object with the same token', 'local-test-token'),
+      ('a new access token for the same user', 'rotated-token'),
+    ]) {
+      test('same user with ${c.$1} keeps the original exception', () async {
+        final pending = Completer<http.Response>();
+        final client = clientFor(() => pending.future);
+        addTearDown(client.dispose);
+        await client.auth.setInitialSession(_session());
+        final initiating = client.auth.currentSession;
+        final verifying = SupabasePurchaseServerAdapter(client).verify(
+          _evidence(),
+        );
+        final outcome = expectLater(
+          verifying,
+          throwsA(
+            allOf(
+              isA<FunctionsHttpException>(),
+              isNot(isA<MotionPurchaseAccountConflict>()),
+            ),
+          ),
+        );
+        await client.auth.setInitialSession(_session(_alice, c.$2));
+        expect(identical(client.auth.currentSession, initiating), isFalse);
+        pending.complete(json(409, {'error': 'purchase_account_conflict'}));
+        await outcome;
+      });
+    }
   });
 }

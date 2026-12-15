@@ -1,6 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'entitlement_status.dart';
+import 'purchase_account_conflict.dart';
 import 'purchase_adapter.dart';
 import 'purchase_state.dart';
 import 'server_adapter.dart';
@@ -21,21 +22,38 @@ class SupabasePurchaseServerAdapter implements ServerAdapter {
     if (userId == null || userId.isEmpty || token == null || token.isEmpty) {
       return null;
     }
-    final response = await supabase.functions.invoke(
-      'motion-verify-purchase',
-      headers: {'Authorization': 'Bearer $token'},
-      body: {
-        'store': switch (evidence.platform) {
-          StorePlatform.ios => 'apple',
-          StorePlatform.android => 'google',
+    final FunctionResponse response;
+    try {
+      response = await supabase.functions.invoke(
+        'motion-verify-purchase',
+        headers: {'Authorization': 'Bearer $token'},
+        body: {
+          'store': switch (evidence.platform) {
+            StorePlatform.ios => 'apple',
+            StorePlatform.android => 'google',
+          },
+          'originatingAppId': evidence.originatingAppId,
+          'productId': evidence.productId,
+          'verificationData': evidence.verificationData,
+          if (evidence.transactionId != null)
+            'transactionId': evidence.transactionId,
         },
-        'originatingAppId': evidence.originatingAppId,
-        'productId': evidence.productId,
-        'verificationData': evidence.verificationData,
-        if (evidence.transactionId != null)
-          'transactionId': evidence.transactionId,
-      },
-    );
+      );
+    } on FunctionsHttpException catch (error) {
+      final details = error.details;
+      if (error.status == 409 &&
+          details is Map &&
+          details['error'] == 'purchase_account_conflict' &&
+          supabase.auth.currentUser?.id == userId &&
+          identical(supabase.auth.currentSession, initiatingSession) &&
+          supabase.auth.currentSession?.accessToken == token) {
+        throw MotionPurchaseAccountConflict(
+          details: details,
+          reasonPhrase: error.reasonPhrase,
+        );
+      }
+      rethrow;
+    }
     if (response.status != 200 ||
         supabase.auth.currentUser?.id != userId ||
         !identical(supabase.auth.currentSession, initiatingSession) ||
