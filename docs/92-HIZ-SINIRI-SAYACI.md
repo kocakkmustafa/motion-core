@@ -23,7 +23,7 @@ Dört uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı ça
 
 Kayıtlı karar: kimliği doğrulanmış satın alma doğrulama ve hesap silme istekleri sürer; ödeme yolu ve mağazanın şart koştuğu hesap silme yolu kesilmez. Aynı davranış üyelik ve teklif uygunluğu uçlarında da kodda yazılıdır (aynı işlev).
 
-Not (kod özetten ayrışıyor): görevi veren özet "kimliksiz uçlar reddeder" diyordu. Bu işlevi kullanan dört uçta da kimlik doğrulaması sınırlayıcıdan önce gelir ve hiçbirinde ret yoktur; kimliksiz uç bu sınırlayıcıyı çağırmaz. Kod geçerlidir.
+Kapsam dışı: kimliksiz iki uç (`motion-observe`, `motion-parental-consent`) bu işlevi çağırmaz ve bu satırı yazmaz. Onların sınırı kendi veritabanı çağrılarındadır ve sınırlayıcı ya da veritabanı hata verdiğinde istek sürmez (`motion-observe/index.ts:21-23`: yanıt 503, olay yazılmaz; `motion-parental-consent/index.ts:376-379`: yanıt 503). Bu belge o iki ucu saymaz.
 
 ## 3. Haftalık okuma
 Satır, edge function günlüğüne (`console.error`, standart hata) düşer. Panel erişimi olan kişi için tarif:
