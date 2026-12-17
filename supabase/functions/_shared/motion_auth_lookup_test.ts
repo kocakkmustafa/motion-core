@@ -1,4 +1,4 @@
-import { classifyAuthLookup } from "./motion_auth_lookup.ts";
+import { authLookupStatus, classifyAuthLookup } from "./motion_auth_lookup.ts";
 
 const user = { id: "11111111-1111-1111-1111-111111111111" };
 
@@ -55,6 +55,36 @@ Deno.test("status 400, 401, 403 and 404 are a real refusal", () => {
       `status ${status}`,
     );
   }
+});
+
+Deno.test("a 4xx that Auth does not use to refuse a token is unavailable", () => {
+  for (const status of [402, 405, 408, 409, 413, 425, 431, 499, 302, 399]) {
+    same(
+      classifyAuthLookup(null, { name: "AuthApiError", status }),
+      "unavailable",
+      `status ${status}`,
+    );
+  }
+});
+
+Deno.test("a success answer that is not a user is unavailable, never ok", () => {
+  for (const odd of [{}, [], { id: 7 }, { id: "" }, { user: null }, "x", 1]) {
+    same(
+      classifyAuthLookup(odd, null),
+      "unavailable",
+      `user ${JSON.stringify(odd)}`,
+    );
+  }
+});
+
+Deno.test("the log status is a whole number or null, nothing else", () => {
+  same(authLookupStatus({ status: 503, message: "secret" }), 503, "503");
+  same(authLookupStatus({ status: 0 }), 0, "0");
+  same(authLookupStatus({ status: "503" }), null, "text status");
+  same(authLookupStatus({ status: NaN }), null, "NaN");
+  same(authLookupStatus({}), null, "no status");
+  same(authLookupStatus(null), null, "null");
+  same(authLookupStatus("boom"), null, "string");
 });
 
 Deno.test("no error and no user is a refusal; a user without error passes", () => {

@@ -74,6 +74,36 @@ Deno.test("OST-155: Auth 500, 503 and 429 answer 503 server_unavailable", async 
   }
 });
 
+Deno.test("OST-155: a lookup that throws answers 503 server_unavailable", async () => {
+  // A success answer with a null body makes the library throw instead of
+  // returning an error, which is the handler's own catch branch.
+  authAnswer = () => Response.json(null);
+  expectAnswer(await call(), 503, "server_unavailable", "null body");
+});
+
+Deno.test("OST-155: a gateway 408 or 413 from Auth answers 503, not 401", async () => {
+  for (const status of [408, 413, 431]) {
+    authAnswer = () => Response.json({ message: "x" }, { status });
+    expectAnswer(await call(), 503, "server_unavailable", `auth ${status}`);
+  }
+});
+
+Deno.test("OST-155: a success answer without a user id answers 503 and reads nothing", async () => {
+  const before = laterCalls;
+  for (const body of [{}, [], { user: null }]) {
+    authAnswer = () => Response.json(body);
+    expectAnswer(
+      await call(),
+      503,
+      "server_unavailable",
+      `body ${JSON.stringify(body)}`,
+    );
+  }
+  if (laterCalls !== before) {
+    throw new Error("the function went past auth without a user");
+  }
+});
+
 Deno.test("OST-155: Auth 400, 401 and 403 stay 401 unauthorized", async () => {
   for (const status of [400, 401, 403]) {
     authAnswer = () => Response.json({ message: "bad jwt" }, { status });
