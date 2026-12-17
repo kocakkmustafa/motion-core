@@ -23,7 +23,11 @@ Dört uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı ça
 
 Kodda kayıtlı gerekçe tektir (`_shared/motion_edge_rate_limit.ts:62-67` yorumu): uçlar zaten aynı veritabanına bağlıdır ve bozuk bir sınırlayıcı ödeme yapan müşteriyi kilitlememelidir. Dört uç aynı işlevi kullandığı için davranış dördünde de aynıdır. Hesap silme yolunun kesilmemesi için ayrı bir gerekçe kodda yazılı değildir.
 
-Kapsam dışı: kimliksiz iki uç (`motion-observe`, `motion-parental-consent`) bu işlevi çağırmaz ve bu satırı yazmaz. Onların sınırı kendi veritabanı çağrılarındadır ve sınırlayıcı ya da veritabanı hata verdiğinde istek sürmez (`motion-observe/index.ts:65-72` ve `_shared/motion_observation.ts:244-247`: yanıt 503, gözlem kaydedilmez, ayrı bir `motion_observation_failed` satırı yazılır; `motion-parental-consent/index.ts:376-379`: yanıt 503). Bu belge o iki ucu saymaz.
+Kapsam dışı: iki uç (`motion-observe`, `motion-parental-consent`) bu işlevi çağırmaz ve bu satırı yazmaz; sınırları kendi veritabanı çağrılarındadır ve o çağrı hata verdiğinde istek sürmez.
+- `motion-observe` kimliksizdir: `motion-observe/index.ts:65-72` ve `_shared/motion_observation.ts:244-247` (yanıt 503, gözlem kaydedilmez, ayrı bir `motion_observation_failed` satırı yazılır).
+- `motion-parental-consent` içinde belirteç isteyen "request" eylemi (`handleRequest`, satır 270; belirteç denetimi 276-296): günlük e-posta sınırı çağrısı hata verirse yanıt 503'tür (`motion-parental-consent/index.ts:376-379`). Aynı ucun öbür eylemleri bu belgenin konusu değildir.
+
+Bu belge o iki ucu saymaz.
 
 ## 3. Haftalık okuma
 Satır, edge function günlüğüne (`console.error`, standart hata) düşer. Panel erişimi olan kişi için tarif:
