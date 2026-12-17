@@ -4,15 +4,15 @@
 
 ## 1. Olay nedir
 Kod: `supabase/functions/_shared/motion_edge_rate_limit.ts`, işlev `rateLimitRefusal` (satır 69).
-- Sınırlayıcı çağrısı `admin.rpc("motion_edge_rate_slot", ...)` (satır 75-80). Hata dönerse `seconds` boş kalır (satır 82); çağrı istisna fırlatırsa yine boş kalır (satır 83-85).
+- Sınırlayıcı çağrısı `admin.rpc("motion_edge_rate_slot", ...)` (satır 76-81). Hata dönerse `seconds` boş kalır (satır 82); çağrı istisna fırlatırsa yine boş kalır (satır 83-85).
 - Satır yazılır (satır 86-95) şu durumlarda: `seconds` bir sayı değilse, tam sayı değilse ya da 0'dan küçükse. Yani RPC hatası, ağ hatası ve geçersiz yanıt aynı sayılır. Testler: `supabase/functions/tests/store_rate_limit_test.ts:540` (null, metin, kesirli, negatif, nesne, boolean, ağ hatası).
 - Satır: `console.error(JSON.stringify({event: "motion_rate_limit_unavailable", endpoint: rate.endpoint}))` (satır 91-94). Yalnız iki alan: `event` ve `endpoint`.
 - `endpoint` sabit bir sabittir: `RateLimit.endpoint` değerleri satır 26, 31, 44, 49'daki dört `export const` içinde yazılıdır. Satıra kullanıcı kimliği, IP, belirteç ya da istek gövdesi girmez (satır 89-90 yorumu aynı şeyi söyler; test: `store_rate_limit_test.ts:331-333` satırın tam metnini sabitler).
 - Çağıran ne yapar: işlev `null` döner (satır 95); çağıran `if (refused) return refused;` ile devam eder, istek sürer. Bu, kodda kayıtlı karardır (satır 62-67 yorumu: "fail-open", ödeme yapan müşteri kilitlenmesin).
-- Sınır aşıldığında (`seconds > 0`) yazılan satır bu değildir; o durum 429 `rate_limited` yanıtıdır (satır 97-101) ve bu sayaca girmez.
+- Sınır aşıldığında (`seconds > 0`) yazılan satır bu değildir; o durum 429 `rate_limited` yanıtıdır (satır 98-101) ve bu sayaca girmez.
 
 ## 2. Sınırlayıcıyı kullanan uçlar
-Dört uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı çağırır; yani satır yalnız doğrulanmış istekte yazılır. Beklenen karar: sınırlayıcı yokken istek devam eder; hiçbir uçta reddedilmez.
+Dört uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı çağırır; yani satır yalnız doğrulanmış istekte yazılır. Beklenen karar: sınırlayıcı yokken istek devam eder; hiçbir uçta sınırlayıcı yüzünden reddedilmez (aynı veritabanı arızası sonraki adımda yine 503 verebilir, örnek `motion-check-membership/index.ts:80`).
 
 | Uç (günlükteki `endpoint`) | Fonksiyon | Çağrı yeri | Sınırlayıcı yokken | Sabitleyen test |
 |---|---|---|---|---|
@@ -21,9 +21,9 @@ Dört uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı ça
 | `offer-eligibility` | `motion-offer-eligibility` | `_shared/motion_offer_eligibility.ts:71-72` (bağlantı: `motion-offer-eligibility/index.ts:35-40`) | devam eder | `store_rate_limit_test.ts:1013` |
 | `delete-account` | `motion-delete-account` | `index.ts:72-77` | devam eder | `store_rate_limit_test.ts:1013` |
 
-Kayıtlı karar: kimliği doğrulanmış satın alma doğrulama ve hesap silme istekleri sürer; ödeme yolu ve mağazanın şart koştuğu hesap silme yolu kesilmez. Aynı davranış üyelik ve teklif uygunluğu uçlarında da kodda yazılıdır (aynı işlev).
+Kodda kayıtlı gerekçe tektir (`_shared/motion_edge_rate_limit.ts:62-67` yorumu): uçlar zaten aynı veritabanına bağlıdır ve bozuk bir sınırlayıcı ödeme yapan müşteriyi kilitlememelidir. Dört uç aynı işlevi kullandığı için davranış dördünde de aynıdır. Hesap silme yolunun kesilmemesi için ayrı bir gerekçe kodda yazılı değildir.
 
-Kapsam dışı: kimliksiz iki uç (`motion-observe`, `motion-parental-consent`) bu işlevi çağırmaz ve bu satırı yazmaz. Onların sınırı kendi veritabanı çağrılarındadır ve sınırlayıcı ya da veritabanı hata verdiğinde istek sürmez (`motion-observe/index.ts:21-23`: yanıt 503, olay yazılmaz; `motion-parental-consent/index.ts:376-379`: yanıt 503). Bu belge o iki ucu saymaz.
+Kapsam dışı: kimliksiz iki uç (`motion-observe`, `motion-parental-consent`) bu işlevi çağırmaz ve bu satırı yazmaz. Onların sınırı kendi veritabanı çağrılarındadır ve sınırlayıcı ya da veritabanı hata verdiğinde istek sürmez (`motion-observe/index.ts:65-72` ve `_shared/motion_observation.ts:244-247`: yanıt 503, gözlem kaydedilmez, ayrı bir `motion_observation_failed` satırı yazılır; `motion-parental-consent/index.ts:376-379`: yanıt 503). Bu belge o iki ucu saymaz.
 
 ## 3. Haftalık okuma
 Satır, edge function günlüğüne (`console.error`, standart hata) düşer. Panel erişimi olan kişi için tarif:
@@ -47,7 +47,7 @@ Panelde zaman aralığı seçici ayrıca vardır; sorgudaki 7 günlük süzgeç 
 
 ## 4. Eşik ve alarm yolu (ÖNERİ)
 Bu bölüm bir öneridir; koddan çıkmaz, kurucu kararı ister.
-- Normal: bir haftada 0 satır. Herhangi bir satır, sınırlayıcı deposuna o hafta en az bir kez ulaşılamadığı anlamına gelir.
+- Normal: bir haftada 0 satır. Herhangi bir satır, sınırlayıcı deposuna o hafta en az bir kez ulaşılamadığı ya da deponun geçersiz yanıt verdiği anlamına gelir.
 - Basamaklar: haftada 1-9 satır: haftalık kayda not düş. 10 ya da daha çok satır, ya da art arda iki veya daha çok günde satır: olay say ve tüketen uygulamanın olay (incident) kılavuzunu aç.
 - Bugün otomatik alarm yoktur. Haftalık okuma bir gelenektir, zamanlanmış iş değildir; unutulursa kimse uyarılmaz.
 - Fonksiyon günlüklerinin saklama süresi plana bağlıdır: doğrulanmadı. Süre 7 günden kısaysa haftalık tur satırları kaçırabilir.
