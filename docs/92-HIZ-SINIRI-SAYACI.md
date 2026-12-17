@@ -12,11 +12,11 @@ Kod: `supabase/functions/_shared/motion_edge_rate_limit.ts`, işlev `rateLimitRe
 - Sınır aşıldığında (`seconds > 0`) yazılan satır bu değildir; o durum 429 `rate_limited` yanıtıdır (satır 98-101) ve bu sayaca girmez.
 
 ## 2. Sınırlayıcıyı kullanan uçlar
-Dört uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı çağırır; yani satır yalnız doğrulanmış istekte yazılır. Beklenen karar: sınırlayıcı yokken istek devam eder; hiçbir uçta sınırlayıcı yüzünden reddedilmez (aynı veritabanı arızası sonraki adımda yine 503 verebilir, örnek `motion-check-membership/index.ts:80`).
+Dört uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı çağırır; yani satır yalnız doğrulanmış istekte yazılır. Beklenen karar: sınırlayıcı yokken istek devam eder; hiçbir uçta sınırlayıcı yüzünden reddedilmez (aynı veritabanı arızası sonraki adımda yine 503 verebilir, örnek `motion-check-membership/index.ts:105`).
 
 | Uç (günlükteki `endpoint`) | Fonksiyon | Çağrı yeri | Sınırlayıcı yokken | Sabitleyen test |
 |---|---|---|---|---|
-| `check-membership` | `motion-check-membership` | `index.ts:62-67` | devam eder | `store_rate_limit_test.ts:495`, `:540` |
+| `check-membership` | `motion-check-membership` | `index.ts:87-92` | devam eder | `store_rate_limit_test.ts:495`, `:540` |
 | `verify-purchase` | `motion-verify-purchase` | `index.ts:85-90` | devam eder | `store_rate_limit_test.ts:522` |
 | `offer-eligibility` | `motion-offer-eligibility` | `_shared/motion_offer_eligibility.ts:71-72` (bağlantı: `motion-offer-eligibility/index.ts:35-40`) | devam eder | `store_rate_limit_test.ts:1013` |
 | `delete-account` | `motion-delete-account` | `index.ts:72-77` | devam eder | `store_rate_limit_test.ts:1013` |
