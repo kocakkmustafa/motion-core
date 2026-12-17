@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (OST-061)
+
+- Additive: `MotionAccountString.weakPassword` (14 languages). When sign-up or "save new password" is refused with an `AuthException` whose `code` is `weak_password` (too short, too easy to guess, or found in a known leak), the account page shows it instead of the generic "could not complete" text. The server's raw message is never shown. Every other error keeps its text. The recovery form's local 8-character check is unchanged.
+
 ## Unreleased (OST-094)
 
 - Additive: `MotionAuthCallbackFailure` (expired, invalid, accessDenied, unknown), `classifyAuthCallbackFailure`, and `MotionAccountRuntime.callbackFailure` / `clearCallbackFailure()` publish the class of a failed auth-callback link (never the raw server text). Phases and the OST-059 path are unchanged.

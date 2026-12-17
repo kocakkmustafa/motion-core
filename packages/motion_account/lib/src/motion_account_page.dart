@@ -591,6 +591,10 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
       });
     } catch (error) {
       if (!mounted) return;
+      if (error is AuthException && error.code == 'weak_password') {
+        setState(() => _message = MotionAccountString.weakPassword);
+        return;
+      }
       setState(() {
         _message = error is MotionLocalCleanupPending
             ? MotionAccountString.cleanupPending
