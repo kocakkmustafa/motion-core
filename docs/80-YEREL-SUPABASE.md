@@ -57,5 +57,28 @@ Koşucu başlarken çağıranın ortamını temizler: `PG*` (örn. `PGHOSTADDR`,
 - Yükseltme provası (`upgrade`): 11 migration'a sıfırlama + `migration up` + 12/12 + SQL testleri ≈ 45 sn (yığın açıkken).
 - `supabase/seed.sql` yoktur; CLI "no files matched pattern" uyarısı verir, zararsızdır (`reset` zaten `--no-seed` ile çalışır).
 
+## Göç sırası kanıtı (O2-021)
+**Soru:** boş bir veritabanına bütün zinciri uygulamak ile "önceki sürüm"deki (kişisiz örnek satırlı) bir veritabanına kalan göçleri uygulamak aynı şemaya varır mı, donuk dört uygulamanın sözleşmesi bozulmadan? `upgrade` yalnız sürüm listesini ve SQL testlerini denetler; bu kanıt iki şemayı birebir karşılaştırır.
+
+```
+tools/migration_order/migration_order_proof.sh --out-dir <yeni-boş-dizin>
+```
+Aynı yerel yığını, aynı bekçileri (bağlı dizin, sabit portlar, colima soketi ya da `LOCAL_SUITE_DOCKER_SOCK`, `PG*`/`SUPABASE_*`/`DOCKER_*`/vekil temizliği) ve aynı tek yığın kilidini (`$TMPDIR/ostinato-motion-local-supabase.lock`) kullanır; çalışan bir yığın varsa `REJECT` verir, sonunda her durumda `supabase stop`. Uzak proje, canlı okuma, anahtar yok. Yük kuralı aynı: 1 dk yük > 30 iken başlatılmaz.
+
+**Önceki sürüm seçimi:** donuk dört uygulamanın (Choreia, Gravita, JabLab `5b15308`, Lissom `4145a04`) Core pinlerinin her biri `supabase/migrations/` altında aynı 11 dosyayı bilir; sonuncusu `20261029120000`. Bu, `upgrade`ın kullandığı ve 2026-12-01 canlı okumasındaki 11 kayıtla aynı sayıdır. Betik bunu her koşuda `git ls-tree <pin>` ile yeniden türetir (pinler başına son göçün en küçüğü); sabitten (`PREVIOUS_VERSION` in `migration_order_compare.py`) farklıysa kırmızı. Canlıdaki 11 kaydın içeriğinin bu 11 dosyayla aynı olduğu doğrulanmadı (canlı okuma bu işin dışında; yol haritası §2.3).
+
+| Adım | Ne yapılır |
+|---|---|
+| A · boş | `db reset --local --no-seed` → 20/20 göç; sürüm listesi, katalog envanteri, şema dökümü, `supabase/tests/*.sql` |
+| B · önceki sürüm | `db reset --version 20261029120000` → 11/11; envanter; `previous_version_sample.sql` (o sürümde var olan 7 `public` tablosunun hepsine ve `auth.users`a kişisiz satır: sabit `0a210000-…` UUID'ler, e-posta yok, özetler yer tutucu kelimelerin sha256'sı); parmak izi; `supabase migration up --local` → 20/20; parmak izi; envanter; döküm; SQL testleri |
+| Negatif kontrol | B'ye tek fazladan indeks; döküm ve envanter A'dan FARKLI çıkmalı (karşılaştırma kör değil) |
+| Sözleşme kapısı | `contract_check.py` çıktısı ve `tools/consumer_contract/*` + `test_consumer_contract.py` sha256'ları önce ve sonra aynı, iki çıkış kodu 0 |
+
+**Yeşil koşulları** (`migration_order_compare.py report`, `evidence.json` yazar): normalleştirilmiş `pg_dump --schema-only` farkı 0 satır (yorum, `SET`, `set_config` ve `\restrict` rastgele anahtarı atılır); katalog envanteri (`schema_inventory.sql`: şema, tablo/görünüm/dizi, sütun sırası ve türü, varsayılan, kısıt, indeks, politika, işlev imzası + kaynak md5 + `security definer`/`search_path`, tetikleyici, tablo/sütun/işlev/şema yetkileri, varsayılan yetkiler, eklenti) farkı 0; örnek satırlar kayıpsız (`auth.users` + 7 tablo, satır sayısı ve içerik md5'i aynı); önceki sürümün `public` tabloları, sütun türleri ve işlev imzaları sonda duruyor; donuk sunucu sözleşmesi (5 tablo, 1 RPC) hem önceki hem son sürümde var; SQL testleri iki yolda da tüm dosyalarda PASS; negatif kontrol görülüyor; sözleşme kapısı değişmedi. Çıkış kodları `run_local_suite.sh` ile aynı (0/1/2).
+
+**Testler:** `python3 -I -m unittest discover -s tools/migration_order -p 'test_*.py' -v` (Docker'sız: normalleştirme, envanter, eklemeli denetim, önceki sürüm türetimi, örnek kişisizliği ve kapsamı, rapordaki her kırmızı yol, bekçiler). `MIGRATION_ORDER_STACK=1` ile aynı komut yığın kanıtını da koşar. Test `tools/tests/` altında değildir (orası korunan kapı klasörü, docs/85); CI'ya bağlanması `ci.yml` değişikliği ister ve ayrı karardır.
+
+**Bilinen sınır:** iki yol aynı yerel Supabase sürümünün `auth`/`storage` tabanından başlar; platform şemasının canlıdaki sürümle aynı olduğu kanıtlanmaz. Göçlerin içindeki zamana bağlı değerler (ör. `created_at default now()` ile doldurulan eski satırlar) veri olduğu için karşılaştırmaya girmez. `pg_cron` yerelde kurulu değildir; zamanlama işlevleri iki yolda da yalnız tanımlanır.
+
 ## Taban testleri (053/054/083 bunların üstüne kurulur)
 `supabase/functions/tests/local/`: `membership_local_test.ts` (kimliksiz 401, satırsız hesap, mağaza çağrısı sayacı) ve `consent_request_local_test.ts` (veli izni isteği: 1 posta, 1 bekleyen satır). Üretim işleyicileri süreç içinde yerel gerçek yığına karşı koşar; mağaza ana makineleri sayaçlı saplamadır, başka dış ana makine hata verir.
