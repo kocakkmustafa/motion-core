@@ -15,6 +15,10 @@ import {
   evaluateMembership,
   type MembershipRow,
 } from "../_shared/motion_membership_rows.ts";
+import {
+  authLookupStatus,
+  classifyAuthLookup,
+} from "../_shared/motion_auth_lookup.ts";
 import { recommendedMinVersion } from "../_shared/motion_recommended_version.ts";
 import { reviewGrantIsActive } from "../_shared/motion_review_access.ts";
 import { motionPlusTrialUsed } from "../_shared/motion_trial_ledger.ts";
@@ -51,10 +55,31 @@ Deno.serve(async (request: Request) => {
   const auth = createClient(url, publishable, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-  const { data, error: authError } = await auth.auth.getUser(
-    authorization.slice("Bearer ".length),
-  );
-  if (authError || !data.user) return response("unauthorized", 401);
+  let lookup: Awaited<ReturnType<typeof auth.auth.getUser>>;
+  try {
+    lookup = await auth.auth.getUser(authorization.slice("Bearer ".length));
+  } catch {
+    // Auth did not answer at all: not a verdict on the token.
+    console.error(JSON.stringify({
+      event: "motion_auth_lookup_unavailable",
+      endpoint: "check-membership",
+      status: null,
+      threw: true,
+    }));
+    return response("server_unavailable", 503);
+  }
+  const { data, error: authError } = lookup;
+  const outcome = classifyAuthLookup(data?.user, authError);
+  if (outcome === "unavailable") {
+    console.error(JSON.stringify({
+      event: "motion_auth_lookup_unavailable",
+      endpoint: "check-membership",
+      status: authLookupStatus(authError),
+      threw: false,
+    }));
+    return response("server_unavailable", 503);
+  }
+  if (outcome !== "ok" || !data.user) return response("unauthorized", 401);
   const admin = createClient(url, serviceKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
