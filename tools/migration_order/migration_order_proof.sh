@@ -14,11 +14,16 @@
 #   5. path B: db reset --version <previous>; versions; inventory; synthetic
 #      sample; fingerprint; migration up; versions; fingerprint; inventory;
 #      dump; supabase/tests/*.sql
-#   6. negative control: one extra index on B, inventory + dump again
+#      (the sample is removed after its second fingerprint, before the tests)
+#   6. negative controls: one extra index, then one extra grant on B; each
+#      must change both the inventory and the dump
 #   7. consumer contract gate output + file hashes (after)
 #   8. migration_order_compare.py report -> PASS/FAIL lines, evidence.json
 # Exit codes: 0 pass | 1 a step or check failed | 2 guard rejection (before
-# any docker/supabase/psql call, or after one `supabase status`).
+# any docker/supabase/psql call, or after one `supabase status`) | 130/143
+# interrupted. Every tool call is wrapped so a tool's own exit code never
+# leaks out. The shared-machine load rule (docs/80: no start while the
+# 1-minute load is above 30) is the operator's; the script does not read it.
 # The same guards as run_local_suite.sh: no linked checkout, config ports
 # pinned, local colima socket (or LOCAL_SUITE_DOCKER_SOCK), PG*/SUPABASE_*/
 # DOCKER_*/proxy variables scrubbed, the shared single-stack lock, and a
@@ -81,7 +86,7 @@ done
 PROJECT_ID="$(sed -n 's/^project_id *= *"\([A-Za-z0-9_.-]*\)".*/\1/p' "$ROOT/supabase/config.toml" | head -1)"
 [ -n "$PROJECT_ID" ] || reject "supabase/config.toml has no plain project_id"
 DB_CONTAINER="supabase_db_$PROJECT_ID"
-for tool in supabase docker psql python3 git; do
+for tool in supabase docker psql python3 git shasum xargs; do
   command -v "$tool" >/dev/null 2>&1 || reject "required free tool missing: $tool"
 done
 for _v in $(compgen -e); do
@@ -164,7 +169,9 @@ sql_tests() { # <file>: PASS/FAIL per supabase/tests/*.sql file
 contract() { # <file>: gate output + hashes of the gate's files
   local rc=0
   (cd "$ROOT" && python3 -I tools/consumer_contract/contract_check.py) >"$1" 2>&1 || rc=$?
-  (cd "$ROOT" && shasum -a 256 tools/consumer_contract/* tools/tests/test_consumer_contract.py) >>"$1"
+  # tracked files only (a local __pycache__ directory is not part of the gate)
+  (cd "$ROOT" && git ls-files -z tools/consumer_contract tools/tests/test_consumer_contract.py |
+    xargs -0 shasum -a 256) >>"$1" || fail "cannot hash the consumer contract files"
   printf '%s ' "$rc" >>"$OUT/contract-rc.txt"
   return 0
 }
@@ -175,7 +182,9 @@ echo "== 1 consumer contract gate (before)"
 contract "$OUT/contract-before.txt"
 
 echo "== 2 previous version from the frozen pins"
-python3 -I "$SELF_DIR/migration_order_compare.py" previous-version --root "$ROOT" | tee "$OUT/previous-version.txt"
+python3 -I "$SELF_DIR/migration_order_compare.py" previous-version --root "$ROOT" >"$OUT/previous-version.txt" 2>&1 ||
+  { cat "$OUT/previous-version.txt"; fail "previous version could not be derived from the frozen pins"; }
+cat "$OUT/previous-version.txt"
 PREV="$(sed -n 's/^PASS  previous version \([0-9]\{14\}\) .*/\1/p' "$OUT/previous-version.txt")"
 [ -n "$PREV" ] || fail "previous version could not be derived"
 
@@ -188,35 +197,48 @@ logged up in_root supabase start -x "$EXCLUDED_SERVICES" || fail "supabase start
 
 echo "== 4 path A: empty database -> every migration"
 logged a-reset in_root supabase db reset --local --no-seed || fail "path A: db reset (see logs/a-reset.log)"
-versions "$OUT/a-versions.txt"
-inventory "$OUT/a-inventory.txt"
-dump "$OUT/a-dump.sql"
+versions "$OUT/a-versions.txt" || fail "path A: cannot read applied versions"
+inventory "$OUT/a-inventory.txt" || fail "path A: inventory query failed"
+dump "$OUT/a-dump.sql" || fail "path A: pg_dump failed"
 sql_tests "$OUT/a-sql-tests.txt" || echo "      (path A sql tests not all PASS; the report fails)"
 
 echo "== 5 path B: previous version $PREV + synthetic sample -> remaining migrations"
 logged b-reset in_root supabase db reset --local --no-seed --version "$PREV" || fail "path B: db reset --version (see logs/b-reset.log)"
-versions "$OUT/b-prev-versions.txt"
-inventory "$OUT/b-prev-inventory.txt"
+versions "$OUT/b-prev-versions.txt" || fail "path B: cannot read applied versions"
+inventory "$OUT/b-prev-inventory.txt" || fail "path B: inventory query failed (previous version)"
 logged b-sample psql "$DB_ADMIN" -X -q -v ON_ERROR_STOP=1 -f "$SELF_DIR/previous_version_sample.sql" || fail "path B: sample load (see logs/b-sample.log)"
-psql "$DB_ADMIN" -X -A -t -v ON_ERROR_STOP=1 -f "$SELF_DIR/sample_fingerprint.sql" >"$OUT/b-sample-before.txt"
+psql "$DB_ADMIN" -X -A -t -v ON_ERROR_STOP=1 -f "$SELF_DIR/sample_fingerprint.sql" >"$OUT/b-sample-before.txt" ||
+  fail "path B: sample fingerprint failed (before)"
 logged b-up in_root supabase migration up --local || fail "path B: migration up (see logs/b-up.log)"
-versions "$OUT/b-versions.txt"
-psql "$DB_ADMIN" -X -A -t -v ON_ERROR_STOP=1 -f "$SELF_DIR/sample_fingerprint.sql" >"$OUT/b-sample-after.txt"
+versions "$OUT/b-versions.txt" || fail "path B: cannot read applied versions (after migration up)"
+psql "$DB_ADMIN" -X -A -t -v ON_ERROR_STOP=1 -f "$SELF_DIR/sample_fingerprint.sql" >"$OUT/b-sample-after.txt" ||
+  fail "path B: sample fingerprint failed (after)"
 # The sample rows are data, not schema: the dump is schema-only and the
 # inventory reads the catalog only, so they do not enter the comparison.
-inventory "$OUT/b-inventory.txt"
-dump "$OUT/b-dump.sql"
+inventory "$OUT/b-inventory.txt" || fail "path B: inventory query failed"
+dump "$OUT/b-dump.sql" || fail "path B: pg_dump failed"
+# The SQL tests assume tables without foreign rows (e.g. they count rows as
+# the table owner, or purge stale declarations): remove the sample first and
+# prove nothing is left, so the tests see the same start as on path A.
+psql "$DB_ADMIN" -X -A -t -q -v ON_ERROR_STOP=1 -f "$SELF_DIR/previous_version_sample_cleanup.sql" \
+  >"$OUT/b-sample-cleanup.txt" 2>"$OUT/logs/b-sample-cleanup.log" ||
+  fail "path B: sample cleanup failed (see logs/b-sample-cleanup.log)"
 sql_tests "$OUT/b-sql-tests.txt" || echo "      (path B sql tests not all PASS; the report fails)"
 
-echo "== 6 negative control: one extra index on B must be seen"
+echo "== 6 negative controls: one extra index, then one extra grant on B must each be seen"
 psql "$DB_ADMIN" -X -q -v ON_ERROR_STOP=1 \
   -c 'create index o2021_negative_control_idx on public.motion_profiles (display_name)' >/dev/null ||
   fail "negative control: index not created"
-inventory "$OUT/b-negative-inventory.txt"
-dump "$OUT/b-negative-dump.sql"
+inventory "$OUT/b-negative-inventory.txt" || fail "negative control: inventory query failed"
+dump "$OUT/b-negative-dump.sql" || fail "negative control: pg_dump failed"
+psql "$DB_ADMIN" -X -q -v ON_ERROR_STOP=1 \
+  -c 'grant select on public.motion_profiles to anon' >/dev/null ||
+  fail "negative control: grant not applied"
+inventory "$OUT/b-negative2-inventory.txt" || fail "negative control 2: inventory query failed"
+dump "$OUT/b-negative2-dump.sql" || fail "negative control 2: pg_dump failed"
 
 echo "== 7 consumer contract gate (after)"
 contract "$OUT/contract-after.txt"
 
 echo "== 8 report"
-python3 -I "$SELF_DIR/migration_order_compare.py" report --root "$ROOT" --out-dir "$OUT"
+python3 -I "$SELF_DIR/migration_order_compare.py" report --root "$ROOT" --out-dir "$OUT" || exit 1

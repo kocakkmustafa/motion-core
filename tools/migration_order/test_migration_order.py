@@ -32,6 +32,9 @@ INV = [
     "column|public.t.0002 name|text notnull=false default=- identity= generated= collation=-",
     "function|public.f(p uuid)|kind=f returns=boolean lang=sql secdef=true volatile=s strict=false config=search_path= owner=postgres src_md5=x",
     "acl|relation public.t|postgres=arwdDxtm/postgres",
+    "acl|function public.f(p uuid)|authenticated=X/postgres,postgres=X/postgres",
+    "function|public.internal(p uuid)|kind=f returns=void",
+    "acl|function public.internal(p uuid)|postgres=X/postgres,service_role=X/postgres",
     "policy|public.t.own|PERMISSIVE SELECT to authenticated using (id = auth.uid()) check -",
     "relation|auth.users|kind=r rls=true force_rls=false owner=supabase_auth_admin",
 ]
@@ -59,7 +62,7 @@ class NormalizeDump(unittest.TestCase):
 class Inventory(unittest.TestCase):
     def test_counts_by_kind_and_schema(self):
         self.assertEqual(moc.inventory_counts(INV, "public"),
-                         {"acl": 1, "column": 2, "function": 1, "policy": 1, "relation": 1})
+                         {"acl": 3, "column": 2, "function": 2, "policy": 1, "relation": 1})
         self.assertEqual(moc.inventory_counts(INV)["relation"], 2)
 
     def test_additive_ok_when_only_added(self):
@@ -74,7 +77,24 @@ class Inventory(unittest.TestCase):
         probs = moc.additive_problems(INV, final)
         self.assertIn("column public.t.name is gone", probs)
         self.assertIn("column public.t.id changed type uuid -> text", probs)
-        self.assertIn("function public.f(p uuid) is gone (signature changed or dropped)", probs)
+        self.assertIn("client-callable function public.f(p uuid) is gone (signature changed or dropped)", probs)
+
+    def test_server_only_function_may_change_signature(self):
+        final = [l.replace("internal(p uuid)", "internal(p uuid, q text)") for l in INV]
+        self.assertEqual(moc.additive_problems(INV, final), [])
+
+    def test_client_callable_detection(self):
+        self.assertEqual(moc.client_callable_functions(INV), ["public.f(p uuid)"])
+        extra = ["acl|function public.g()|-", "acl|function public.h()|=X/postgres,postgres=X/postgres",
+                 "acl|function public.k()|anon=X*/postgres", "acl|function public.m()|postgres=X/postgres"]
+        self.assertEqual(moc.client_callable_functions(INV + extra),
+                         ["public.f(p uuid)", "public.g()", "public.h()", "public.k()"])
+
+    def test_additive_sees_not_null_tightening_but_allows_widening(self):
+        tight = [l.replace("text notnull=false", "text notnull=true") for l in INV]
+        self.assertEqual(moc.additive_problems(INV, tight), ["column public.t.name became NOT NULL (old writers may fail)"])
+        wide = [l.replace("uuid notnull=true", "uuid notnull=false") for l in INV]
+        self.assertEqual(moc.additive_problems(INV, wide), [])
 
     def test_additive_sees_dropped_table(self):
         final = [l for l in INV if not l.startswith(("relation|public.t", "column|public.t"))]
@@ -93,6 +113,26 @@ class PreviousVersion(unittest.TestCase):
         self.assertEqual(version, moc.PREVIOUS_VERSION)
         manifest = json.loads((ROOT / "tools/consumer_contract/frozen_consumers.v1.json").read_text(encoding="utf-8"))
         self.assertEqual(sorted(per_pin), sorted(a["app"] for a in manifest["frozen"]))
+
+    def test_pin_content_mismatch_is_red(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = Path(tmp) / "clone"
+            subprocess.run(["git", "clone", "-q", "--no-checkout", str(ROOT), str(clone)], check=True)
+            subprocess.run(["git", "-C", str(clone), "checkout", "-q", "HEAD", "--", "supabase/migrations",
+                            "tools/consumer_contract/frozen_consumers.v1.json"], check=True)
+            first = sorted((clone / "supabase/migrations").glob("*.sql"))[0]
+            first.write_text(first.read_text(encoding="utf-8") + "\n-- edited after the pin\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "differ from this tree"):
+                moc.derive_previous_version(clone)
+
+    def test_missing_pin_object_names_the_fix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "tools/consumer_contract").mkdir(parents=True)
+            (Path(tmp) / "tools/consumer_contract/frozen_consumers.v1.json").write_text(
+                json.dumps({"frozen": [{"app": "x", "pin": "1" * 40}]}), encoding="utf-8")
+            subprocess.run(["git", "init", "-q", tmp], check=True)
+            with self.assertRaisesRegex(ValueError, "fetch-depth: 0"):
+                moc.derive_previous_version(Path(tmp))
 
     def test_previous_version_is_a_prefix_of_the_tree(self):
         files = moc.migration_versions(ROOT)
@@ -140,6 +180,9 @@ def _good_out_dir(d: Path) -> None:
     for name in ("a-inventory.txt", "b-inventory.txt", "b-prev-inventory.txt"):
         _write(d, name, "\n".join(inv) + "\n")
     _write(d, "b-negative-inventory.txt", "\n".join(inv + ["index|public.o|CREATE INDEX o"]) + "\n")
+    _write(d, "b-negative2-inventory.txt", "\n".join(inv + ["index|public.o|CREATE INDEX o", "acl|relation public.z|anon=r/postgres"]) + "\n")
+    _write(d, "b-negative2-dump.sql", dump + "CREATE INDEX o ON public.t USING btree (id);\nGRANT SELECT ON TABLE public.t TO anon;\n")
+    _write(d, "b-sample-cleanup.txt", "left|0\n")
     fp = "\n".join(f"fp|t{i}|1|abc" for i in range(8)) + "\n"
     _write(d, "b-sample-before.txt", fp)
     _write(d, "b-sample-after.txt", fp)
@@ -187,7 +230,17 @@ class Report(unittest.TestCase):
     def test_blind_negative_control_is_red(self):
         rc, out = self.run_report(lambda d: _write(d, "b-negative-dump.sql", (d / "a-dump.sql").read_text()))
         self.assertEqual(rc, 1)
-        self.assertIn("FAIL  negative control", out)
+        self.assertIn("FAIL  negative control (one extra index)", out)
+
+    def test_second_control_only_seen_through_first_is_red(self):
+        rc, out = self.run_report(lambda d: _write(d, "b-negative2-dump.sql", (d / "b-negative-dump.sql").read_text()))
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL  negative control (one extra grant)", out)
+
+    def test_sample_left_before_tests_is_red(self):
+        rc, out = self.run_report(lambda d: _write(d, "b-sample-cleanup.txt", "left|3\n"))
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL  sample removed before the SQL tests", out)
 
     def test_lost_sample_row_is_red(self):
         rc, out = self.run_report(lambda d: _write(d, "b-sample-after.txt", "fp|t0|0|-\n"))
@@ -245,7 +298,7 @@ class Guards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             r = self.run_script("--out-dir", tmp, env={"LOCAL_SUITE_DOCKER_SOCK": "tcp://example.invalid:2375"})
             self.assertEqual(r.returncode, 2)
-            self.assertIn("docker socket", r.stderr)
+            self.assertIn("REJECT", r.stderr)
 
     def test_no_remote_or_destructive_flags_in_script(self):
         text = self.SCRIPT.read_text(encoding="utf-8")

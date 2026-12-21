@@ -110,7 +110,7 @@ def _columns(inv: dict[str, dict[str, str]], schema: str) -> dict[tuple[str, str
         if name == "(dropped)" or not rel_and_num.startswith(schema + "."):
             continue
         table = rel_and_num.rsplit(".", 1)[0]
-        out[(table, name)] = val.split(" notnull=")[0]
+        out[(table, name)] = val.split(" default=")[0]  # "<type> notnull=<bool>"
     return out
 
 
@@ -125,12 +125,41 @@ def additive_problems(prev: list[str], final: list[str], schema: str = "public")
     for (table, col), typ in sorted(_columns(p, schema).items()):
         if (table, col) not in fcols:
             problems.append(f"column {table}.{col} is gone")
-        elif fcols[(table, col)] != typ:
-            problems.append(f"column {table}.{col} changed type {typ} -> {fcols[(table, col)]}")
-    for ident in sorted(p.get("function", {})):
-        if ident.startswith(schema + ".") and ident not in f.get("function", {}):
-            problems.append(f"function {ident} is gone (signature changed or dropped)")
+        else:
+            (ptype, _, pnn), (ftype, _, fnn) = typ.partition(" notnull="), fcols[(table, col)].partition(" notnull=")
+            if ftype != ptype:
+                problems.append(f"column {table}.{col} changed type {ptype} -> {ftype}")
+            if pnn == "false" and fnn == "true":
+                problems.append(f"column {table}.{col} became NOT NULL (old writers may fail)")
+    for ident in client_callable_functions(prev, schema):
+        if ident not in f.get("function", {}):
+            problems.append(f"client-callable function {ident} is gone (signature changed or dropped)")
     return problems
+
+
+# An ACL item that lets a client role (or everyone) execute: "anon=X/...",
+# "authenticated=X/...", or the PUBLIC form "=X/...".
+_CLIENT_EXECUTE = re.compile(r"(?:^|,)(?:anon|authenticated)?=[A-Za-z*]*X")
+
+
+def client_callable_functions(inv_lines: list[str], schema: str = "public") -> list[str]:
+    """Functions of `schema` that anon/authenticated/PUBLIC may execute.
+
+    Only these are part of what a frozen client can call. A server-only
+    function (execute revoked from the client roles) may change its
+    signature in a later migration, as 20261117100000 does with
+    motion_store_age_declaration; its callers are in the same migrations,
+    and the A == B comparison still covers its final form."""
+    inv = _parse(inv_lines)
+    out = []
+    for ident, acl in inv.get("acl", {}).items():
+        if not ident.startswith("function "):
+            continue
+        fn = ident.split(" ", 1)[1]
+        # A NULL proacl ("-") means the default: PUBLIC may execute.
+        if fn.startswith(schema + ".") and (acl == "-" or _CLIENT_EXECUTE.search(acl)):
+            out.append(fn)
+    return sorted(out)
 
 
 def server_contract_problems(final: list[str], contract: dict, schema: str = "public") -> list[str]:
@@ -152,25 +181,48 @@ def migration_versions(root: Path) -> list[str]:
     return [n[:14] for n in names]
 
 
+def _git(root: Path, *args: str) -> str:
+    r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise ValueError(f"git {' '.join(args[:2])} failed ({r.stderr.strip()[:200]}); "
+                         "the frozen pins must be in the clone (CI: actions/checkout with fetch-depth: 0)")
+    return r.stdout
+
+
 def derive_previous_version(root: Path) -> tuple[str, dict[str, str]]:
-    """Last migration known to every frozen pin (min over pins of the pin's max)."""
+    """Last migration known to every frozen pin (min over pins of the pin's max).
+
+    Also requires that each pin's migration files up to that version are
+    byte-identical (same git blob) to the files in this tree, so path B
+    applies exactly what the frozen apps were built against."""
     manifest = json.loads((root / "tools/consumer_contract/frozen_consumers.v1.json").read_text(encoding="utf-8"))
     per_pin: dict[str, str] = {}
+    pin_blobs: dict[str, dict[str, str]] = {}
     for app in manifest["frozen"]:
         pin = app["pin"]
         if not re.fullmatch(r"[0-9a-f]{40}", pin):
             raise ValueError(f"bad pin for {app.get('app')}")
-        out = subprocess.run(
-            ["git", "-C", str(root), "ls-tree", "--name-only", pin, "supabase/migrations/"],
-            check=True, capture_output=True, text=True,
-        ).stdout.split()
-        versions = sorted(Path(n).name[:14] for n in out if MIGRATION_RE.match(Path(n).name))
-        if not versions:
+        blobs = {}
+        for line in _git(root, "ls-tree", pin, "supabase/migrations/").splitlines():
+            meta, _, path = line.partition("\t")
+            name = Path(path).name
+            if MIGRATION_RE.match(name):
+                blobs[name] = meta.split()[2]
+        if not blobs:
             raise ValueError(f"pin {pin} has no migrations")
-        per_pin[app["app"]] = versions[-1]
+        per_pin[app["app"]] = max(blobs)[:14]
+        pin_blobs[app["app"]] = blobs
     if not per_pin:
         raise ValueError("no frozen apps in the manifest")
-    return min(per_pin.values()), per_pin
+    version = min(per_pin.values())
+    tree = sorted(p.name for p in (root / "supabase" / "migrations").glob("*.sql") if p.name[:14] <= version)
+    tree_blobs = dict(zip(tree, _git(root, "hash-object", *[f"supabase/migrations/{n}" for n in tree]).split())) if tree else {}
+    for app, blobs in sorted(pin_blobs.items()):
+        known = {n: b for n, b in blobs.items() if n[:14] <= version}
+        if known != tree_blobs:
+            raise ValueError(f"pin of {app}: migrations up to {version} differ from this tree "
+                             f"(names or content); path B would not apply what the frozen app knows")
+    return version, per_pin
 
 
 def _fingerprint(path: Path) -> list[str]:
@@ -217,23 +269,37 @@ def report(out_dir: Path, root: Path) -> int:
     fp_before, fp_after = _fingerprint(out_dir / "b-sample-before.txt"), _fingerprint(out_dir / "b-sample-after.txt")
     rows = sum(int(l.split("|")[2]) for l in fp_before) if fp_before else 0
     ev["sample"] = {"tables": len(fp_before), "rows": rows, "fingerprint_equal": fp_before == fp_after}
+    cleaned = read_lines(out_dir / "b-sample-cleanup.txt")
+    ev["sample"]["left_after_cleanup"] = cleaned
     check(len(fp_before) >= 8 and all(l.split("|")[2] != "0" for l in fp_before) and fp_before == fp_after,
           f"sample survives the remaining migrations: {len(fp_before)} tables, {rows} rows, fingerprint equal")
+    check(cleaned == ["left|0"], f"sample removed before the SQL tests (rows left: {cleaned})")
 
     prev_inv = read_lines(out_dir / "b-prev-inventory.txt")
     probs = additive_problems(prev_inv, inv_b)
     ev["additive_problems"] = probs
-    check(bool(prev_inv) and not probs, f"previous-version public schema kept (tables, column types, function signatures): {len(probs)} lost")
+    ev["client_callable_functions_previous"] = client_callable_functions(prev_inv)
+    check(bool(prev_inv) and bool(ev["client_callable_functions_previous"]) and not probs,
+          f"previous-version public schema kept (tables, column types, no new NOT NULL, "
+          f"{len(ev['client_callable_functions_previous'])} client-callable function signatures): {len(probs)} lost"
+          + (f": {probs}" if probs else ""))
     contract = json.loads((root / "tools/consumer_contract/frozen_consumers.v1.json").read_text(encoding="utf-8"))["server_contract"]
     for label, inv in (("previous", prev_inv), ("final", inv_b)):
         probs = server_contract_problems(inv, contract)
         check(not probs, f"frozen server contract present at {label} version ({len(contract['tables'])} tables, {len(contract['rpcs'])} rpc)" + (f": {probs}" if probs else ""))
 
-    neg_dump = normalize_dump((out_dir / "b-negative-dump.sql").read_text(encoding="utf-8"))
-    neg_inv = read_lines(out_dir / "b-negative-inventory.txt")
-    n_dump, n_inv = changed_line_count(diff(dump_a, neg_dump, "a", "neg")), changed_line_count(diff(inv_a, neg_inv, "a", "neg"))
-    ev["negative_control"] = {"dump_changed_lines": n_dump, "inventory_changed_lines": n_inv}
-    check(n_dump > 0 and n_inv > 0, f"negative control (one extra index) is seen: dump {n_dump}, inventory {n_inv} changed lines")
+    ev["negative_control"] = {}
+    prev_dump, prev_inv = dump_a, inv_a
+    for stem, what in (("b-negative", "one extra index"), ("b-negative2", "one extra grant")):
+        neg_dump = normalize_dump((out_dir / f"{stem}-dump.sql").read_text(encoding="utf-8"))
+        neg_inv = read_lines(out_dir / f"{stem}-inventory.txt")
+        # Each control is compared with the state just before it, so the
+        # second one is seen on its own, not through the first.
+        n_dump = changed_line_count(diff(prev_dump, neg_dump, "before", stem))
+        n_inv = changed_line_count(diff(prev_inv, neg_inv, "before", stem))
+        ev["negative_control"][what] = {"dump_changed_lines": n_dump, "inventory_changed_lines": n_inv}
+        check(n_dump > 0 and n_inv > 0, f"negative control ({what}) is seen: dump {n_dump}, inventory {n_inv} changed lines")
+        prev_dump, prev_inv = neg_dump, neg_inv
 
     n_tests = len(list((root / "supabase" / "tests").glob("*.sql")))
     for name in ("a-sql-tests.txt", "b-sql-tests.txt"):

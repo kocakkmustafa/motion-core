@@ -28,7 +28,7 @@ insert into public.motion_profiles (user_id, display_name, created_at, updated_a
 
 insert into public.motion_age_declarations (user_id, birth_year_month, country, policy_version, declared_at) values
   ('0a210000-0000-4000-8000-000000000001', '1990-05', 'TR', 'sample-v1', '2026-10-01 10:00:00+00'),
-  ('0a210000-0000-4000-8000-000000000002', '2014-03', 'US', 'sample-v1', '2026-10-02 10:00:00+00');
+  ('0a210000-0000-4000-8000-000000000002', '2011-06', 'TR', 'sample-v1', '2026-10-02 10:00:00+00');
 
 -- A pending and an approved e-mail-link consent (the status set before the
 -- 20261117 migration widens it).
