@@ -120,7 +120,7 @@ Answers carry `Cache-Control: no-store`. Logs contain no user id, device id, les
 
 A **record** in an answer is `{courseId, lessonId, generation, deleted, versionTag, seq, deviceId, format, payload}`.
 
-`pull` answers `{records, next}`; `next` is a key, or `null` on the last page. `push` answers `{results}`, each `{operationId, outcome, …}` with `outcome` from the table below. An error answer is `{error: <code>}`.
+`pull` answers `{records, next}`; `next` is a key, or `null` on the last page. `push` answers `{results}`, each `{operationId, outcome}` with `outcome` from the table below, plus `versionTag` and `seq` for `applied`, `record` for `conflict`, `reason` for `refused`. An error answer is `{error: <code>}`.
 
 | Answer to one operation | Meaning | Phone does |
 |---|---|---|
@@ -149,7 +149,7 @@ The order is part of the contract, because another order gives other answers.
 3. The stored tag equals the tag of this operation: a repeat, `applied`. This comes before every limit, so a repeat of the write that filled the account is not refused.
 4. The stored tag differs from `baseTag`, or exactly one of the two is missing: `conflict`. Before any `conflict` with `null`, Auth is asked again: refused is 401, unreachable is 503.
 5. Deletion period (section 3.5).
-6. A format older than the stored one (section 3.6), only with `deleted = false`: `newer_record`.
+6. A format older than that of a stored live record of the same generation (section 3.6), only with `deleted = false`: `newer_record`.
 7. Limits (section 3.8).
 8. Write. Without a row: insert. With a row: one update with `where user_id = … and course_id = … and lesson_id = … and version_tag = <baseTag>`.
 9. The insert meets an existing row (23505) or the update changes no row: start again at 2, at most three times, then 503.
@@ -187,7 +187,7 @@ A lesson restarts only with a higher generation. A deletion carries no payload.
 - Format above N: `format_unsupported`. Nothing is stored or cut down; the phone keeps the record. So the server learns a format before an app that writes it is released.
 - Format below that of the stored live record of the same generation: `newer_record`. An old app cannot erase fields it does not know. A restart with a higher generation is a new record and is accepted.
 - A deletion has no payload, so an old app can always delete, and so can an app newer than the server.
-- `pull` may return a format the phone does not know. The phone then leaves its own record alone and sends nothing for that lesson except a deletion.
+- `pull` or a `conflict` may return a format the phone does not know. The phone then leaves its own record alone and sends nothing for that lesson except a deletion.
 - The exact field names are fixed by one shared example file from O2-085-T1, used by the tests of both sides.
 
 ### 3.7 Age and consent
@@ -293,7 +293,7 @@ The frozen apps (Choreia, Gravita, JabLab, Lissom) are not touched: no existing 
 | 15 | Account above 1,000 rows (made by hand): existing rows can still be written and pulled (L) | an account locks itself out |
 | 16 | Format N+1 with a field the server does not know: `format_unsupported`, not `invalid`; lower format over a newer live one: `newer_record`; row unchanged. Deletion in a lower format and in N+1: `applied` | fields lost by an old server or app, or an old app cannot delete |
 | 17 | Unknown field, doubled key, fraction, out of range, 257 devices, wrong course prefix, wrong lesson pattern: nothing of it is stored | free storage for anything |
-| 18 | One over each limit: record, account total, 26 operations, body; same lesson twice. 25 full records fit in one request | limits off by one or in conflict |
+| 18 | One over each limit: record, account total, 26 operations, body; same lesson twice. 25 full records fit in one request. A size or range refusal by the database (22001, 23514) is `invalid` for that operation, the others are stored | limits off by one or in conflict |
 | 19 | Batch with one good, one old, one invalid operation: three answers in order, only the good one stored | one bad operation blocks the queue |
 | 20 | 503 after some operations were stored, then the same request: all `applied`, no second write | doubled or lost work |
 | 21 | Shortened database answer: 503. 101 and 1,001 records over pages: none missing, none twice, marks included (L) | a part is shown as everything |
@@ -302,6 +302,8 @@ The frozen apps (Choreia, Gravita, JabLab, Lissom) are not touched: no existing 
 | 24 | Rate limit reached: 429 for this account, not for another (L) | one person blocks others |
 | 25 | Logs and errors searched for the ids and payload used in the test | personal data in logs |
 | 26 | Shared example file from O2-085-T1 accepted and returned equal in value | phone and server disagree on names |
+
+Setting aside a single operation that is too large is the phone's side and is tested in O2-086.
 
 Tests 10 and 11 need a pause point that only tests can set. For 2, 5, 10 and 11 the pull request also shows the test going red against a deliberately broken version; a race test that never races would otherwise stay green.
 
