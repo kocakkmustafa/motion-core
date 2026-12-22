@@ -1,0 +1,689 @@
+// O2-052 (OST-056 / OST-189): whose right is it? A deleted account, a new
+// account on the same device or store account, and the real owner. Whole
+// journeys through the production handlers (purchase, membership, deletion,
+// Google push) against a small in-memory project that keeps the rules the
+// database keeps:
+//   * motion_entitlements: primary key (user, app, store, product), unique
+//     (store, original_transaction_id), user reference with delete cascade;
+//   * a deletion leaves a receipt (SHA-256 of the account id) and ends the
+//     account's session;
+//   * an update or read outside this small surface answers 500, so a new query
+//     in a handler makes these tests red instead of silently passing.
+// The real database is covered by local/entitlement_owner_local_test.ts. The
+// single rules (scope, receipt answers, 409 for a second account) are in
+// _shared/motion_ostinato_restore_test.ts and
+// local/restore_after_deletion_local_test.ts and are not repeated here.
+// Only Google purchases: an Apple answer is signed by Apple, so those journeys
+// need the store sandbox.
+import { fixtureGoogleServiceAccount, loadHandler } from "./local/support.ts";
+
+const DAY = 24 * 3600 * 1000;
+const PRODUCT = "ostinato_individual";
+const AUDIENCE = "https://push.example.invalid";
+const PUSH_ACCOUNT = "push@fixture.iam.gserviceaccount.com";
+
+function same(actual: unknown, expected: unknown, label: string) {
+  const a = JSON.stringify(actual);
+  const e = JSON.stringify(expected);
+  if (a !== e) throw new Error(`${label}: expected ${e}, got ${a}`);
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
+  );
+  return Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function b64url(value: string | Uint8Array): string {
+  const bytes = typeof value === "string"
+    ? new TextEncoder().encode(value)
+    : value;
+  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-")
+    .replaceAll("/", "_").replaceAll("=", "");
+}
+
+// ------------------------------------------------------ the in-memory project
+type Row = Record<string, string>;
+type Account = { id: string; marker: string; token: string };
+type Purchase = {
+  marker: string;
+  productId: string;
+  state: string;
+  expiryTime: string;
+};
+
+let live = new Map<string, Account>(); // by session token
+let receipts = new Set<string>();
+let rows: Row[] = [];
+let ledger: Row[] = [];
+/** What Google Play answers per purchase token; no entry = 404. */
+let play = new Map<string, Purchase>();
+let playLookups = 0;
+/** Runs once inside the next Play lookup: something happens meanwhile. */
+let meanwhile: (() => Promise<void>) | null = null;
+let deletionFault = false;
+let unexpected: string[] = [];
+
+function reset() {
+  live = new Map();
+  receipts = new Set();
+  rows = [];
+  ledger = [];
+  play = new Map();
+  playLookups = 0;
+  meanwhile = null;
+  deletionFault = false;
+  unexpected = [];
+}
+
+async function signUp(): Promise<Account> {
+  const id = crypto.randomUUID();
+  const account = { id, marker: await sha256Hex(id), token: `session-${id}` };
+  live.set(account.token, account);
+  return account;
+}
+
+function buys(account: Account, productId = PRODUCT): string {
+  const token = `play-${crypto.randomUUID()}`;
+  play.set(token, {
+    marker: account.marker,
+    productId,
+    state: "SUBSCRIPTION_STATE_ACTIVE",
+    expiryTime: new Date(Date.now() + 7 * DAY).toISOString(),
+  });
+  return token;
+}
+
+function isLive(userId: string): boolean {
+  return [...live.values()].some((account) => account.id === userId);
+}
+
+function databaseError(code: string): Response {
+  return Response.json({ code, message: "constraint" }, { status: 409 });
+}
+
+const CONTROL_PARAMS = ["select", "order", "limit", "on_conflict", "columns"];
+
+function filterOf(url: URL): (row: Row) => boolean {
+  const tests: ((row: Row) => boolean)[] = [];
+  for (const [column, raw] of url.searchParams) {
+    if (CONTROL_PARAMS.includes(column)) continue;
+    const dot = raw.indexOf(".");
+    const operator = raw.slice(0, dot);
+    const value = raw.slice(dot + 1);
+    if (operator === "eq") tests.push((row) => row[column] === value);
+    else if (operator === "in") {
+      const wanted = value.slice(1, -1).split(",");
+      tests.push((row) => wanted.includes(row[column]));
+    } else if (operator === "gte") {
+      tests.push((row) => Date.parse(row[column]) >= Date.parse(value));
+    } else throw new Error(`filter ${column}=${raw}`);
+  }
+  return (row) => tests.every((test) => test(row));
+}
+
+function entitlements(url: URL, method: string, body: Row): Response {
+  const matches = filterOf(url);
+  if (method === "GET") return Response.json(rows.filter(matches));
+  if (method === "PATCH") {
+    for (const row of rows.filter(matches)) Object.assign(row, body);
+    return new Response(null, { status: 204 });
+  }
+  if (
+    method !== "POST" ||
+    url.searchParams.get("on_conflict") !== "user_id,app_id,store,product_id"
+  ) throw new Error(`entitlements ${method}`);
+  if (!isLive(body.user_id)) return databaseError("23503");
+  const own = rows.find((row) =>
+    ["user_id", "app_id", "store", "product_id"].every((key) =>
+      row[key] === body[key]
+    )
+  );
+  if (
+    rows.some((row) =>
+      row !== own && row.store === body.store &&
+      row.original_transaction_id === body.original_transaction_id
+    )
+  ) return databaseError("23505");
+  if (own) Object.assign(own, body);
+  else rows.push({ ...body });
+  return new Response(null, { status: 201 });
+}
+
+function deleteUser(id: string): Response {
+  const account = [...live.values()].find((entry) => entry.id === id);
+  if (!account) return Response.json({ code: 404 }, { status: 404 });
+  live.delete(account.token);
+  receipts.add(account.marker);
+  rows = rows.filter((row) => row.user_id !== id);
+  ledger = ledger.filter((row) => row.user_id !== id);
+  return Response.json({ id });
+}
+
+const pushKey = await crypto.subtle.generateKey(
+  {
+    name: "RSASSA-PKCS1-v1_5",
+    modulusLength: 2048,
+    publicExponent: new Uint8Array([1, 0, 1]),
+    hash: "SHA-256",
+  },
+  true,
+  ["sign", "verify"],
+);
+const pushJwk = {
+  ...(await crypto.subtle.exportKey("jwk", pushKey.publicKey)),
+  kid: "push-kid",
+};
+
+async function answer(
+  url: URL,
+  method: string,
+  headers: Headers,
+  body: Row,
+): Promise<Response> {
+  const path = url.pathname;
+  if (url.hostname === "oauth2.googleapis.com") {
+    return Response.json({ access_token: "fixture-access", expires_in: 3599 });
+  }
+  if (url.hostname === "www.googleapis.com") {
+    return Response.json({ keys: [pushJwk] });
+  }
+  if (url.hostname === "androidpublisher.googleapis.com") {
+    playLookups++;
+    const token = decodeURIComponent(path.split("/").pop()!);
+    const purchase = play.get(token);
+    // The answer is fixed first: what happens meanwhile makes it an old one.
+    const response = purchase
+      ? Response.json({
+        subscriptionState: purchase.state,
+        externalAccountIdentifiers: {
+          obfuscatedExternalAccountId: purchase.marker,
+        },
+        lineItems: [{
+          productId: purchase.productId,
+          expiryTime: purchase.expiryTime,
+          offerDetails: { basePlanId: "monthly" },
+        }],
+      })
+      : new Response(null, { status: 404 });
+    const event = meanwhile;
+    meanwhile = null;
+    if (event) await event();
+    return response;
+  }
+  if (path === "/auth/v1/user") {
+    const token = (headers.get("authorization") ?? "").replace(/^Bearer /, "");
+    const account = live.get(token);
+    return account
+      ? Response.json({ id: account.id, aud: "authenticated" })
+      : Response.json({ code: 403, error_code: "user_not_found" }, {
+        status: 403,
+      });
+  }
+  if (path.startsWith("/auth/v1/admin/users/") && method === "DELETE") {
+    return deletionFault
+      ? Response.json({ message: "fault" }, { status: 500 })
+      : deleteUser(path.split("/").pop()!);
+  }
+  if (path.endsWith("/rpc/motion_edge_rate_slot")) return Response.json(0);
+  if (path.endsWith("/rpc/motion_marker_account_deleted")) {
+    if (body.p_store !== "google") throw new Error("receipt store");
+    return Response.json(receipts.has(body.p_marker));
+  }
+  if (path.endsWith("/motion_store_review_access")) return Response.json([]);
+  if (path.endsWith("/motion_trial_ledger")) {
+    if (method === "GET") return Response.json(ledger.filter(filterOf(url)));
+    throw new Error("no trial purchase is used here");
+  }
+  if (path.endsWith("/motion_entitlements")) {
+    return entitlements(url, method, body);
+  }
+  throw new Error("no such address");
+}
+
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(String(input instanceof Request ? input.url : input));
+  const method = init?.method ?? "GET";
+  const isJson = typeof init?.body === "string" && init.body.startsWith("{");
+  try {
+    return await answer(
+      url,
+      method,
+      new Headers(init?.headers),
+      isJson ? JSON.parse(init!.body as string) : {},
+    );
+  } catch (error) {
+    unexpected.push(`${method} ${url.pathname}: ${(error as Error).message}`);
+    return Response.json({ message: "not in the fixture" }, { status: 500 });
+  }
+}) as typeof fetch;
+
+Deno.env.set("SUPABASE_URL", "http://127.0.0.1:54321");
+Deno.env.set("SUPABASE_ANON_KEY", "fixture-public");
+Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", "fixture-server");
+Deno.env.set("MOTION_RTDN_AUDIENCE", AUDIENCE);
+Deno.env.set("MOTION_RTDN_PUSH_SERVICE_ACCOUNT", PUSH_ACCOUNT);
+Deno.env.set(
+  "MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT",
+  await fixtureGoogleServiceAccount(),
+);
+
+const verifyHandler = await loadHandler(
+  () => import("../motion-verify-purchase/index.ts"),
+);
+const membershipHandler = await loadHandler(
+  () => import("../motion-check-membership/index.ts"),
+);
+const deleteHandler = await loadHandler(
+  () => import("../motion-delete-account/index.ts"),
+);
+const pushHandler = await loadHandler(
+  () => import("../motion-store-notifications/index.ts"),
+);
+
+// ---------------------------------------------------------------- the actions
+type Answer = { status: number; body: Record<string, unknown> };
+
+async function call(
+  handler: (request: Request) => Response | Promise<Response>,
+  path: string,
+  token: string,
+  body: unknown,
+): Promise<Answer> {
+  const response = await handler(
+    new Request(`http://127.0.0.1/${path}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(body),
+    }),
+  );
+  return { status: response.status, body: await response.json() };
+}
+
+/** The app sends a store event (purchase, repeat or restore) for checking. */
+function sendsPurchase(
+  account: Account,
+  purchaseToken: string,
+  productId = PRODUCT,
+  extra: Record<string, unknown> = {},
+): Promise<Answer> {
+  return call(verifyHandler, "motion-verify-purchase", account.token, {
+    originatingAppId: productId.split("_")[0],
+    store: "google",
+    productId,
+    verificationData: purchaseToken,
+    ...extra,
+  });
+}
+
+async function isMember(account: Account, appId = "ostinato") {
+  const seen = await call(
+    membershipHandler,
+    "motion-check-membership",
+    account.token,
+    { appId },
+  );
+  same(seen.status, 200, "membership answers");
+  return seen.body.active;
+}
+
+async function deletesAccount(account: Account) {
+  const seen = await call(
+    deleteHandler,
+    "motion-delete-account",
+    account.token,
+    { confirmation: "DELETE", expectedUserId: account.id },
+  );
+  same(seen.status, 200, "the account is deleted");
+}
+
+/** Google tells the server that something changed on a purchase. */
+async function storePush(purchaseToken: string, app = "ostinato") {
+  const seconds = Math.floor(Date.now() / 1000);
+  const signed = b64url(
+    JSON.stringify({ alg: "RS256", kid: "push-kid", typ: "JWT" }),
+  ) + "." + b64url(JSON.stringify({
+    iss: "https://accounts.google.com",
+    aud: AUDIENCE,
+    email: PUSH_ACCOUNT,
+    email_verified: true,
+    iat: seconds - 10,
+    exp: seconds + 3600,
+  }));
+  const signature = new Uint8Array(
+    await crypto.subtle.sign(
+      "RSASSA-PKCS1-v1_5",
+      pushKey.privateKey,
+      new TextEncoder().encode(signed),
+    ),
+  );
+  return await call(
+    pushHandler,
+    "motion-store-notifications/google",
+    `${signed}.${b64url(signature)}`,
+    {
+      message: {
+        data: b64url(JSON.stringify({
+          version: "1.0",
+          packageName: `com.yulalab.${app}`,
+          subscriptionNotification: { purchaseToken },
+        })),
+      },
+    },
+  );
+}
+
+/** Every stored right as [owner, purchase token, state]. */
+function rights(): string[][] {
+  return rows.map((
+    row,
+  ) => [row.user_id, row.original_transaction_id, row.state]);
+}
+
+/** Old enough that the membership check asks the store again. */
+function letTimePass() {
+  for (const row of rows) {
+    row.verified_at = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+  }
+}
+
+const CONFLICT: Answer = {
+  status: 409,
+  body: { error: "purchase_account_conflict" },
+};
+const NOT_VERIFIED: Answer = {
+  status: 403,
+  body: { error: "purchase_not_verified" },
+};
+
+function journey(name: string, work: () => Promise<void>) {
+  Deno.test(`O2-052: ${name}`, async () => {
+    reset();
+    await work();
+    same(unexpected, [], "only known calls");
+  });
+}
+
+// -------------------------------------------------------------- the journeys
+journey(
+  "after a deletion, signing in with a new account gives no right by itself",
+  async () => {
+    const old = await signUp();
+    const token = buys(old);
+    same((await sendsPurchase(old, token)).status, 200, "the owner buys");
+    same(await isMember(old), true, "the owner is a member");
+    await deletesAccount(old);
+    same(rights(), [], "the right goes with the account");
+
+    const fresh = await signUp();
+    playLookups = 0;
+    same(
+      await isMember(fresh),
+      false,
+      "the new account starts without a right",
+    );
+    same(playLookups, 0, "and nobody asks the store for it");
+    same(rights(), [], "nothing is written");
+  },
+);
+
+journey(
+  "a store push after the deletion gives the right to nobody",
+  async () => {
+    for (
+      const product of [PRODUCT, "ostinato_motion_plus", "jablab_individual"]
+    ) {
+      reset();
+      const app = product.split("_")[0];
+      const old = await signUp();
+      const token = buys(old, product);
+      same(
+        (await sendsPurchase(old, token, product)).status,
+        200,
+        `${product}: bought`,
+      );
+      await deletesAccount(old);
+      const fresh = await signUp();
+      playLookups = 0;
+      for (const round of ["first", "repeated"]) {
+        same(
+          await storePush(token, app),
+          { status: 200, body: { ok: true, refreshed: 0 } },
+          `${product}: ${round} push is accepted and changes nothing`,
+        );
+      }
+      same(playLookups, 0, `${product}: the store is not asked`);
+      same(rights(), [], `${product}: no right`);
+      same(await isMember(fresh, app), false, `${product}: not a member`);
+      same(unexpected, [], `${product}: only known calls`);
+    }
+  },
+);
+
+journey(
+  "the session of the deleted account can no longer claim or read a right",
+  async () => {
+    const old = await signUp();
+    const token = buys(old);
+    await deletesAccount(old);
+    same(
+      await sendsPurchase(old, token),
+      { status: 401, body: { error: "unauthorized" } },
+      "a purchase event sent with the old session",
+    );
+    same(
+      (await call(membershipHandler, "motion-check-membership", old.token, {
+        appId: "ostinato",
+      })).status,
+      401,
+      "a membership check with the old session",
+    );
+    same(playLookups, 0, "the store is not asked");
+    same(rights(), [], "nothing is written");
+  },
+);
+
+journey(
+  "the account is deleted while its purchase is being checked: no right is left behind",
+  async () => {
+    const old = await signUp();
+    const token = buys(old);
+    meanwhile = () => deletesAccount(old);
+    same(
+      await sendsPurchase(old, token),
+      { status: 503, body: { error: "verification_write_failed" } },
+      "the check does not succeed for an account that is gone",
+    );
+    same(rights(), [], "no right without an account");
+    const fresh = await signUp();
+    same(
+      (await sendsPurchase(fresh, token)).status,
+      200,
+      "a restore still works",
+    );
+    same(rights(), [[fresh.id, token, "active"]], "one right, one owner");
+  },
+);
+
+journey(
+  "the owner's purchase was never recorded: another account does not get it, the owner does later",
+  async () => {
+    const owner = await signUp();
+    const token = buys(owner); // paid, but the app never reached the server
+    const other = await signUp();
+    for (
+      const [label, extra] of [
+        ["plain", {}],
+        ["naming the owner in the body", {
+          userId: owner.id,
+          user_id: owner.id,
+          accountMarker: owner.marker,
+        }],
+      ] as const
+    ) {
+      same(
+        await sendsPurchase(other, token, PRODUCT, extra),
+        NOT_VERIFIED,
+        `${label}: refused`,
+      );
+      same(rights(), [], `${label}: nothing written`);
+    }
+    same(await isMember(other), false, "the other account is not a member");
+
+    same((await sendsPurchase(owner, token)).status, 200, "the owner, later");
+    same(rights(), [[owner.id, token, "active"]], "the owner has it");
+    same(await isMember(owner), true, "the owner is a member");
+    same(await sendsPurchase(other, token), CONFLICT, "now bound to the owner");
+    same(rights(), [[owner.id, token, "active"]], "unchanged");
+  },
+);
+
+journey(
+  "a lapsed right still belongs to its living owner and comes back to them",
+  async () => {
+    for (
+      const [storeState, stored] of [
+        ["SUBSCRIPTION_STATE_ON_HOLD", "expired"],
+        ["SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED", "revoked"],
+      ]
+    ) {
+      reset();
+      const owner = await signUp();
+      const other = await signUp();
+      const token = buys(owner);
+      await sendsPurchase(owner, token);
+      play.get(token)!.state = storeState;
+      same((await storePush(token)).body.refreshed, 1, `${stored}: push`);
+      same(rights(), [[owner.id, token, stored]], `${stored}: stored`);
+
+      same(await sendsPurchase(other, token), CONFLICT, `${stored}: refused`);
+      play.get(token)!.state = "SUBSCRIPTION_STATE_ACTIVE";
+      same(
+        await sendsPurchase(other, token),
+        CONFLICT,
+        `${stored}: also refused once it is paid again`,
+      );
+      same((await storePush(token)).body.refreshed, 1, `${stored}: paid again`);
+      same(rights(), [[owner.id, token, "active"]], `${stored}: the owner's`);
+      same(await isMember(owner), true, `${stored}: the owner is a member`);
+      same(await isMember(other), false, `${stored}: the other one is not`);
+      same(unexpected, [], `${stored}: only known calls`);
+    }
+  },
+);
+
+journey("a deletion that failed leaves the right with its owner", async () => {
+  const owner = await signUp();
+  const other = await signUp();
+  const token = buys(owner);
+  await sendsPurchase(owner, token);
+  deletionFault = true;
+  const failed = await call(
+    deleteHandler,
+    "motion-delete-account",
+    owner.token,
+    { confirmation: "DELETE" },
+  );
+  same(
+    failed,
+    { status: 500, body: { error: "deletion_failed" } },
+    "the deletion fails",
+  );
+  same(await sendsPurchase(other, token), CONFLICT, "nobody else gets it");
+  same(rights(), [[owner.id, token, "active"]], "the owner keeps it");
+  same(await isMember(owner), true, "and is still a member");
+});
+
+journey(
+  "after a restore, repeated store events keep the one new owner",
+  async () => {
+    const old = await signUp();
+    const token = buys(old);
+    await sendsPurchase(old, token);
+    await deletesAccount(old);
+    const fresh = await signUp();
+    const third = await signUp();
+    same((await sendsPurchase(fresh, token)).status, 200, "restored");
+
+    for (const round of [1, 2]) {
+      same((await storePush(token)).body.refreshed, 1, `push ${round}`);
+      same((await sendsPurchase(fresh, token)).status, 200, `repeat ${round}`);
+      same(await sendsPurchase(third, token), CONFLICT, `third ${round}`);
+      same(rights(), [[fresh.id, token, "active"]], `one owner ${round}`);
+    }
+    letTimePass();
+    same(await isMember(fresh), true, "still a member after a new store check");
+    same(await isMember(third), false, "the third account is not");
+
+    // The store ends it: it ends for the owner and opens for nobody.
+    play.get(token)!.state = "SUBSCRIPTION_STATE_EXPIRED";
+    same((await storePush(token)).body.refreshed, 1, "the end arrives");
+    same(rights(), [[fresh.id, token, "expired"]], "ended, same owner");
+    same(await isMember(fresh), false, "no longer a member");
+    same(await sendsPurchase(third, token), CONFLICT, "still not the third's");
+  },
+);
+
+journey(
+  "the account that restored is deleted too: the right is free again, not inherited",
+  async () => {
+    const first = await signUp();
+    const token = buys(first);
+    await sendsPurchase(first, token);
+    await deletesAccount(first);
+    const second = await signUp();
+    await sendsPurchase(second, token);
+    const third = await signUp();
+    same(await sendsPurchase(third, token), CONFLICT, "while the second lives");
+    await deletesAccount(second);
+
+    same((await storePush(token)).body.refreshed, 0, "a push finds no owner");
+    same(await isMember(third), false, "nothing passes by itself");
+    same(rights(), [], "nothing is written");
+    same((await sendsPurchase(third, token)).status, 200, "a restore works");
+    same(rights(), [[third.id, token, "active"]], "one right, one owner");
+  },
+);
+
+journey(
+  "a push that started before the deletion cannot touch the new owner's right",
+  async () => {
+    for (const old404 of [false, true]) {
+      reset();
+      const label = old404 ? "old denial" : "old confirmation";
+      const old = await signUp();
+      const fresh = await signUp();
+      const token = buys(old);
+      await sendsPurchase(old, token);
+      const purchase = play.get(token)!;
+      if (old404) play.delete(token);
+      let written = "";
+      meanwhile = async () => {
+        play.set(token, purchase);
+        await deletesAccount(old);
+        same(
+          (await sendsPurchase(fresh, token)).status,
+          200,
+          `${label}: restore`,
+        );
+        written = JSON.stringify(rows);
+      };
+      same(
+        (await storePush(token)).status,
+        200,
+        `${label}: the push ends well`,
+      );
+      same(
+        rights(),
+        [[fresh.id, token, "active"]],
+        `${label}: the new owner's`,
+      );
+      same(JSON.stringify(rows), written, `${label}: not one field changed`);
+      same(unexpected, [], `${label}: only known calls`);
+    }
+  },
+);
