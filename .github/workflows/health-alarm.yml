@@ -35,7 +35,8 @@ jobs:
           HEALTH_ALARM_URL: ${{ secrets.HEALTH_ALARM_URL }}
           HEALTH_ALARM_KEY: ${{ secrets.HEALTH_ALARM_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # On a schedule this is always the main branch.
+          BRANCH: ${{ github.ref_name }}
         run: python3 -I tools/health_alarm/watch.py
 
       # The next run reads which of these two steps ran (watch.py).

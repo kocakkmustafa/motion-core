@@ -129,7 +129,7 @@ def last_run(repository, branch, workflow, token, opener=_open):
             f"actions/workflows/{workflow}/runs?status=completed&per_page=20"
         )["workflow_runs"]
         for run in runs:
-            # Only this repository's own runs on its main branch: a pull
+            # Only this repository's own runs on the same branch: a pull
             # request could bring a changed copy of the workflow.
             if (
                 run["conclusion"] not in ("success", "failure")
@@ -164,7 +164,7 @@ def main(env=os.environ, opener=_open):
     key = env.get("HEALTH_ALARM_KEY", "")
     before = last_run(
         env.get("GITHUB_REPOSITORY", ""),
-        env.get("DEFAULT_BRANCH", ""),
+        env.get("BRANCH", ""),
         "health-alarm.yml",
         env.get("GITHUB_TOKEN", ""),
         opener,

@@ -32,6 +32,12 @@ class WorkflowTest(unittest.TestCase):
             ("Red once per outage", "steps.ask.outputs.red == 'true'"),
         ])
 
+    def test_the_branch_is_known_on_a_schedule(self):
+        # A scheduled run has no documented event payload: github.event.* may
+        # be empty there, and then no earlier run would count.
+        self.assertIn("          BRANCH: ${{ github.ref_name }}\n", TEXT)
+        self.assertNotIn("github.event", TEXT)
+
     def test_address_and_key_are_secrets(self):
         for name in ("HEALTH_ALARM_URL", "HEALTH_ALARM_KEY"):
             self.assertIn("%s: ${{ secrets.%s }}" % (name, name), TEXT)

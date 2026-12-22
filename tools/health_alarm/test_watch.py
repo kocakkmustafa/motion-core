@@ -68,7 +68,7 @@ def run(fake, **env):
                 "HEALTH_ALARM_KEY": KEY,
                 "GITHUB_REPOSITORY": "o/r",
                 "GITHUB_TOKEN": "fixture",
-                "DEFAULT_BRANCH": "main",
+                "BRANCH": "main",
                 "GITHUB_OUTPUT": str(out),
                 **env,
             }, fake)
