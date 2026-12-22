@@ -89,6 +89,11 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
   Object? _guestRecovery;
   bool _closed = false;
   Object? _retirementFrame;
+  // A check has its own budget (10 s). This one is for the screen: whatever
+  // keeps a check from ending, the person gets a way out after it.
+  static const _checkingLimit = Duration(seconds: 15);
+  Timer? _checkingTimer;
+  bool _checkingTooLong = false;
 
   @override
   void initState() {
@@ -246,6 +251,15 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
       _retireScope();
       _recovery = runtime.isPasswordRecovery;
     }
+    if (actual != null &&
+        !identical(actual, _handledSession) &&
+        actual.user.id == _handledSession?.user.id &&
+        motionReplacedWithoutEvent(runtime)) {
+      // No event will ever classify this Session. It has its own proof, so it
+      // is admitted like a new one: a fresh scope, never the retained State.
+      _retireScope();
+      _handledSession = actual;
+    }
     if (!_ready || _retirementFrame != null) return;
     if (_retainedChild == null) {
       _scopeOwner =
@@ -270,14 +284,14 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
     return runtime.phase.value == MotionIdentityPhase.verified &&
         runtime.isCurrentSessionVerified &&
         identical(actual, _handledSession);
-    // Unknown eventless same-UUID replacement is deliberately not classified
-    // from UUID/proof alone. The host resets its ticket key or uses its adapter.
+    // An eventless replacement is classified in _synchronize, after its proof.
   }
 
   @override
   Widget build(BuildContext context) {
     _synchronize();
     final ready = _ready && _retainedChild != null;
+    _limitChecking(!ready && _checking);
     return Stack(
       alignment: Alignment
           .topLeft, // Also supports top-level runApp without Directionality.
@@ -300,15 +314,43 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
     );
   }
 
-  Widget _blocker(BuildContext parentContext) {
+  /// The account is being checked, as far as this screen knows.
+  bool get _checking {
     final runtime = _boundRuntime;
     final phase = runtime.phase.value;
-    final pending =
-        !runtime.isDisposed &&
+    return !runtime.isDisposed &&
         !_authUnavailable &&
         (phase == MotionIdentityPhase.verifying ||
             (phase == MotionIdentityPhase.verified &&
                 !runtime.isCurrentSessionVerified));
+  }
+
+  void _limitChecking(bool checking) {
+    if (!checking) {
+      _checkingTimer?.cancel();
+      _checkingTimer = null;
+      _checkingTooLong = false;
+      return;
+    }
+    _checkingTimer ??= Timer(_checkingLimit, () {
+      if (_closed || !mounted) return;
+      setState(() => _checkingTooLong = true);
+    });
+    // The Session may have been replaced unseen: then nobody checks it yet.
+    final runtime = _boundRuntime;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_isBound(runtime)) motionCheckReplacedSession(runtime);
+    });
+  }
+
+  Widget _blocker(BuildContext parentContext) {
+    final runtime = _boundRuntime;
+    // A scope retired after its proof leaves one frame before the fresh one.
+    final reopening =
+        _retirementFrame != null &&
+        !_authUnavailable &&
+        runtime.isCurrentSessionVerified;
+    final pending = (_checking && !_checkingTooLong) || reopening;
     return MaterialApp(
       theme: widget.theme ?? Theme.of(parentContext),
       darkTheme: widget.darkTheme,
@@ -354,6 +396,9 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
                             onPressed: () async {
                               if (!_isBound(runtime) || runtime.isDisposed)
                                 return;
+                              if (_checkingTooLong) {
+                                setState(() => _limitChecking(false));
+                              }
                               try {
                                 await runtime.refreshIdentity();
                               } catch (_) {
@@ -415,6 +460,7 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
   @override
   void dispose() {
     _closed = true;
+    _checkingTimer?.cancel();
     _retirementFrame = null;
     _unbind();
     _retainedChild = null;

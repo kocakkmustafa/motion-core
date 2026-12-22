@@ -4,7 +4,8 @@ export 'src/auth_callback_failure.dart';
 export 'src/motion_account_client.dart';
 export 'src/motion_account_page.dart';
 export 'src/motion_membership_page.dart';
-export 'src/motion_account_runtime.dart';
+export 'src/motion_account_runtime.dart'
+    hide motionCheckReplacedSession, motionReplacedWithoutEvent;
 export 'src/motion_session_storage.dart';
 export 'src/motion_identity_gate.dart';
 export 'src/motion_paid_access.dart';
