@@ -7,7 +7,9 @@
 -- the local account files of a deleted account on those devices forever. This
 -- file pins the rest of the boundary so that nothing else is added: any NEW
 -- function that anon (or authenticated) can run, any table access for anon, or
--- any widening of the receipt lookup fails here.
+-- any widening of the receipt lookup fails here. Block 1c does the same for
+-- tables: row level security everywhere, and an exact list of what
+-- `authenticated` may do on which table or columns.
 --
 -- Scope: this proves the state of a LOCAL stack (supabase/config.toml has
 -- auto_expose_new_tables = false). A hosted project with Supabase's default
@@ -136,7 +138,7 @@ begin
     and c.relkind in ('r', 'p', 'v', 'm', 'f')
     and (
       has_table_privilege('anon', c.oid,
-        'select,insert,update,delete,truncate,references,trigger')
+        'select,insert,update,delete,truncate,references,trigger,maintain')
       or has_any_column_privilege('anon', c.oid,
         'select,insert,update,references')
     );
@@ -162,6 +164,75 @@ begin
     );
   if offenders is not null then
     raise exception 'SECURITY DEFINER functions without a fixed search_path: %',
+      offenders;
+  end if;
+end;
+$test$;
+
+-- 1c) A new table stays closed to clients until somebody opens it on purpose
+--     (O2-081). Every public table has row level security, and what
+--     `authenticated` may do on a public relation is exactly this list, in both
+--     directions: an extra grant fails, and so does a listed one that is gone.
+--     A privilege on the whole table is `table:privilege`; one on some columns
+--     only is `table:privilege(columns in alphabetical order)`. A new
+--     server-only table needs its REVOKE as well: the local defaults can leave
+--     TRUNCATE and similar rights behind. Not checked here: sequences, grant
+--     options, policy contents. Local state only (see Scope above).
+do $test$
+declare
+  offenders text;
+  allowed constant text[] := array[
+    'motion_age_declarations:select',
+    'motion_entitlements:select(app_id,expires_at,product_id,state,store,user_id,verified_at)',
+    'motion_parental_consents:select(decided_at,expires_at,requested_at,status,user_id)',
+    'motion_profiles:insert',
+    'motion_profiles:select',
+    'motion_profiles:update',
+    'motion_trial_ledger:select(app_id,scope,started_at,user_id)'
+  ];
+  held text[];
+begin
+  select string_agg(c.relname, ', ' order by c.relname) into offenders
+  from pg_class c
+  join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public'
+    and c.relkind in ('r', 'p')
+    and not c.relrowsecurity;
+  if offenders is not null then
+    raise exception 'public tables without row level security: %', offenders;
+  end if;
+
+  select coalesce(array_agg(c.relname || ':' || p.priv || case
+      when has_table_privilege('authenticated', c.oid, p.priv) then ''
+      else (
+        select '(' || string_agg(a.attname, ',' order by a.attname) || ')'
+        from pg_attribute a
+        where a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+          and has_column_privilege('authenticated', c.oid, a.attnum, p.priv)
+      )
+    end), '{}') into held
+  from pg_class c
+  join pg_namespace n on n.oid = c.relnamespace
+  cross join unnest(array['select', 'insert', 'update', 'references',
+                          'delete', 'truncate', 'trigger', 'maintain']) as p(priv)
+  where n.nspname = 'public'
+    and c.relkind in ('r', 'p', 'v', 'm', 'f')
+    and case
+      when p.priv in ('select', 'insert', 'update', 'references')
+        then has_any_column_privilege('authenticated', c.oid, p.priv)
+      else has_table_privilege('authenticated', c.oid, p.priv)
+    end;
+
+  select string_agg(h, ', ' order by h) into offenders
+  from unnest(held) as h where h <> all (allowed);
+  if offenders is not null then
+    raise exception 'authenticated holds table privileges that are not on the list: %',
+      offenders;
+  end if;
+  select string_agg(a, ', ' order by a) into offenders
+  from unnest(allowed) as a where a <> all (held);
+  if offenders is not null then
+    raise exception 'listed for authenticated but not held (stale list entry or lost grant): %',
       offenders;
   end if;
 end;
