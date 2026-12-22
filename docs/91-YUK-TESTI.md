@@ -87,7 +87,7 @@ Yerel `supabase/config.toml` içinde `sign_in_sign_ups = 30` (5 dk'da IP başın
 Bir hesabın üç oturumu tek sayacı paylaşır: 90 çağrı geçer, sonra her oturum 429 alır; başka bir kişi etkilenmez. Bu testte süre ölçülmez; süre ölçümünde de tek bir 429 koşuyu geçersiz kılar.
 
 ## Eski test neden yoğun Mac'te kırmızı oluyor
-`membership_p95_local_test.ts` 3 kişi × 20 çağrı ile 60 örnek alır; p95 en yavaş 3'üncü çağrıdır. Üç kişi arasız çağırdığı için aynı adımda ilerler ve en yavaş çağrılar hep üçlü gelir (ör. 748 ms'lik koşuda en yavaş üç çağrı üç kişinin de 7 numaralı çağrısıdır). Yani bilgisayarın **tek** duraklaması p95'i belirleyebilir. Aynı kodla art arda iki koşu 325 ms (yeşil) ve 675 ms (kırmızı) verdi. Yeni testin sınırı aşan çağrılarının tümünde kontrol de aynı anda gecikmişti. Eski koşularda kontrol yoktu; onların nedeni bu yüzden güçlü biçimde desteklenir ama tek tek kanıtlanmış değildir.
+`membership_p95_local_test.ts` 3 kişi × 20 çağrı ile 60 örnek alır; p95 en yavaş 3'üncü çağrıdır. Üç kişi arasız çağırdığı için aynı adımda ilerler ve en yavaş çağrılar çoğunlukla üçlü gelir (ör. 748 ms'lik koşuda en yavaş üç çağrı üç kişinin de 7 numaralı çağrısıdır). Yani bilgisayarın **tek** duraklaması p95'i belirleyebilir. Aynı kodla art arda iki koşu 325 ms (yeşil) ve 675 ms (kırmızı) verdi. Yeni testin 10:17 koşusunda sınırı aşan 18 çağrının tümünde kontrol de aynı anda gecikmişti. Eski koşularda kontrol yoktu; onların nedeni bu yüzden güçlü biçimde desteklenir ama tek tek kanıtlanmış değildir.
 
 ## Ölçümler (2026-12-22, aynı Mac, colima 4 CPU / 6 GiB; p95 ms, sınır 500)
 Yük: koşunun başındaki ve sonundaki 1 dakikalık ortalama (10 çekirdek). Kontrol: p95 ms.
