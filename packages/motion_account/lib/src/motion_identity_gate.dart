@@ -80,6 +80,9 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
   // Event classification is independent of proof completion. A fast getUser
   // must not erase the evidence of a distinct fresh signedIn awaiting delivery.
   Session? _handledSession;
+
+  /// A replacement this gate has seen but no event or proof has classified.
+  Session? _unclassifiedSession;
   Widget? _retainedChild;
   Key? _slotKey;
   Key? _configurationTicketKey;
@@ -157,6 +160,8 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
 
   void _unbind() {
     _guestRecovery = null;
+    _unclassifiedSession = null;
+    _limitChecking(false); // A new runtime gets its own full limit.
     final listener = _listener;
     if (listener != null) _changes?.removeListener(listener);
     _changes = null;
@@ -181,6 +186,9 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
   void _handleAuth(MotionAccountRuntime runtime, AuthState state) {
     if (!_isBound(runtime) || runtime.isDisposed) return;
     final actual = runtime.account.supabase.auth.currentSession;
+    if (identical(state.session, _unclassifiedSession)) {
+      _unclassifiedSession = null; // It had an event after all, only late.
+    }
     if (!identical(state.session, actual)) {
       _changed(
         runtime,
@@ -194,9 +202,12 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
     } else if (state.event == AuthChangeEvent.tokenRefreshed) {
       // Public recoverSession can use this label for a different UUID. Equality
       // of the actual owner and the still-current host key are both required.
-      if (_retainedChild != null && actual?.user.id != _scopeOwner) {
+      // A refresh that follows an eventless replacement does not vouch for it.
+      if (_unclassifiedSession != null ||
+          (_retainedChild != null && actual?.user.id != _scopeOwner)) {
         _retireScope();
       }
+      _unclassifiedSession = null;
       _handledSession = actual;
     } else if (state.event == AuthChangeEvent.signedIn ||
         state.event == AuthChangeEvent.initialSession ||
@@ -259,6 +270,11 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
       // is admitted like a new one: a fresh scope, never the retained State.
       _retireScope();
       _handledSession = actual;
+    }
+    if (actual == null || identical(actual, _handledSession)) {
+      _unclassifiedSession = null;
+    } else {
+      _unclassifiedSession ??= actual;
     }
     if (!_ready || _retirementFrame != null) return;
     if (_retainedChild == null) {

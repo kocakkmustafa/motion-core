@@ -1671,13 +1671,14 @@ void main() {
     });
   }
 
-  testWidgets('gate requires cold ticket reset after eventless same UUID acceptance', (tester) async {
+  testWidgets('gate admits an eventless same UUID replacement only after its proof, in a fresh scope', (tester) async {
     final h = await _real(tester, () => _Harness.boot(tester: tester));
     await tester.pumpWidget(MotionIdentityGate(
       runtime: h.runtime,
       child: const MaterialApp(home: Text('ACCOUNT_HISTORY')),
     ));
     expect(find.text('ACCOUNT_HISTORY'), findsOneWidget);
+    final admitted = tester.element(find.text('ACCOUNT_HISTORY'));
     await _real(tester, () => h.recover(_session(_alice)));
     expect(h.runtime.isCurrentSessionVerified, isFalse);
     // Eventless mutation has no automatic UI-notification promise.
@@ -1697,8 +1698,11 @@ void main() {
     await tester.pump();
     expect(h.runtime.isCurrentSessionVerified, isTrue);
     expect(find.text('ACCOUNT_HISTORY'), findsNothing);
-    // Exact proof is not an owner/E ticket. Explicit cold key reset starts a new
-    // scope for this eventless replacement instead of revealing retained State.
+    expect(admitted.mounted, isFalse); // The retained State is gone for good.
+    await tester.pump();
+    expect(find.text('ACCOUNT_HISTORY'), findsOneWidget);
+    final fresh = tester.element(find.text('ACCOUNT_HISTORY'));
+    // A host that resets its key as before still gets a new scope.
     await tester.pumpWidget(MotionIdentityGate(
       key: const ValueKey('replacement-ticket'),
       runtime: h.runtime,
@@ -1706,6 +1710,7 @@ void main() {
     ));
     await tester.pump();
     expect(find.text('ACCOUNT_HISTORY'), findsOneWidget);
+    expect(fresh.mounted, isFalse);
     expect(h.clearedIds, isEmpty);
   });
 

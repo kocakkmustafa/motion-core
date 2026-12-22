@@ -386,6 +386,17 @@ void main() {
     });
   });
 
+  test('a deleted-user answer for a replaced session erases nothing', () async {
+    final rig = await _Rig.start();
+    await rig.replace();
+    rig.asked[0].deny('user_not_found');
+    await rig.requests(2);
+    expect(rig.erased, isEmpty);
+    rig.asked[1].accept(_alice);
+    await _until(() => rig.runtime.isCurrentSessionVerified);
+    expect(rig.erased, isEmpty);
+  });
+
   group('after the check', () {
     Future<_Rig> open({Duration? watch}) async {
       final rig = await _Rig.start(watch: watch);
@@ -478,6 +489,7 @@ void main() {
       });
       await frames(tester);
       expect(find.text('LESSONS'), findsOneWidget);
+      final before = tester.element(find.text('LESSONS'));
       await real(tester, rig.replace);
       await show(tester, rig);
       expect(find.text('LESSONS'), findsNothing);
@@ -489,7 +501,60 @@ void main() {
       await frames(tester);
       expect(rig.runtime.isCurrentSessionVerified, isTrue);
       expect(find.text('LESSONS'), findsOneWidget);
+      expect(before.mounted, isFalse); // A fresh scope, not the retained one.
       expect(rig.asked, hasLength(2));
+    });
+
+    for (final unseen in [true, false]) {
+      testWidgets(
+        'a token refresh ${unseen ? 'after a replacement starts a '
+                  'fresh scope' : 'alone keeps the scope'}',
+        (tester) async {
+          final rig = await real(tester, _Rig.start);
+          await show(tester, rig);
+          await real(tester, () async {
+            rig.asked[0].accept(_alice);
+            await _until(() => rig.runtime.isCurrentSessionVerified);
+          });
+          await frames(tester);
+          final before = tester.element(find.text('LESSONS'));
+          if (unseen) {
+            await real(tester, rig.replace);
+            await show(tester, rig); // The gate sees it; nothing has proved it.
+            expect(before.mounted, isTrue);
+          }
+          rig.signInAs = _alice;
+          final asked = rig.asked.length;
+          await real(tester, () async {
+            await rig.client.auth.refreshSession();
+            await rig.requests(asked + 1);
+          });
+          await frames(tester);
+          expect(find.text('LESSONS'), findsNothing);
+          await real(tester, () async {
+            for (final held in rig.asked) {
+              held.accept(_alice);
+            }
+            await _until(() => rig.runtime.isCurrentSessionVerified);
+          });
+          await frames(tester);
+          expect(find.text('LESSONS'), findsOneWidget);
+          expect(before.mounted, !unseen);
+        },
+      );
+    }
+
+    testWidgets('a new runtime gets the full limit', (tester) async {
+      Future<_Rig> slow() => _Rig.start(timeout: const Duration(minutes: 5));
+      final first = await real(tester, slow);
+      final second = await real(tester, slow);
+      await show(tester, first);
+      await tester.pump(const Duration(seconds: 16));
+      expect(find.text('Retry'), findsOneWidget);
+      await show(tester, second);
+      expect(find.text('Checking account…'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 16));
+      expect(find.text('Retry'), findsOneWidget);
     });
 
     testWidgets('a waiting check gets retry and guest after the limit', (
