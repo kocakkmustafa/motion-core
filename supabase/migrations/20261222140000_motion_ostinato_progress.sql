@@ -3,8 +3,11 @@
 -- roles. The one reader and writer is the service function of O2-083, which
 -- takes the owner from the verified session: service_role passes over row level
 -- security, so the database does not separate accounts on that path.
--- A deleted lesson keeps its row as a mark without a payload. Rows leave only
--- with the account. Columns: docs/sync/O2-082-D-progress-table-and-service.md.
+-- A deleted lesson keeps its row as a mark without a payload. Rows are meant to
+-- leave only with the account, so no delete is granted here; a project's own
+-- default privileges can still give service_role more (docs/85 allows no revoke
+-- from it), so the live rights are read back after this file is applied.
+-- Columns: docs/sync/O2-082-D-progress-table-and-service.md.
 create table public.motion_ostinato_progress (
   user_id uuid not null references auth.users (id) on delete cascade,
   course_id varchar(8) not null,

@@ -269,6 +269,22 @@ begin
     end loop;
   end loop;
 
+  -- A refusal above can have another cause than the missing right (an update
+  -- also needs select, row level security also refuses an insert), so the
+  -- rights themselves are read as well.
+  select string_agg(v.grantee || ':' || p.priv, ', ') into broken
+    from (values ('anon'), ('authenticated')) as v(grantee)
+    cross join unnest(array['select', 'insert', 'update', 'references',
+      'delete', 'truncate', 'trigger', 'maintain']) as p(priv)
+    where case
+      when p.priv in ('select', 'insert', 'update', 'references')
+        then has_any_column_privilege(v.grantee, 'public.motion_ostinato_progress', p.priv)
+      else has_table_privilege(v.grantee, 'public.motion_ostinato_progress', p.priv)
+    end;
+  if broken is not null then
+    raise exception 'progress: client role(s) hold rights: %', broken;
+  end if;
+
   -- Second lock: with a grant made by mistake, row level security without a
   -- policy still shows nothing, changes nothing and lets nothing in.
   grant select, insert, update, delete on public.motion_ostinato_progress
@@ -340,6 +356,7 @@ begin
         select * from jsonb_populate_record(null::public.motion_ostinato_progress,
           base || '{"lesson_id": "gtr-s1-m01-03"}' || c.change);
       state := 'accepted';
+      broken := '';
     exception when others then
       get stacked diagnostics state = returned_sqlstate, broken = constraint_name;
     end;

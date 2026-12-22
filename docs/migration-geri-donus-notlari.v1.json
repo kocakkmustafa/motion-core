@@ -164,10 +164,10 @@
   },
   {
    "dosya": "20261222140000_motion_ostinato_progress.sql",
-   "ne_degisir": "motion_ostinato_progress tablosunu ekler (hesap + kurs + ders başına bir ilerleme satırı); RLS açık, politika yok, istemci rollerine yetki yok, service_role yalnız okur, ekler, günceller. Var olan tablo, işlev ve yetki değişmez.",
+   "ne_degisir": "motion_ostinato_progress tablosunu ekler (hesap + kurs + ders başına bir ilerleme satırı); RLS açık, politika yok, istemci rollerine yetki yok, service_role'e okuma, ekleme ve güncelleme verilir. Projenin varsayılan yetkileri service_role'e daha fazlasını verebilir; canlıda uygulamadan sonra yetkiler okunur. Var olan tablo, işlev ve yetki değişmez.",
    "geri_alma": "Önce sunucu anahtarı kapatılır (O2-083: read ya da off), tablo kalır. Yapı hatalıysa yeni migration ile yeni tablo; var olan tabloya sütun eklenmez (docs/85). Tabloyu düşürme: ayrı karar ister.",
-   "veri_kaybi_riski": "yok",
-   "veri_kaybi_aciklama": "Yalnız yeni, boş tablo ekler; var olan satıra dokunmaz. Kullanıma açıldıktan sonra tabloyu düşürmek kişilerin eşitlenmiş ilerlemesini siler. Hesap silinince satırların silinmesi istenen davranıştır.",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Uygulaması veri silmez: yalnız yeni, boş tablo ekler. Ama kullanıma açıldıktan sonra tabloyu düşürmek kişilerin eşitlenmiş ilerlemesini kalıcı siler. Hesap silinince satırların silinmesi istenen davranıştır.",
    "uygulamalara_etkisi": "Yok: donuk dört uygulama ve bugünkü uç işlevler tabloyu kullanmaz. Tek okuyan ve yazan, O2-083 uç işlevi olacak. Canlıda auth.users üzerinde kısa bir kilit alır."
   }
  ]
