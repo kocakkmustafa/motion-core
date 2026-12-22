@@ -64,9 +64,17 @@ const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,253}\.[^\s@]{2,63}$/;
 //   "keep": the refusal deletes nothing. The account, which all five apps
 //   share, stays and stays restricted; the refusal is final, like a withdrawal;
 //   the device path keeps its answer until the 30 day clock.
-// The mail says what the switch does. Needs migration 20261222170000.
+// The mail says what the switch does, and a link whose mail said "kept" keeps
+// that promise after the switch is off again: such a link starts with
+// KEPT_LINK, and only its digest is stored, so the mark cannot be changed.
+// A link that said "deleted" deletes nothing either once the switch is on.
+// Needs migration 20261222170000.
+const KEPT_LINK = "kept-";
 function keepsRefusedAccount(): boolean {
   return Deno.env.get("MOTION_CONSENT_REFUSAL") === "keep";
+}
+function keepsAfterRefusal(linkToken: string): boolean {
+  return keepsRefusedAccount() || linkToken.startsWith(KEPT_LINK);
 }
 
 async function digest(value: string): Promise<string> {
@@ -476,7 +484,8 @@ async function handleRequest(
     }
   }
 
-  const linkToken = randomToken();
+  const keep = keepsRefusedAccount();
+  const linkToken = (keep ? KEPT_LINK : "") + randomToken();
   const linkDigest = await digest(linkToken);
   const expiresAt = new Date(now + TOKEN_TTL_MS).toISOString();
   const { data: outcome, error: claimError } = await admin.rpc(
@@ -517,7 +526,7 @@ async function handleRequest(
   const copy = consentEmail(locale, {
     link,
     expiresAt: expiresAt.slice(0, 10),
-  }, keepsRefusedAccount() ? "kept" : "deleted");
+  }, keep ? "kept" : "deleted");
   if (!(await sendMail(env, parentEmail, copy.subject, copy.text))) {
     // Never delivered: the row goes back to what it was before the request
     // (an earlier pending link stays valid) and the slots return. With no
@@ -620,6 +629,8 @@ async function handleView(
   return Response.json({
     status: "pending",
     teenEmail: maskEmail(data.user?.email ?? ""),
+    // What a refusal through this link does, for the page's own words.
+    refusal: keepsAfterRefusal(String(body.token)) ? "kept" : "deleted",
     expiresAt: row.expires_at,
     locale: row.locale,
   });
@@ -761,7 +772,7 @@ async function handleDecide(
   // `denied` is not an approval, and the row keeps no digest of the parent.
   // Otherwise the denial removes the teen account entirely: the Auth delete
   // cascades product rows and writes the anonymous deletion receipt.
-  const keep = keepsRefusedAccount();
+  const keep = keepsAfterRefusal(String(body.token));
   const decidedAt = new Date().toISOString();
   const take = admin
     .from("motion_parental_consents")
@@ -784,7 +795,10 @@ async function handleDecide(
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
   if (!taken || taken.length === 0) return deadLink();
-  if (keep) return Response.json({ status: "denied" });
+  if (keep) {
+    await recordDecision(admin, "denied");
+    return Response.json({ status: "denied" });
+  }
   let failure: { code?: string } | null;
   try {
     failure = (await admin.auth.admin.deleteUser(row.user_id)).error;

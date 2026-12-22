@@ -53,12 +53,13 @@ bağlıdır: yalnız tam `keep` değeri açar. **Durum: kapalı, canlıya uygula
 |---|---|---|
 | Hesap yolunda ret | Hesap silinir, makbuz yazılır | Tek korumalı güncelleme: `denied`; hiçbir şey silinmez |
 | Postadaki ret cümlesi | "hesap silinir" | "hesap kısıtlı kalır; hesap bununla silinmez" |
-| Cihaz yolunda ret kaydı | İlk okumada silinir | 30 günlük temizliğe kadar okunur (kaybolan yanıt reddi kaybetmez) |
+| Cihaz yolunda ret kaydı | İlk okumada silinir | Retten 30 gün sonraki temizliğe kadar okunur (kaybolan yanıt reddi kaybetmez) |
 | Reddin ardından yeni istek | Hesap yoktur | `409 already_decided` |
 | Geri çekme (`withdraw`) | `withdrawn`, hesap kalır | Aynı |
 
-- **Kısıtlama anında başlar.** `motion_account_restricted()` onaydan başka her
-  durumu kısıtlı sayar ve her yazmada yeniden sorulur; açık oturum da profil
+- **Kısıtlama anında başlar.** Hesabın yaşı ve ülkesi veli onayı istediği sürece
+  `motion_account_restricted()` onaydan başka her durumu kısıtlı sayar ve her
+  yazmada yeniden sorulur (o yaşı geçen genç kendiliğinden açılır); açık oturum da profil
   yazamaz, çalışma eşitlemesi `sync_closed` olur. Cihazdaki kısıtlama uygulamanın
   bir sonraki sormasında görünür.
 - **Satın alma hakları ayrı korunur.** Üyelik okuma ve satın alma doğrulama ret ya
@@ -68,10 +69,18 @@ bağlıdır: yalnız tam `keep` değeri açar. **Durum: kapalı, canlıya uygula
   istek ne başka bir yazma geri çevirebilir (`motion_consent_request_claim` ve
   `motion_consent_refusal_final` tetikleyicisi). Yanlışlıkla reddeden veli için yol
   destektir ya da hesabı silip yeniden açmaktır.
-- **Özet kalmaz:** ret, veli adresinin özetini ve bağlantı özetlerini aynı anda siler.
-- Anahtar açılmadan yarım kalmış bir ret, aynı bağlantıyla silme olmadan tamamlanır.
-- **Açıldıktan sonra kapatmak geri dönüş değildir:** "silinmez" diyen postalar 7 gün
-  geçerlidir. Kapatmak gerekirse son postadan 7 gün sonra kapatılır.
+- **Hesap yolunda özet kalmaz:** ret, veli adresinin özetini ve bağlantı özetlerini
+  aynı anda siler. Cihaz yolunda kayıttaki özet silinir, günlük `p:` sayacı bilerek
+  kalır (yeni postayı durdurur) ve bakım işiyle en geç iki gün sonra gider.
+- Anahtar açılmadan yarım kalmış bir ret, aynı bağlantıyla silme olmadan tamamlanır;
+  bağlantısının süresi dolmuşsa bakım işi onu tamamlanmış ret yapar, hesap kalır.
+- **Bağlantı, postasının sözünü tutar:** "silinmez" diyen bağlantı (`kept-` ile
+  başlar) ayar kapatılsa da hesabı silmez. "Silinir" diyen eski bağlantı da ayar
+  açıkken silmez. `view` yanıtındaki `refusal` alanı (`kept` / `deleted`) sayfaya
+  hangisinin geçerli olduğunu söyler.
+- **Açmadan önce iki koşul:** veli sayfası "hesap silinir" sözünü bırakmış olmalı
+  (site, `refusal` alanı) ve bakım işi zamanlanmış olmalı (cihaz reddinin 30 günü ve
+  özetlerin silinmesi ona bağlıdır).
 - Cihaz onayı, kayıt sırasında çocuk 13 ya da üstüyse ve ülkesi yine onay istiyorsa
   da sayılır (eskiden veliye ikinci kez sorulurdu).
 

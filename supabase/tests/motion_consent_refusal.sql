@@ -246,6 +246,44 @@ begin
   if public.motion_consent_housekeeping() <> 0 then
     raise exception 'the second run found work';
   end if;
+
+  -- A cut off denial: with an open link it waits for the parent, with a link
+  -- that ran out it becomes a finished refusal. The account stays.
+  for n in 16..17 loop
+    perform pg_temp.signup(n, 174, null);
+    insert into public.motion_parental_consents (user_id, status,
+        token_digest, manage_digest, expires_at, decided_at)
+      values (pg_temp.uid(n), 'denied', repeat('g', 62) || n,
+        repeat('h', 62) || n,
+        now() + case n when 16 then interval '1 day' else interval '-1 day' end,
+        now());
+  end loop;
+  perform public.motion_consent_housekeeping();
+  if (select string_agg((token_digest is null)::text || ' ' ||
+          (manage_digest is null)::text, ', ' order by user_id)
+        from public.motion_parental_consents
+        where user_id in (pg_temp.uid(16), pg_temp.uid(17)))
+     is distinct from 'false false, true true'
+     or not exists (select 1 from auth.users where id = pg_temp.uid(17)) then
+    raise exception 'a cut off denial';
+  end if;
+
+  -- A refused device request: 30 days from the refusal.
+  delete from public.motion_device_consents;
+  insert into public.motion_device_consents (device_token_digest, status,
+      locale, created_at, expires_at, decided_at)
+    values
+      (repeat('1', 64), 'denied', 'en', now() - interval '45 days', now(),
+        now() - interval '29 days'),
+      (repeat('2', 64), 'denied', 'en', now() - interval '45 days', now(),
+        now() - interval '31 days'),
+      (repeat('3', 64), 'approved', 'en', now() - interval '45 days', now(),
+        now() - interval '29 days');
+  perform public.motion_consent_housekeeping();
+  if (select string_agg(left(device_token_digest, 1), '')
+        from public.motion_device_consents) is distinct from '1' then
+    raise exception 'the clock of a refused device request';
+  end if;
 end;
 $test$;
 

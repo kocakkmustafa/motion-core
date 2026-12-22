@@ -8,7 +8,9 @@
 --     trigger). A `denied` row that still carries its link belongs to a denial
 --     whose account delete was cut off; it behaves as before.
 --   * The housekeeping also removes the keyed digest of the parent's address
---     from every row that no longer waits for an answer.
+--     from every row that no longer waits for an answer, finishes a cut off
+--     denial whose link has run out (the account stays, restricted), and
+--     counts the 30 days of a refused device request from the refusal.
 --   * An approval given on the device is not lost when the child turns out to
 --     be in the parental consent band (13 or older) at sign-up.
 --   * Two older functions get the search path pg_catalog, pg_temp.
@@ -112,10 +114,15 @@ begin
 end;
 $$;
 
--- 3) The housekeeping: as in 20261222150000, plus the two updates that remove
---    parent_email_digest. That digest is needed only while a request waits for
---    its answer. They run after the expiry, so one run is enough, and they
---    also clean rows from before this migration.
+-- 3) The housekeeping: as in 20261222150000, plus
+--    * a cut off denial whose link has run out: nobody could finish it any
+--      more, and a new request could overwrite it. It becomes a finished one;
+--    * the two updates that remove parent_email_digest. That digest is needed
+--      only while a request waits for its answer. They run after the expiry,
+--      so one run is enough, and they also clean rows from before this
+--      migration;
+--    * a refused device request stays 30 days from the refusal, not from the
+--      first request, which can be weeks older.
 create or replace function public.motion_consent_housekeeping()
 returns integer
 language plpgsql
@@ -137,6 +144,11 @@ begin
     where status = 'pending' and expires_at < now();
   get diagnostics v_rows = row_count; v_all := v_all + v_rows;
   update public.motion_parental_consents
+    set token_digest = null, manage_digest = null
+    where status = 'denied' and token_digest is not null
+      and expires_at < now();
+  get diagnostics v_rows = row_count; v_all := v_all + v_rows;
+  update public.motion_parental_consents
     set parent_email_digest = null
     where status <> 'pending' and parent_email_digest is not null;
   get diagnostics v_rows = row_count; v_all := v_all + v_rows;
@@ -145,7 +157,9 @@ begin
     where status <> 'pending' and parent_email_digest is not null;
   get diagnostics v_rows = row_count; v_all := v_all + v_rows;
   delete from public.motion_device_consents
-    where created_at < now() - interval '30 days';
+    where case when status = 'denied'
+      then coalesce(decided_at, created_at) else created_at end
+        < now() - interval '30 days';
   get diagnostics v_rows = row_count; v_all := v_all + v_rows;
   delete from public.motion_consent_mail_counters where day < v_day - 1;
   get diagnostics v_rows = row_count; v_all := v_all + v_rows;

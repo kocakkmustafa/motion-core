@@ -3520,6 +3520,11 @@ Deno.test("O2-056: a kept refusal deletes nothing, restricts at once and keeps n
   for (const key of ["token_digest", "manage_digest", "parent_email_digest"]) {
     assert(stored![key] === null, `${key} is gone`);
   }
+  assert(
+    JSON.stringify(decisions) ===
+      JSON.stringify([{ status: "denied", method: "email_link" }]),
+    "one anonymous trace",
+  );
   const after = JSON.stringify(stored);
   await expectDeadLink("used by a kept refusal", token);
   assert(JSON.stringify(stored) === after, "the used link changes nothing");
@@ -3640,6 +3645,121 @@ Deno.test("O2-056: the device can read a kept refusal again; it stays final", as
   assert(deviceRows[0].parent_email_digest === null, "no parent digest");
   const restart = await device();
   assert(restart.status === 409, `restart ${restart.status}`);
+});
+
+// Per language: refusal kept, refusal deleted, what an ignored mail means.
+const REFUSAL_WORDS: Record<string, [string, string, string]> = {
+  "en": [
+    "If you decline, the account stays limited; this does not delete the account.",
+    "If you decline, the account is deleted.",
+    "an account that is not approved stays limited.",
+  ],
+  "tr": [
+    "Reddedersen hesap kısıtlı kalır; hesap bununla silinmez.",
+    "Reddedersen hesap silinir.",
+    "onaylanmayan hesap kısıtlı kalır.",
+  ],
+  "es-419": [
+    "Si rechazas, la cuenta sigue limitada; esto no elimina la cuenta.",
+    "Si rechazas, la cuenta se elimina.",
+    "una cuenta sin aprobar sigue limitada.",
+  ],
+  "pt-BR": [
+    "Se você recusar, a conta continua limitada; isso não exclui a conta.",
+    "Se você recusar, a conta será excluída.",
+    "uma conta não aprovada continua limitada.",
+  ],
+  "de": [
+    "Wenn du ablehnst, bleibt das Konto eingeschränkt; gelöscht wird es dadurch nicht.",
+    "Wenn du ablehnst, wird das Konto gelöscht.",
+    "Ein Konto ohne deine Zustimmung bleibt eingeschränkt.",
+  ],
+  "fr": [
+    "Si tu refuses, le compte reste limité ; cela ne supprime pas le compte.",
+    "Si tu refuses, le compte est supprimé.",
+    "un compte non approuvé reste limité.",
+  ],
+  "ja": [
+    "拒否した場合、アカウントは制限されたままになります。拒否によってアカウントが削除されることはありません。",
+    "拒否した場合、アカウントは削除されます。",
+    "承認されていないアカウントは制限されたままになります。",
+  ],
+  "ar": [
+    "إذا رفضت، يبقى الحساب مقيّدًا؛ ولا يؤدي الرفض إلى حذف الحساب.",
+    "إذا رفضت، يُحذف الحساب.",
+    "يبقى الحساب غير المُوافَق عليه مقيّدًا.",
+  ],
+  "it": [
+    "Se rifiuti, l'account resta limitato; il rifiuto non elimina l'account.",
+    "Se rifiuti, l'account viene eliminato.",
+    "un account non approvato resta limitato.",
+  ],
+  "ko": [
+    "거절하면 계정은 제한된 상태로 유지되며, 거절만으로 계정이 삭제되지는 않습니다.",
+    "거절하면 계정이 삭제됩니다.",
+    "승인되지 않은 계정은 제한된 상태로 유지됩니다.",
+  ],
+  "id": [
+    "Jika Anda menolak, akun tetap dibatasi; penolakan tidak menghapus akun.",
+    "Jika Anda menolak, akun akan dihapus.",
+    "akun yang belum disetujui tetap dibatasi.",
+  ],
+  "pl": [
+    "Jeśli odrzucisz, konto pozostanie ograniczone; odmowa nie usuwa konta.",
+    "Jeśli odrzucisz, konto zostanie usunięte.",
+    "niezatwierdzone konto pozostaje ograniczone.",
+  ],
+  "hi": [
+    "अस्वीकार करने पर खाता सीमित रहेगा; इससे खाता मिटाया नहीं जाता।",
+    "अस्वीकार करने पर खाता मिटा दिया जाएगा।",
+    "बिना स्वीकृति वाला खाता सीमित रहता है।",
+  ],
+  "zh-Hans": [
+    "如果你拒绝，该账户将继续受限；拒绝不会删除该账户。",
+    "如果你拒绝，该账户将被删除。",
+    "未获批准的账户将继续受限。",
+  ],
+};
+
+Deno.test("O2-056: the approved refusal words of every language stand in the mail", () => {
+  assert(Object.keys(REFUSAL_WORDS).length === 14, "fourteen languages");
+  for (const locale of consentLocales) {
+    const [kept, gone, ignored] = REFUSAL_WORDS[locale];
+    const values = { link: "L", expiresAt: "D" };
+    for (
+      const [mode, yes, no] of [["kept", kept, gone], ["deleted", gone, kept]]
+    ) {
+      const part = consentEmail(locale, values, mode as "kept" | "deleted")
+        .text.split("\n\n").at(-3)!;
+      assert(part.startsWith(yes), `${locale} ${mode}`);
+      assert(!part.includes(no), `${locale} ${mode}: not the other one`);
+      assert(part.endsWith(ignored), `${locale} ${mode}: stays limited`);
+    }
+  }
+});
+
+Deno.test("O2-056: a link keeps what its mail said after the switch is off again", async () => {
+  reset();
+  keepRefused();
+  const token = await accountLink();
+  Deno.env.delete("MOTION_CONSENT_REFUSAL");
+  const view = await post({ action: "view", token });
+  assert((await view.json()).refusal === "kept", "the page is told");
+  const deny = await post({ action: "decide", token, decision: "deny" });
+  assert(deny.status === 200, `status ${deny.status}`);
+  assert(deleted.length === 0 && stored!.status === "denied", "kept");
+  assert(stored!.token_digest === null, "finished");
+
+  // The other direction: "deleted" was said, the switch is on: nothing goes.
+  reset();
+  const other = await accountLink();
+  const before = await post({ action: "view", token: other });
+  assert((await before.json()).refusal === "deleted", "off: the page is told");
+  keepRefused();
+  const after = await post({ action: "view", token: other });
+  assert((await after.json()).refusal === "kept", "on: the page is told");
+  await post({ action: "decide", token: other, decision: "deny" });
+  assert(deleted.length === 0 && stored!.status === "denied", "kept too");
 });
 
 Deno.test("O2-056: the mail says what a refusal does, in every language", async () => {
