@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (O2-058)
+
+The current session is checked again after a replacement. No public API change except one optional parameter of `forTesting`.
+
+- When the SDK puts a new `Session` object in place while a check runs, the answer is still dropped, and the current session is now checked by itself with its own token, at most three times in a row. After that the phase is `unavailable` (retry, continue as guest). A replaced session inherits no proof, exactly as before; a sign-out, a guest choice or a newer check is never followed by such a check.
+- A replacement without an event after a finished check is noticed too: for the first minute after `initialize` with a stored session, when the app is resumed, and when the gate has to wait.
+- `refreshIdentity()` does not wait for a check that starts because its own answer was dropped. An explicit check takes over a waiting one.
+- `MotionIdentityGate`: once a session that came without an event has its own proof, the gate opens with a fresh scope. The retained State is not shown again. Before, only a new host key opened it; a host that resets its key sees no difference. A token refresh that arrives before that proof also starts a fresh scope. What a person sees: if the replacement comes after the app has opened, the checking screen returns for one request and the content starts again; without a connection at that moment it ends on retry and guest.
+- `MotionIdentityGate`: after 15 seconds of "Checking account…" the existing retry and guest choices appear (existing texts, 14 languages). The gate stays closed; a late answer still opens it.
+
 ## Unreleased (O2-095-C1)
 
 Texts, one additive option and one layout fix. No key or existing signature changes.
