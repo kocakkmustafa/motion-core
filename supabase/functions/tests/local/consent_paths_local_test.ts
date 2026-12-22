@@ -18,6 +18,7 @@ import {
   type TestUser,
   useHandlerEnv,
 } from "./support.ts";
+import { parentDigest } from "../../_shared/motion_parent_address.ts";
 
 const env = localEnv();
 useHandlerEnv(env);
@@ -81,9 +82,10 @@ function post(
 function requestAccount(
   teen: TestUser,
   headers: Record<string, string> = {},
+  parentEmail = newParent(),
 ): Promise<Response> {
   return post(
-    { action: "request", parentEmail: newParent(), locale: "en" },
+    { action: "request", parentEmail, locale: "en" },
     { Authorization: `Bearer ${teen.accessToken}`, ...headers },
   );
 }
@@ -116,6 +118,8 @@ const globalKey = () => `g:${utcDay()}`;
 async function clean(teens: TestUser[] = []): Promise<void> {
   smtp.options = {};
   Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
+  Deno.env.delete("MOTION_CONSENT_DIGEST_KEY");
+  Deno.env.delete("MOTION_CONSENT_DIGEST_KEY_PREVIOUS");
   await rest(env, "DELETE", `${COUNTERS}?counter_key=neq.none`);
   await rest(env, "DELETE", `${DEVICES}?device_token_digest=neq.none`);
   for (const teen of teens) await deleteTestUser(env, teen);
@@ -293,12 +297,17 @@ Deno.test("device path: five mails a day for one parent address", async () => {
     await clean();
     const before = smtp.mails.length;
     const parent = newParent();
+    const spellings = [parent, parent.toUpperCase(), ` ${parent} `];
     const seen = await answers(
-      Array.from({ length: 12 }, () => requestDevice(newDevice(), parent)),
+      Array.from(
+        { length: 12 },
+        (_, n) => requestDevice(newDevice(), spellings[n % 3]),
+      ),
     );
     assertEquals(seen, expected(5, 7, "daily_limit"), "answers");
     assertEquals(smtp.mails.length - before, 5, "mails");
-    assertEquals(await count(`p:${await sha256(parent)}`), 5, "counter");
+    const digest = await parentDigest(env.serviceKey, parent);
+    assertEquals(await count(`p:${digest}`), 5, "counter");
   } finally {
     await clean();
   }
@@ -517,6 +526,124 @@ Deno.test("account path: approve and deny at the same moment, exactly one takes 
     } finally {
       await clean([teen]);
     }
+  }
+});
+
+// ------------------------------------------- the pending address (O2-042)
+
+const CONSENT_TABLES = [
+  ACCOUNTS,
+  DEVICES,
+  COUNTERS,
+  "motion_consent_decisions",
+  "motion_age_declarations",
+];
+
+/** How many rows of the consent tables carry any of these texts. */
+async function traces(needles: string[]): Promise<number> {
+  let found = 0;
+  for (const table of CONSENT_TABLES) {
+    for (const row of await get(`${table}?select=*`)) {
+      const text = JSON.stringify(row).toLowerCase();
+      if (needles.some((n) => text.includes(n))) found++;
+    }
+  }
+  return found;
+}
+
+for (const path of ["account", "device"]) {
+  Deno.test(`${path} path: a key change breaks no sent link, and an approval leaves nothing of the address`, async () => {
+    await clean();
+    const teen = await newTeen();
+    const parent = newParent();
+    const [first, second] = [newDevice(), newDevice()];
+    try {
+      Deno.env.set("MOTION_CONSENT_DIGEST_KEY", first);
+      const device = newDevice();
+      const token = await linkOf(
+        path === "account"
+          ? requestAccount(teen, {}, parent)
+          : requestDevice(device, parent),
+      );
+      const digests = [
+        await parentDigest(first, parent),
+        await parentDigest(second, parent),
+        await parentDigest(env.serviceKey, parent),
+      ];
+      const needles = [parent, await sha256(parent), ...digests];
+      assertEquals(
+        await traces([digests[0]]),
+        path === "account" ? 1 : 2,
+        "pending: the keyed digest is there",
+      );
+      assertEquals(await traces(needles.slice(0, 2)), 0, "never unkeyed");
+
+      Deno.env.set("MOTION_CONSENT_DIGEST_KEY", second);
+      Deno.env.set("MOTION_CONSENT_DIGEST_KEY_PREVIOUS", first);
+      const view = await post({ action: "view", token });
+      assertEquals(
+        [view.status, (await view.json()).status],
+        [200, "pending"],
+        "the old link opens",
+      );
+      const decide = { action: "decide", token, decision: "approve" };
+      assertEquals(await answers([post(decide)]), ["200"], "approved");
+      assertEquals(await traces(needles), 0, "approved: 0 leftovers");
+      const withdraw = await post({ action: "withdraw", token });
+      assertEquals(withdraw.status, 200, "withdrawn with the same link");
+      assertEquals(await traces(needles), 0, "withdrawn: 0 leftovers");
+    } finally {
+      await clean([teen]);
+    }
+  });
+}
+
+Deno.test("device path: the previous key's mails still count, also under parallel requests, and nothing stays under it", async () => {
+  await clean();
+  const parent = newParent();
+  const [first, second] = [newDevice(), newDevice()];
+  try {
+    Deno.env.set("MOTION_CONSENT_DIGEST_KEY", first);
+    const device = newDevice();
+    const link = await linkOf(requestDevice(device, parent));
+    await linkOf(requestDevice(newDevice(), parent));
+    Deno.env.set("MOTION_CONSENT_DIGEST_KEY", second);
+    Deno.env.set("MOTION_CONSENT_DIGEST_KEY_PREVIOUS", first);
+    const seen = await answers(
+      Array.from({ length: 8 }, () => requestDevice(newDevice(), parent)),
+    );
+    assertEquals(seen, expected(3, 5, "daily_limit"), "five in all");
+    const old = `p:${await parentDigest(first, parent)}`;
+    const now = `p:${await parentDigest(second, parent)}`;
+    assertEquals([await count(old), await count(now)], [0, 5], "one counter");
+
+    // The first link of the previous key: its approval finds the moved counter.
+    const approve = { action: "decide", token: link, decision: "approve" };
+    assertEquals(await answers([post(approve)]), ["200"], "approved");
+    assertEquals([await count(old), await count(now)], [0, 0], "0 leftovers");
+
+    // The table refuses a rename onto a counter that exists: the request goes
+    // on under the current key.
+    await clean();
+    for (const [key, value] of [[old, 1], [now, 4]]) {
+      await rest(env, "POST", COUNTERS, {
+        counter_key: key,
+        day: utcDay(),
+        count: value,
+      });
+    }
+    Deno.env.set("MOTION_CONSENT_DIGEST_KEY", second);
+    Deno.env.set("MOTION_CONSENT_DIGEST_KEY_PREVIOUS", first);
+    assertEquals(
+      [
+        ...await answers([requestDevice(newDevice(), parent)]),
+        ...await answers([requestDevice(newDevice(), parent)]),
+      ],
+      ["200", "429 daily_limit"],
+      "both keys counted",
+    );
+  } finally {
+    await clean();
   }
 });
 
