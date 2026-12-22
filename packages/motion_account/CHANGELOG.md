@@ -2,7 +2,7 @@
 
 ## Unreleased (O2-017)
 
-- Dependencies: `supabase_flutter` is pinned exactly to 2.18.5 (was 2.18.4), together with `motion_entitlements`; the two pins must always move in one change. A consumer that moves its pin to this revision must set its own `supabase_flutter` line to 2.18.5, or version resolution fails. Consumers on an older pin are not affected. The only library change in 2.18.5 is that pausing the app also cancels the pending reconnect of a dropped Realtime socket; this package does not use Realtime.
+- Dependencies: `supabase_flutter` is pinned exactly to 2.18.5 (was 2.18.4), together with `motion_entitlements`; the two pins must always move in one change. A consumer that moves its pin to this revision must let its own `supabase_flutter` line resolve to 2.18.5 (an exact pin must be moved to it), or version resolution fails. Consumers on an older pin are not affected. The only library change in 2.18.5 is that pausing the app also cancels the pending reconnect of a dropped Realtime socket; this package does not use Realtime.
 
 ## Unreleased (OST-061)
 
