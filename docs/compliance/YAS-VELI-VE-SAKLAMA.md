@@ -207,7 +207,7 @@ doğası; kayıt sunucuda tutulur).
 açıktır. **Gerekçe:** beş app'in ortak istemcisi makbuzu oturum taşımayan ayrı
 bir istemciyle okur (`motion_account_runtime.dart`, `receiptClient`): Auth
 süresi dolmuş oturumu atmış olsa bile cihazdaki hesap dosyaları silme
-makbuzuyla temizlenebilsin. Donuk dört app (Core `5b15308`'e pinli) aynı yolu
+makbuzuyla temizlenebilsin. Donuk dört app (Core `5b15308`, Lissom `4145a04`) aynı yolu
 kullanır; `anon` yürütme hakkını kaldırmak onlarda makbuzu "sonuçsuz"
 bırakır ve silinen hesabın yerel dosyaları hiç temizlenmez. Bu yüzden hakkı
 kaldıran bir migration YAZILMADI.
@@ -238,7 +238,21 @@ metni:** geçersiz UUID ya da null girdide hata gövdesi iç ayrıntı (tablo,
 (Orchestration): `anon` erişimi gerekçeli olarak kalır; Supabase güvenlik
 danışmanının bulgusu bu gerekçeyle kabul edilmiştir. **Kapanış koşulu:**
 donuk dört app emekli olunca (OST-190) bu erişim kapatılır ve istemci
-makbuzu oturumlu yoldan okur.
+makbuzu oturumlu yoldan okur. Ostinato 1.0.2 ve 1.0.3 de makbuzu aynı
+oturumsuz yoldan okur (Core `5b15308` ve `aad116d`); kapanış bu iki sürümü de
+beklemelidir.
+
+**Yetkisiz yollar (O2-053):** hesap silme, hesabın kendi canlı oturumunu ister.
+Oturumsuz istek, proje anahtarı, bozulmuş ya da süresi dolmuş jeton, çıkış
+yapılmış oturum ve silinmiş hesabın jetonu `401`; başka bir hesabın (başka
+ürünün üyesi dahil) `expectedUserId` ile adı verilen hesabı silme isteği `409`
+alır ve hiçbir hesap silinmez. Makbuz kayıtlarını ve sunucunun makbuz
+işlevlerini hiçbir istemci rolü okuyamaz, yazamaz, silemez. Yayındaki
+istemcilerin silme isteği ve makbuz okuması bugünkü yanıtını korur. Testler:
+`supabase/functions/tests/deletion_contract_test.ts` (CI) ve
+`supabase/functions/tests/local/deletion_access_local_test.ts` (yerel yığın).
+Süresi dolmuş jeton yalnız ilk dosyada, Auth'un ret yanıtı taklit edilerek
+sınanır.
 
 ## Tek hesap, beş app
 
