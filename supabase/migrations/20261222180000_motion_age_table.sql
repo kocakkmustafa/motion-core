@@ -22,6 +22,29 @@
 
 set local lock_timeout = '5s';
 
+-- 0) Only on top of the earlier migrations. Without them, "create or replace"
+--    below would CREATE these functions, open to every role.
+do $$
+declare
+  f text;
+begin
+  foreach f in array array[
+    'public.motion_consent_age(text)',
+    'public.motion_age_band(text, text, date)',
+    'public.motion_account_restricted(uuid)',
+    'public.motion_store_age_declaration(uuid, text, text, text, text)',
+    'public.motion_unconsented_classes(uuid)'] loop
+    if to_regprocedure(f) is null then
+      raise exception 'an earlier migration is missing: %', f;
+    end if;
+  end loop;
+  if not exists (select 1 from pg_catalog.pg_trigger
+      where tgname = 'motion_consent_refusal_final') then
+    raise exception 'migration 20261222170000 is missing';
+  end if;
+end;
+$$;
+
 -- 1) The table, by version. motion_consent_age(text) is the first table and
 --    stays as it is.
 create or replace function public.motion_consent_age(
