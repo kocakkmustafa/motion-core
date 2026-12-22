@@ -1166,13 +1166,13 @@ Deno.test("OST-199: a body stream that breaks answers 400 invalid_request on del
 });
 
 // ------------------------------------------------------------------- O2-047
-// Storage failure on the four account endpoints. One step (or the whole
-// database, or Auth) fails in three ways: an error answer, an unavailable
-// answer, no connection. Contract pinned here:
+// Storage failure on the four account endpoints. One step (or every table and
+// RPC call, or Auth) fails in three ways: an error answer, an unavailable
+// answer, no connection. A call that never answers is not covered. Pinned here:
 //   * the quota store alone never decides: all four endpoints go on (fail-open)
 //     and give their normal answer;
-//   * every later step fails closed: no membership, purchase, trial offer or
-//     deletion receipt is ever claimed from a step that failed;
+//   * the steps after it: the refusal each endpoint answers today when that
+//     step fails, and that the call stops there;
 //   * the failing step's own message is full of private values here, and none
 //     of them reaches an error answer or a log line.
 type Step =
@@ -1185,11 +1185,13 @@ type Step =
   | "ledgerWrite"
   | "receipt"
   | "authDelete"
+  | "storeToken"
   | "store";
 
 function stepOf(url: URL, method: string): Step | null {
   const path = url.pathname;
   if (url.hostname === "androidpublisher.googleapis.com") return "store";
+  if (url.hostname === "oauth2.googleapis.com") return "storeToken";
   if (path === "/auth/v1/user") return "auth";
   if (path.startsWith("/auth/v1/admin/users/")) return "authDelete";
   if (path.endsWith("/rpc/motion_edge_rate_slot")) return "slot";
@@ -1205,19 +1207,28 @@ function stepOf(url: URL, method: string): Step | null {
 }
 
 const APPLE_TRANSACTION = "1000000000000047";
+const MARKER_B = await sha256Hex(USER_B);
+const PLAY_ACCOUNT_ENV = "MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT";
+// Another account than the one above: the access token is cached per account,
+// so only a new one makes the function ask Google for a token.
+const OTHER_PLAY_ACCOUNT = (await fixtureGoogleServiceAccount())
+  .replace("fixture@", "o2-047@");
 const PRIVATE_VALUES = [
   USER_A,
   USER_B,
   MARKER_A,
+  MARKER_B,
   "tok-a",
   "a1@example.invalid",
+  JSON.parse(OTHER_PLAY_ACCOUNT).client_email,
+  JSON.parse(OTHER_PLAY_ACCOUNT).private_key.split("\n")[1],
   "purchase-token-1",
   "stored-token",
   APPLE_TRANSACTION,
   OFFER.appTransactionId,
   "fixture-server",
   "fixture-access",
-  "MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT",
+  PLAY_ACCOUNT_ENV,
   "MOTION_APPLE_IAP",
 ];
 const SPILL = `Key (user_id, token)=(${PRIVATE_VALUES.join(", ")})`;
@@ -1268,8 +1279,10 @@ async function callWith(
   let waited = 0;
   const base = globalThis.fetch;
   const realTimeout = globalThis.setTimeout;
-  const methods = ["debug", "info", "log", "warn", "error", "trace"] as const;
-  const realConsole = methods.map((name) => console[name]);
+  const out = console as unknown as Record<string, unknown>;
+  const realConsole = Object.entries(out).filter(([, method]) =>
+    typeof method === "function"
+  );
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input instanceof Request ? input.url : input));
     const step = stepOf(url, init?.method ?? "GET");
@@ -1281,8 +1294,8 @@ async function callWith(
     waited += ms ?? 0;
     return realTimeout(work, 0);
   }) as typeof setTimeout;
-  for (const name of methods) {
-    console[name] = (...args: unknown[]) => {
+  for (const [name] of realConsole) {
+    out[name] = (...args: unknown[]) => {
       logged.push(
         args.map((a) => typeof a === "string" ? a : Deno.inspect(a)).join(" "),
       );
@@ -1296,7 +1309,7 @@ async function callWith(
   } finally {
     globalThis.fetch = base;
     globalThis.setTimeout = realTimeout;
-    methods.forEach((name, i) => console[name] = realConsole[i]);
+    for (const [name, method] of realConsole) out[name] = method;
   }
   const visible = [...logged];
   if (response.status !== 200) {
@@ -1372,7 +1385,7 @@ for (const [endpoint, call] of ENDPOINTS) {
   });
 }
 
-Deno.test("O2-047: the whole database fails: nothing is granted, offered or written; deletion depends on Auth alone", async () => {
+Deno.test("O2-047: every table and RPC call fails while Auth works: three endpoints refuse and write nothing, deletion goes on", async () => {
   for (const [kind, fault] of Object.entries(FAULTS)) {
     const down = Object.fromEntries(
       DATABASE_STEPS.map((step) => [step, fault]),
@@ -1415,8 +1428,7 @@ Deno.test("O2-047: the whole database fails: nothing is granted, offered or writ
 });
 
 Deno.test("O2-047: Auth fails: every endpoint refuses, takes no slot and does nothing", async () => {
-  // Today's answers, kept for the released clients: check-membership says 503
-  // (OST-155), the other three 401.
+  // Today's answers: check-membership says 503 (OST-155), the other three 401.
   const refusals: Record<string, [number, string]> = {
     "check-membership": [503, "server_unavailable"],
     "verify-purchase": [401, "unauthorized"],
@@ -1434,7 +1446,7 @@ Deno.test("O2-047: Auth fails: every endpoint refuses, takes no slot and does no
   }
 });
 
-Deno.test("O2-047: check-membership never answers active from a step that failed", async () => {
+Deno.test("O2-047: check-membership does not answer active for the asked app when a review, row or store step failed", async () => {
   for (const [kind, fault] of Object.entries(FAULTS)) {
     // The store confirms the subscription; one database step fails.
     for (const step of ["review", "rowRead", "rowWrite"] as const) {
@@ -1471,7 +1483,7 @@ Deno.test("O2-047: check-membership never answers active from a step that failed
   }
 });
 
-Deno.test("O2-047: verify-purchase confirms nothing until every write is stored, and a retry then succeeds", async () => {
+Deno.test("O2-047: verify-purchase answers 503 until every write is stored, and a retry then succeeds", async () => {
   const trial = {
     productId: "jablab_motion_plus",
     offerDetails: { basePlanId: "monthly", offerTags: ["motion-plus-trial"] },
@@ -1506,16 +1518,16 @@ Deno.test("O2-047: an Ostinato restore answers unavailable when the owner or the
       originatingAppId: "ostinato",
       productId: "ostinato_individual",
     });
-  const otherMarker = await sha256Hex(USER_B);
   for (const [kind, fault] of Object.entries(FAULTS)) {
     for (const step of ["rowRead", "receipt"] as const) {
       reset();
       playAnswer = playPurchase(
         { productId: "ostinato_individual" },
-        otherMarker,
+        MARKER_B,
       );
       const seen = await callWith({ [step]: fault }, restore);
       refusedWith(seen, 503, "verification_write_failed", `${kind}: ${step}`);
+      same(seen.logged, [], `${kind}: ${step} logs nothing`);
       assert(seen.steps.includes(step), `${kind}: ${step} was reached`);
       assert(!seen.steps.includes("rowWrite"), `${kind}: ${step} no write`);
     }
@@ -1528,6 +1540,24 @@ Deno.test("O2-047: a store failure on verify-purchase leaks neither the receipt 
     const seen = await callWith({ store: fault }, callPurchase);
     refusedWith(seen, 503, "store_unavailable", kind);
     same(seen.logged, [], `${kind}: no log line`);
+  }
+  const playAccount = Deno.env.get(PLAY_ACCOUNT_ENV)!;
+  try {
+    Deno.env.set(PLAY_ACCOUNT_ENV, OTHER_PLAY_ACCOUNT);
+    for (const [kind, fault] of Object.entries(FAULTS)) {
+      reset();
+      const seen = await callWith({ storeToken: fault }, callPurchase);
+      refusedWith(seen, 503, "store_unavailable", `${kind}: store token`);
+      same(seen.logged, [], `${kind}: store token: no log line`);
+      assert(seen.steps.includes("storeToken"), `${kind}: token was asked`);
+      assert(!seen.steps.includes("store"), `${kind}: no lookup without it`);
+    }
+    Deno.env.delete(PLAY_ACCOUNT_ENV);
+    const google = await callWith({}, callPurchase);
+    refusedWith(google, 503, "store_not_configured", "Play account missing");
+    same(google.logged, [], "Play account missing: no log line");
+  } finally {
+    Deno.env.set(PLAY_ACCOUNT_ENV, playAccount);
   }
   reset();
   const apple = await callWith({}, () =>
