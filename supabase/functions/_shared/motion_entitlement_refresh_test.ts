@@ -5,7 +5,7 @@ import {
   type StoredEntitlement,
   type StoreVerifiers,
 } from "./motion_entitlement_refresh.ts";
-import { incompleteVerificationTime } from "./motion_membership_ttl.ts";
+import { INCOMPLETE_VERIFICATION } from "./motion_membership_ttl.ts";
 import type { ProviderVerifiedPurchase } from "./motion_purchase_claim.ts";
 import {
   StoreConfigurationError,
@@ -343,7 +343,7 @@ Deno.test("O2-047-F: a trial that could not be recorded leaves the verified row 
   assert(stored.state === "active", "with the verified state");
   assert(stored.expires_at === "2026-11-25T12:00:00.000Z", "and expiry");
   assert(
-    stored.verified_at === incompleteVerificationTime(now),
+    stored.verified_at === INCOMPLETE_VERIFICATION,
     "but not as freshly verified",
   );
 });

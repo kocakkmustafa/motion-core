@@ -16,13 +16,15 @@ export const MEMBERSHIP_TTL_SECONDS = 60;
 
 /**
  * `verified_at` of a row whose verification could not be recorded completely
- * (O2-047-F: the trial record is missing). An hour back is older than every
- * window in which a stored row answers for the store (this TTL and
- * REVOKED_RETRY_SECONDS), so the next check asks the store again and repeats
- * the missing write.
+ * (O2-047-F: the trial record is missing). The time is a mark, not a moment:
+ * it is older than every window in which a stored row answers for the store,
+ * so each check asks the store again and repeats the missing write, and only a
+ * complete verification replaces it.
  */
-export function incompleteVerificationTime(now: Date): string {
-  return new Date(now.getTime() - 60 * 60 * 1000).toISOString();
+export const INCOMPLETE_VERIFICATION = "1970-01-01T00:00:00.000Z";
+
+export function isIncompleteVerification(verifiedAt: string): boolean {
+  return Date.parse(verifiedAt) === Date.parse(INCOMPLETE_VERIFICATION);
 }
 
 /** Another isolate's clock may run a little ahead of this one. */

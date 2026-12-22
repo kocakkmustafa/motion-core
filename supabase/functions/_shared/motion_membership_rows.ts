@@ -22,7 +22,10 @@ import type {
   RefreshError,
   RefreshResult,
 } from "./motion_entitlement_refresh.ts";
-import { decideMembershipRow } from "./motion_membership_ttl.ts";
+import {
+  decideMembershipRow,
+  isIncompleteVerification,
+} from "./motion_membership_ttl.ts";
 import type { MotionStore } from "./motion_purchase_claim.ts";
 
 /** Rows processed per call; the rest raise an alarm (the query asks 21). */
@@ -136,7 +139,7 @@ export async function evaluateMembership(
         ok: true,
         granting: false,
         appId: null,
-        trialRecorded: true,
+        trialRecorded: !isIncompleteVerification(row.verified_at),
       });
     let work: Promise<Outcome>;
     if (revoked) {
@@ -175,10 +178,12 @@ export async function evaluateMembership(
 
   const outcomes = await Promise.all(entries.map((entry) => entry.work));
 
-  // A failed revoked retry stamps verified_at (isolated: never breaks the answer).
+  // A failed revoked retry stamps verified_at (isolated: never breaks the
+  // answer). An incomplete verification keeps its mark and stays due.
   await Promise.allSettled(
     entries.flatMap((entry, i) =>
-      entry.revoked && !outcomes[i].ok && deps.touch
+      entry.revoked && !outcomes[i].ok && deps.touch &&
+        !isIncompleteVerification(entry.row.verified_at)
         ? [deps.touch(entry.row)]
         : []
     ),
@@ -186,7 +191,8 @@ export async function evaluateMembership(
 
   let active = false;
   let anyActive = false;
-  let anyFailed = false;
+  let anyFailed = ordered.slice(MAX_MEMBERSHIP_ROWS)
+    .some((row) => isIncompleteVerification(row.verified_at));
   let firstRelevantError: RefreshError | null = null;
   let firstError: RefreshError | null = null;
   let liveRows = 0;

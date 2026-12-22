@@ -11,7 +11,7 @@ import {
   type StoreEvidence,
   type StoreLookup,
 } from "./motion_store_provider.ts";
-import { incompleteVerificationTime } from "./motion_membership_ttl.ts";
+import { INCOMPLETE_VERIFICATION } from "./motion_membership_ttl.ts";
 import { recordMotionPlusTrial } from "./motion_trial_ledger.ts";
 import {
   accountMarkerMismatch,
@@ -223,7 +223,7 @@ export async function refreshStoredEntitlement(
   );
   const values = trialRecorded
     ? { ...verified }
-    : { ...verified, verified_at: incompleteVerificationTime(now) };
+    : { ...verified, verified_at: INCOMPLETE_VERIFICATION };
   if (!await updateRow(admin, row, values)) {
     return fail("membership_unavailable");
   }

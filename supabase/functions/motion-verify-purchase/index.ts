@@ -13,7 +13,7 @@ import {
   verifyApplePurchase,
   verifyGooglePurchase,
 } from "../_shared/motion_store_provider.ts";
-import { incompleteVerificationTime } from "../_shared/motion_membership_ttl.ts";
+import { INCOMPLETE_VERIFICATION } from "../_shared/motion_membership_ttl.ts";
 import { recordMotionPlusTrial } from "../_shared/motion_trial_ledger.ts";
 import { resolveOstinatoRestore } from "../_shared/motion_ostinato_restore.ts";
 
@@ -171,7 +171,7 @@ Deno.serve(async (request: Request) => {
     matching[0],
   );
   if (!trialRecorded) {
-    row = { ...row, verified_at: incompleteVerificationTime(new Date()) };
+    row = { ...row, verified_at: INCOMPLETE_VERIFICATION };
   }
   const write = existing
     ? admin.from("motion_entitlements")
