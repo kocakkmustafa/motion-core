@@ -232,3 +232,87 @@ Deno.test("OST-118 local: a failed revoked retry stamps verified_at and is not r
     await deleteTestUser(env, user);
   }
 });
+
+Deno.test("O2-047-F local: a trial the database refuses is not stored, the row stays due, and the next check records it", async () => {
+  const user = await createTestUser(env);
+  guard.calls.clear();
+  const token = `rows-trial-${crypto.randomUUID()}`;
+  const marker = await sha256Hex(user.id.toLowerCase());
+  guard.stub(PLAY, () =>
+    Response.json({
+      subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+      externalAccountIdentifiers: { obfuscatedExternalAccountId: marker },
+      lineItems: [{
+        productId: "jablab_motion_plus",
+        expiryTime: new Date(Date.now() + 7 * DAY).toISOString(),
+        offerDetails: {
+          basePlanId: "monthly",
+          offerTags: ["motion-plus-trial"],
+        },
+      }],
+    }));
+  const ledger = () =>
+    rest(env, "GET", `motion_trial_ledger?user_id=eq.${user.id}&select=scope`);
+  const member = {
+    active: true,
+    anyActive: true,
+    motionPlusTrialAvailable: false,
+  };
+  const base = globalThis.fetch;
+  try {
+    await rest(env, "POST", "motion_entitlements", {
+      user_id: user.id,
+      app_id: "motion_plus",
+      store: "google",
+      product_id: "jablab_motion_plus",
+      original_transaction_id: token,
+      state: "active",
+      expires_at: new Date(Date.now() + DAY).toISOString(),
+      verified_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+    });
+    // An unknown store name breaks the table's own check constraint.
+    let refused = 0;
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      if (
+        !url.pathname.endsWith("/motion_trial_ledger") ||
+        init?.method !== "POST"
+      ) return await base(input, init);
+      const response = await base(url, {
+        ...init,
+        body: JSON.stringify({
+          ...JSON.parse(String(init.body)),
+          store: "none",
+        }),
+      });
+      if (response.status === 400) refused++;
+      return response;
+    }) as typeof fetch;
+    for (const label of ["first", "repeated"]) {
+      const response = await call(user.accessToken);
+      assertEquals(response.status, 200, `${label}: status`);
+      assertEquals(await response.json(), member, `${label}: answer`);
+    }
+    assertEquals(refused, 2, "the database refused both records");
+    assertEquals(guard.calls.get(PLAY), 2, "the store was asked both times");
+    assertEquals(await ledger(), [], "no trial is stored");
+    globalThis.fetch = base;
+    const later = await call(user.accessToken);
+    assertEquals(await later.json(), member, "recorded: answer");
+    assertEquals(
+      await ledger(),
+      [{ scope: "motion_plus" }],
+      "the trial is stored",
+    );
+    const fresh = await call(user.accessToken);
+    assertEquals(await fresh.json(), member, "from the stored row");
+    assertEquals(guard.calls.get(PLAY), 3, "a complete row is not asked again");
+    assertEquals(guard.blocked, [], "no unexpected outbound host");
+  } finally {
+    globalThis.fetch = base;
+    await deleteTestUser(env, user);
+  }
+});
