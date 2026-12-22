@@ -2,10 +2,9 @@
 
 21 Ekim 2026 kurucu kararlarının Core uygulaması: beş Motion app'i global pazarda
 13+ gençler dahil; saklama kısa profil. **Bu belge hukuki görüş değildir.** Ülke
-yaş tablosu mühendislik varsayılanıdır; mağaza başvurusundan önce hukuk
-incelemesi gerekir. Kaynak: `packages/motion_account/lib/src/motion_age_policy.dart`
-ve `supabase/migrations/20261021190000_motion_age_consent_retention.sql`
-(tablo eşliği paket testinde denetlenir).
+yaş tablosu bir ürün kararıdır (2026-12-22). Kaynak: `packages/motion_account/lib/src/motion_age_policy.dart`
+ve `supabase/migrations/20261222180000_motion_age_table.sql` (ilk tablo:
+`20261021190000`). Tablo eşliği paket testinde denetlenir: iki taraf ayrılırsa kırmızı.
 
 ## Yaş kapısı
 
@@ -19,13 +18,29 @@ ve `supabase/migrations/20261021190000_motion_age_consent_retention.sql`
 Nötr yaş ekranı: ön seçili değer yok, eşik ipucu yok, gün sorulmaz (yalnız `YYYY-MM`).
 Doğum ayı içinde doğum günü "geçmemiş" sayılır (yaş asla büyütülmez). Ülke:
 host'un verdiği bölge (ör. mağaza storefront) yoksa cihaz bölgesi; bilinmiyorsa
-16 (GDPR Art. 8 en sıkı değeri). Beyan bir kez yapılır; düzeltme destek
+18. Beyan bir kez yapılır; düzeltme destek
 üzerinden (reddedilen gencin yaşı yeniden yazması engellenir). Rıza yaşına
 ulaşan genç, sunucu bandı tarihle yeniden hesapladığı için kendiliğinden açılır.
 
-Ülke tablosu (rıza yaşı): AB/AEA üye ülke GDPR Art. 8 değerleri; GB 13; US 13;
+Ülke tablosu (rıza yaşı), sürüm `2026-12-22.1`: AB/AEA üye ülke GDPR Art. 8
+değerleri (DK 15, NO 13); GB 13; US 13;
 CA 14 (Quebec); BR 16 (ECA Digital); MX 18; AR 16; KR 14; CN 14; JP 16;
-IN 18 (DPDP); ID 18; SA 18; AE 18; TR 18; AU 16; CH 16; diğer → 16.
+IN 18 (DPDP); ID 18; SA 18; AE 18; TR 18; AU 16; CH 16; diğer → 18.
+
+### Tablo değişince eski hesaplar (O2-057)
+
+Her beyan, sorulduğu tablonun sürümünü taşır (`policy_version`) ve hep o tabloyla
+değerlendirilir. İlk tablo (`2026-10-21.1`: DK 13, diğer 16) bu yüzden iki tarafta da
+durur. Sonuç: var olan hesap ve eski uygulama sürümü aynı yanıtı alır; hiçbir hesap
+silinmez, kısıtlanmaz ya da açılmaz, üyelik kaydı değişmez. Yeni tablo yalnız onunla
+sorulan beyanlara uygulanır. Bilinmeyen sürüm yeni tabloyu alır. Yaş değişikliği her
+zaman yeni bir sürüm ve yeni bir migration'dır.
+
+Yaşını hiç beyan etmemiş hesap: sunucu onu kısıtlı saymaz (eski sürümler çalışmaya
+devam eder), ama çalışma eşitlemesi yaşı ister ve yeni satın alma, ayarı açıkken,
+yaşsız yapılamaz. `MotionAccountPage` için `limitUndeclaredAge` profil kaydını da yanıta
+kadar kapatır; `ageQuestionOnly` yalnız soruyu gösterir ("Şimdi değil" ile kapanır,
+hesap sınırlı kalır). İkisi de varsayılan olarak kapalıdır.
 
 ## Veli/vasi onayı
 

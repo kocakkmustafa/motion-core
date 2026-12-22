@@ -808,4 +808,149 @@ begin
 end;
 $test$;
 
+-- O2-057: an age is judged by the table it was stated with. Existing accounts
+-- (table '2026-10-21.1') and old app versions keep their result; statements
+-- made with a newer or an unknown table get Denmark 15 and 18 for every
+-- country the table does not name.
+create function pg_temp.o57(n integer) returns uuid language sql as $$
+  select ('0a570000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid $$;
+do $test$
+declare
+  old_v constant text := '2026-10-21.1';
+  new_v constant text := '2026-12-22.1';
+  ym13 text := to_char(current_date - interval '13 years 2 months', 'YYYY-MM');
+  ym14 text := to_char(current_date - interval '14 years 2 months', 'YYYY-MM');
+  ym15 text := to_char(current_date - interval '15 years 2 months', 'YYYY-MM');
+  ym17 text := to_char(current_date - interval '17 years 2 months', 'YYYY-MM');
+  x record;
+  got text;
+  n integer := 0;
+  before_ages text;
+  before_paid text;
+  before_users bigint;
+begin
+  -- Every country and age: the first table answers as before, the form
+  -- without a version too, and the new one differs only for Denmark and the
+  -- countries it does not name.
+  for x in
+    select c, public.motion_consent_age(c) as one,
+      public.motion_consent_age(c, old_v) as old,
+      public.motion_consent_age(c, new_v) as new,
+      public.motion_consent_age(c, 'whatever') as other,
+      public.motion_consent_age(c, null) as none
+    from (select chr(a) || chr(b) as c from generate_series(65, 90) a,
+        generate_series(65, 90) b union all select null union all select '') k
+  loop
+    if x.old is distinct from x.one or x.other is distinct from x.new
+       or x.none is distinct from x.new then
+      raise exception 'table by version: %', x;
+    end if;
+    if x.new is distinct from x.one then
+      n := n + 1;
+      if x.c = 'DK' and (x.one, x.new) = (13, 15) then continue; end if;
+      if (x.one, x.new) is distinct from (16, 18) then
+        raise exception 'unexpected change of an age: %', x;
+      end if;
+    end if;
+  end loop;
+  -- 676 codes, null and '': the 46 named countries keep their age but DK.
+  if n <> 678 - 46 + 1 then
+    raise exception 'countries with a new age: %', n;
+  end if;
+  if (select array_agg(public.motion_consent_age(c, new_v) order by i)
+      from unnest(array['DK', 'NO', 'TR', 'ZZ', null, 'dk'])
+        with ordinality k(c, i))
+     is distinct from array[15, 13, 18, 18, 18, 15] then
+    raise exception 'the accepted ages are not in the table';
+  end if;
+
+  -- Accounts from before the change, each with a paid membership.
+  for x in select * from (values
+    (1, ym13, 'DK', old_v, false), (2, ym17, 'ZZ', old_v, false),
+    (3, ym17, 'TR', old_v, true),  (4, ym13, 'NO', old_v, false),
+    -- the same people with the new table
+    (11, ym13, 'DK', new_v, true), (12, ym17, 'ZZ', new_v, true),
+    (13, ym17, 'TR', new_v, true), (14, ym13, 'NO', new_v, false),
+    (15, ym15, 'DK', new_v, false), (16, ym14, 'DK', new_v, true)
+  ) as v(id, ym, country, version, closed) loop
+    insert into auth.users
+      (id, instance_id, aud, role, email, encrypted_password,
+       raw_user_meta_data, created_at, updated_at)
+    values
+      (pg_temp.o57(x.id), '00000000-0000-0000-0000-000000000000',
+       'authenticated', 'authenticated', 'o2057-' || x.id || '@motion.test',
+       'x', jsonb_build_object('motion_age', jsonb_build_object(
+         'birth_year_month', x.ym, 'country', x.country,
+         'policy_version', x.version)), now(), now());
+    insert into public.motion_entitlements values (pg_temp.o57(x.id),
+      'ostinato', 'apple', 'p', 'o57-' || x.id, 'active',
+      now() + interval '30 days', now());
+    if public.motion_account_restricted(pg_temp.o57(x.id)) <> x.closed then
+      raise exception 'restriction of case %', x;
+    end if;
+    if (select class = '02' from public.motion_unconsented_classes(
+          pg_temp.o57(x.id))) is not distinct from x.closed then
+      raise exception 'class of case %', x;
+    end if;
+  end loop;
+
+  -- An account that never stated an age is not restricted by the server: old
+  -- app versions keep their result. It states its age once and gets the band
+  -- of the table its app shows.
+  insert into auth.users
+    (id, instance_id, aud, role, email, encrypted_password, created_at,
+     updated_at)
+  select pg_temp.o57(i), '00000000-0000-0000-0000-000000000000',
+    'authenticated', 'authenticated', 'o2057-' || i || '@motion.test', 'x',
+    now(), now() from generate_series(21, 23) i;
+  insert into public.motion_entitlements values (pg_temp.o57(22), 'ostinato',
+    'apple', 'p', 'o57-22', 'active', now() + interval '30 days', now());
+  if public.motion_account_restricted(pg_temp.o57(21)) then
+    raise exception 'an undeclared account is restricted';
+  end if;
+  for x in select * from (values (21, old_v, 'teen', false),
+    (22, new_v, 'parental_consent_required', true)) as v(id, version, band, closed)
+  loop
+    set local role authenticated;
+    perform set_config('request.jwt.claims', json_build_object(
+      'sub', pg_temp.o57(x.id), 'role', 'authenticated')::text, true);
+    got := public.motion_record_age_declaration(ym14, 'DK', x.version);
+    reset role;
+    perform set_config('request.jwt.claims', '', true);
+    if got <> x.band
+       or public.motion_account_restricted(pg_temp.o57(x.id)) <> x.closed then
+      raise exception 'late statement %: %', x, got;
+    end if;
+  end loop;
+
+  -- Nobody lost an account or a paid right, and the approval opens again.
+  select string_agg(d::text, '|' order by d.user_id) into before_ages
+    from public.motion_age_declarations d;
+  select string_agg(e::text, '|' order by e.user_id) into before_paid
+    from public.motion_entitlements e where e.state = 'active';
+  before_users := (select count(*) from auth.users
+    where email like 'o2057-%');
+  if before_users <> 13 or (select count(*) from public.motion_entitlements
+      where original_transaction_id like 'o57-%' and state = 'active') <> 11 then
+    raise exception 'an account or a membership is missing';
+  end if;
+  perform public.motion_purge_unconsented_accounts();
+  insert into public.motion_parental_consents
+      (user_id, status, parent_email_digest, expires_at)
+    values (pg_temp.o57(22), 'approved', repeat('a', 64),
+      now() + interval '7 days');
+  if public.motion_account_restricted(pg_temp.o57(22)) then
+    raise exception 'the approval did not open the account';
+  end if;
+  if before_ages is distinct from (select string_agg(d::text, '|'
+        order by d.user_id) from public.motion_age_declarations d)
+     or before_paid is distinct from (select string_agg(e::text, '|'
+        order by e.user_id) from public.motion_entitlements e
+        where e.state = 'active')
+     or (select count(*) from auth.users where email like 'o2057-%') <> 13 then
+    raise exception 'a statement, membership or account changed';
+  end if;
+end;
+$test$;
+
 rollback;

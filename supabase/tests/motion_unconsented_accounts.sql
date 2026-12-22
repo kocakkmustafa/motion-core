@@ -360,6 +360,12 @@ begin
     select regexp_matches(prosrc, 'when ''([A-Z]{2})''', 'g') as m
     from pg_proc where oid = 'public.motion_consent_age(text)'::regprocedure
   ) x;
+  -- both tables, the first and the one of today (O2-057)
+  if named is distinct from (select string_agg(m[1], ',' order by m[1]) from (
+    select regexp_matches(prosrc, 'when ''([A-Z]{2})''', 'g') as m from pg_proc
+    where oid = 'public.motion_consent_age(text,text)'::regprocedure) x) then
+    raise exception 'the two age tables name different countries';
+  end if;
   begin
     -- 13 years: under every limit but 13, and there no parent is needed
     update public.motion_age_declarations set birth_year_month = pg_temp.ym(160)

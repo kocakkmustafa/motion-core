@@ -185,6 +185,14 @@
    "veri_kaybi_riski": "var",
    "veri_kaybi_aciklama": "Migration kendisi satır değiştirmez ve hesap silmez. Bakım işlevi çağrılınca süresi geçmiş ve karara bağlanmış kayıtlardaki veli özetini siler (geri gelmez; bilerek), öbür silmeleri öncekiyle aynıdır.",
    "uygulamalara_etkisi": "Yalnız sunucu. Dört uygulama sürümü denied durumunu tanır; yeni istek yanıtı already_decided eski sürümlerde genel istek hatası olarak görünür."
+  },
+  {
+   "dosya": "20261222180000_motion_age_table.sql",
+   "ne_degisir": "Ülke rıza yaşı tablosu sürüme bağlanır: '2026-10-21.1' ile yapılan beyan ilk tabloyla (DK 13, tanınmayan ülke 16), her başka sürüm yeni tabloyla (DK 15, tanınmayan ülke 18) değerlendirilir. motion_account_restricted, motion_store_age_declaration ve motion_unconsented_classes beyanın sürümünü kullanır. Onaysız hesap kurallarının parmak izi değiştiği için 30 günlük bekleme baştan başlar.",
+   "geri_alma": "Yeni migration: motion_consent_age(text, text) işlevini create or replace ile düzelt. Eski yaşlara dönülecekse bu işlev her sürüm için motion_consent_age(text) döndürür; beyan satırlarına dokunma. Yeni tabloyu soran bir uygulama sürümü yayındaysa önce onun için karar ver: uygulama sınırlı, sunucu açık der.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Yalnız işlev tanımları; hiçbir satır değişmez, hiçbir hesap silinmez.",
+   "uygulamalara_etkisi": "Var olan hesaplar ve bugünkü uygulama sürümleri aynı sonucu alır (test: motion_age_consent.sql). Yeni sonuç yalnız '2026-12-22.1' tablosunu soran sürümlerde görülür; migration o sürümden önce uygulanır."
   }
  ]
 }
