@@ -73,6 +73,17 @@ async function updateOwnRow(
   return data?.length ? { ok: true, kept: false } : null;
 }
 
+function verifiedAnswer(row: EntitlementWrite): Response {
+  return Response.json({
+    userId: row.user_id,
+    appId: row.app_id,
+    productId: row.product_id,
+    state: row.state,
+    expiresAt: row.expires_at,
+    lastVerifiedAt: row.verified_at,
+  });
+}
+
 Deno.serve(async (request: Request) => {
   if (request.method !== "POST") {
     return Response.json({ error: "method_not_allowed" }, { status: 405 });
@@ -183,6 +194,7 @@ Deno.serve(async (request: Request) => {
         status: 409,
       });
     }
+    if (outcome.kind === "ended") return verifiedAnswer(outcome.row);
     if (outcome.kind === "conflict") {
       return Response.json({ error: "purchase_account_conflict" }, {
         status: 409,
@@ -254,12 +266,5 @@ Deno.serve(async (request: Request) => {
       status: 503,
     });
   }
-  return Response.json({
-    userId: row.user_id,
-    appId: row.app_id,
-    productId: row.product_id,
-    state: row.state,
-    expiresAt: row.expires_at,
-    lastVerifiedAt: row.verified_at,
-  });
+  return verifiedAnswer(row);
 });

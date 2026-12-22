@@ -246,7 +246,9 @@ Mağaza aboneliği mağaza hesabınındır, Motion hesabının değil. Ostinato'
   her satın alma isteğinde `restoreRequested: true|false` gönderir; mağazanın
   kendiliğinden ilettiği olay (`false`) hakkı taşıyacaksa sunucu yazmaz ve
   `409 purchase_restore_required` döner, işlem uygulamada bitirilmez ve düğmeyle
-  geri yüklenebilir kalır. Hak zaten bu hesaptaysa düğme gerekmez. Alanı
+  geri yüklenebilir kalır. Taşınacak erişim kalmamışsa (bitmiş, iade edilmiş ya
+  da ödemesi askıda) düğme istenmez: sunucu bitmiş durumu söyler, satır yazmaz;
+  uygulama işlemi bitirir ve aynı plan yeniden alınabilir. Hak zaten bu hesaptaysa düğme gerekmez. Alanı
   göndermeyen eski sürümler bugünkü yanıtı alır ve yeni kodu hiç görmez. İşaret
   uygulamanın beyanıdır, kanıt değildir: göndermeyen ya da uyduran bir istek eski
   sürümün aldığından fazlasını alamaz, yukarıdaki bütün kurallar yine geçerlidir.

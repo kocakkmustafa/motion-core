@@ -12,6 +12,7 @@
 // - The right moves only when the person asked for it (founder, 2026-12-22):
 //   2.0 says with every purchase whether "Restore purchases" was pressed, and
 //   an event the store delivered by itself is refused as "not_requested".
+//   With no access left to move it gets the ended state; nothing is written.
 //   Versions released before that say nothing and keep their answer. The mark
 //   is the app's word, not a proof: leaving it out or forging it gives what a
 //   released version gets, never more, because every rule here still applies.
@@ -111,6 +112,8 @@ export type RestoreOutcome =
   | { kind: "not_verified" }
   /** Would move the right, but the person did not ask for a restore. */
   | { kind: "not_requested" }
+  /** Not asked for, and no access is left to move: said, never written. */
+  | { kind: "ended"; row: EntitlementWrite }
   | { kind: "unavailable" };
 
 /**
@@ -148,9 +151,18 @@ export async function resolveOstinatoRestore(
     deleted,
     requested,
   });
-  if (decision !== "restore") return { kind: decision };
+  if (decision !== "restore" && decision !== "not_requested") {
+    return { kind: decision };
+  }
   const row = await restoreWrite(purchase, userId, now);
-  return row ? { kind: "row", row } : { kind: "not_verified" };
+  if (!row) return { kind: "not_verified" };
+  if (decision === "restore") return { kind: "row", row };
+  // The stores restore only what gives access. Asking for the button here
+  // would leave the event unfinished for good, and the store then refuses to
+  // sell the same plan again.
+  return row.state === "active" || row.state === "grace"
+    ? { kind: "not_requested" }
+    : { kind: "ended", row };
 }
 
 export type RestoreDecision =

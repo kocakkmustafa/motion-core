@@ -1428,6 +1428,54 @@ journey(
   },
 );
 
+journey(
+  "an event by itself about a right with no access left is answered as ended",
+  async () => {
+    // Only a right that gives access can be restored with the button, so the
+    // app must be able to finish the others: else the plan is never sold again.
+    for (
+      const [state, end, answer] of [
+        ["SUBSCRIPTION_STATE_EXPIRED", -1, "expired"],
+        ["SUBSCRIPTION_STATE_CANCELED", -1, "expired"],
+        ["SUBSCRIPTION_STATE_ON_HOLD", -1, "expired"],
+        ["SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED", 9, "revoked"],
+      ] as const
+    ) {
+      const old = await signUp();
+      const token = buys(old);
+      await ownerBuys(old, token);
+      await deletesAccount(old);
+      const person = await signUp();
+      Object.assign(play.get(token)!, { state, expiryTime: inDays(end) });
+      const said = await sendsPurchase(person, token, PRODUCT, BY_ITSELF);
+      same(said.status, 200, state);
+      const body = said.body as Record<string, unknown>;
+      same([body.userId, body.state], [person.id, answer], state);
+      same(rights(), [], `${state}: nothing is written`);
+      same(await isMember(person), false, `${state}: no access`);
+
+      // It comes back: again only the button moves it.
+      Object.assign(play.get(token)!, {
+        state: "SUBSCRIPTION_STATE_ACTIVE",
+        expiryTime: inDays(20),
+      });
+      same(
+        await sendsPurchase(person, token, PRODUCT, BY_ITSELF),
+        RESTORE_NEEDED,
+        `${state}: back`,
+      );
+      // Paid until later although it will not renew: there is access to move.
+      play.get(token)!.state = "SUBSCRIPTION_STATE_CANCELED";
+      same(
+        await sendsPurchase(person, token, PRODUCT, BY_ITSELF),
+        RESTORE_NEEDED,
+        `${state}: canceled, still paid`,
+      );
+      same(rights(), [], `${state}: still nothing is written`);
+    }
+  },
+);
+
 journey("the mark changes nothing else", async () => {
   // A released version sends no mark: the restore works as before.
   const old = await signUp();
