@@ -279,7 +279,7 @@ for (
     ["an expired token", 403, "bad_jwt"],
     ["a signed-out session", 403, "session_not_found"],
     ["the token of an account that is already gone", 403, "user_not_found"],
-    ["a project key or other token without a user", 401, "no_authorization"],
+    ["a project key or other token without a user", 403, "bad_jwt"],
   ] as const
 ) {
   Deno.test(

@@ -199,8 +199,7 @@ Deno.test("O2-053 local: another account, also one of another product, deletes n
     await assertStillThere(user, "the named account");
     await assertStillThere(other, "the asking account");
   } finally {
-    await deleteTestUser(env, user);
-    await deleteTestUser(env, other);
+    await Promise.all([user, other].map((one) => deleteTestUser(env, one)));
   }
 });
 
@@ -268,6 +267,7 @@ Deno.test("O2-053 local: no client reads, writes or removes a receipt record", a
           }],
           ["motion_reapply_deleted_accounts", { p_digests: [digest] }],
           ["motion_purge_old_deletion_receipts", {}],
+          ["motion_schedule_receipt_purge", {}],
         ] as const
       ) {
         const response = await clientCall(`rest/v1/rpc/${name}`, token, args);
@@ -281,7 +281,6 @@ Deno.test("O2-053 local: no client reads, writes or removes a receipt record", a
     assertEquals(await receipt(other.id), false, "none was written");
     assertEquals(await accountStatus(other.id), 200, "the other account");
   } finally {
-    await deleteTestUser(env, gone);
-    await deleteTestUser(env, other);
+    await Promise.all([gone, other].map((one) => deleteTestUser(env, one)));
   }
 });

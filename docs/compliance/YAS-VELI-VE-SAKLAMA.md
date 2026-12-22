@@ -192,7 +192,7 @@ doğası; kayıt sunucuda tutulur).
 açıktır. **Gerekçe:** beş app'in ortak istemcisi makbuzu oturum taşımayan ayrı
 bir istemciyle okur (`motion_account_runtime.dart`, `receiptClient`): Auth
 süresi dolmuş oturumu atmış olsa bile cihazdaki hesap dosyaları silme
-makbuzuyla temizlenebilsin. Donuk dört app (Core `5b15308`'e pinli) aynı yolu
+makbuzuyla temizlenebilsin. Donuk dört app (Core `5b15308`, Lissom `4145a04`) aynı yolu
 kullanır; `anon` yürütme hakkını kaldırmak onlarda makbuzu "sonuçsuz"
 bırakır ve silinen hesabın yerel dosyaları hiç temizlenmez. Bu yüzden hakkı
 kaldıran bir migration YAZILMADI.
@@ -236,6 +236,8 @@ işlevlerini hiçbir istemci rolü okuyamaz, yazamaz, silemez. Yayındaki
 istemcilerin silme isteği ve makbuz okuması bugünkü yanıtını korur. Testler:
 `supabase/functions/tests/deletion_contract_test.ts` (CI) ve
 `supabase/functions/tests/local/deletion_access_local_test.ts` (yerel yığın).
+Süresi dolmuş jeton yalnız ilk dosyada, Auth'un ret yanıtı taklit edilerek
+sınanır.
 
 ## Tek hesap, beş app
 
