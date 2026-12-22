@@ -7,6 +7,12 @@ import {
 } from "../_shared/motion_body_limit.ts";
 import { allowedOrigins, preflight, withCors } from "../_shared/motion_cors.ts";
 import {
+  hmacHex,
+  parentDigest,
+  type ParentKeys,
+  readParentKeys,
+} from "../_shared/motion_parent_address.ts";
+import {
   readSmtpConfig,
   type SmtpConfigRead,
   type SmtpOutcome,
@@ -25,7 +31,9 @@ import {
 // view/decide also accept a device link. Only digests are stored; the parent
 // digest goes when the parent decides. A denial leaves the token digest until
 // the device reads it (or 30 days) and one anonymous decision row.
-// The parent address is never stored in clear; the link token only as digest.
+// The parent address is never stored in clear, only as a KEYED digest while the
+// request is pending (_shared/motion_parent_address.ts); an approval removes
+// it, its day counter included. The link token is stored only as digest.
 // Mail goes out through Google Workspace SMTP (465, implicit TLS; see
 // _shared/motion_smtp.ts). Without a complete MOTION_SMTP_* configuration the
 // request fails closed with mail_unavailable. A failed mail logs one
@@ -74,6 +82,7 @@ type Env = {
   url: string;
   publishable: string;
   serviceKey: string;
+  parentKeys: ParentKeys;
   smtp: SmtpConfigRead;
   pageUrl: string;
 };
@@ -87,6 +96,7 @@ function readEnv(): Env | null {
     url,
     publishable,
     serviceKey,
+    parentKeys: readParentKeys(serviceKey),
     smtp: readSmtpConfig(),
     pageUrl: Deno.env.get("MOTION_CONSENT_PAGE_URL") ??
       "https://yulalab.com/motion/consent",
@@ -230,21 +240,67 @@ async function addressCounterKey(
   address: string,
   day: string,
 ): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(env.serviceKey),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    new TextEncoder().encode(`consent-ip-v1|${day}|${address}`),
-  );
-  return "i:" + Array.from(new Uint8Array(mac))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
+  return "i:" +
+    await hmacHex(env.serviceKey, `consent-ip-v1|${day}|${address}`);
+}
+
+// The digest of a parent address under the current key. An unusable key
+// variable is named in the log (its name, never a value).
+async function currentParentDigest(env: Env, email: string): Promise<string> {
+  for (const issue of env.parentKeys.issues) {
+    console.error(
+      JSON.stringify({ event: "motion_consent_key_config", issue }),
+    );
+  }
+  return await parentDigest(env.parentKeys.current, email);
+}
+
+// After a key change: what the previous key counted for this address goes on
+// under the current key, so the address is still counted once. The waiting
+// requests of the address move with the counter (rows first: a broken call is
+// finished by the next one), so that their approval still finds it. False: the
+// database did not answer.
+async function carryParentCounter(
+  env: Env,
+  admin: Admin,
+  email: string,
+  current: string,
+): Promise<boolean> {
+  if (env.parentKeys.previous === null) return true;
+  const previous = await parentDigest(env.parentKeys.previous, email);
+  const { error: rowError } = await admin
+    .from("motion_device_consents")
+    .update({ parent_email_digest: current })
+    .eq("parent_email_digest", previous)
+    .eq("status", "pending");
+  if (rowError) return false;
+  const { error } = await admin
+    .from("motion_consent_mail_counters")
+    .update({ counter_key: `p:${current}` })
+    .eq("counter_key", `p:${previous}`);
+  // 23505: both keys counted today (old and new function side by side during a
+  // deploy). The current counter goes on alone; the old one goes with its day.
+  return !error || error.code === "23505";
+}
+
+// The parent approved: the day counter is the last thing that carries the
+// digest of the address, so it goes too. The price: each approval by the
+// parent starts that address's five a day again; without an approval nothing
+// does. One retry, then one data-free log line; the counter then goes with the
+// clean-up of old days. Short time limits: the parent waits for the answer.
+async function forgetParentCounter(
+  admin: Admin,
+  digestOfParent: string,
+): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { error } = await admin
+      .from("motion_consent_mail_counters")
+      .delete()
+      .eq("counter_key", `p:${digestOfParent}`)
+      .abortSignal(AbortSignal.timeout(3000));
+    if (!error) return;
+  }
+  console.error(JSON.stringify({ event: "motion_consent_forget_failed" }));
 }
 
 // Best effort retention of the address counters (the general purge job is not
@@ -406,7 +462,7 @@ async function handleRequest(
     "motion_consent_request_claim",
     {
       p_user_id: teen.id,
-      p_parent_digest: await digest(parentEmail),
+      p_parent_digest: await currentParentDigest(env, parentEmail),
       p_token_digest: linkDigest,
       p_manage_digest: linkDigest,
       p_locale: locale,
@@ -501,7 +557,7 @@ async function findByToken(env: Env, linkToken: unknown) {
   if (data) return { admin, hashed, row: data, device: null };
   const { data: device, error: deviceError } = await admin
     .from("motion_device_consents")
-    .select("device_token_digest,status,expires_at,locale")
+    .select("device_token_digest,status,expires_at,locale,parent_email_digest")
     .eq("link_digest", hashed)
     .maybeSingle();
   if (deviceError) return "unavailable";
@@ -567,7 +623,7 @@ async function recordDecision(
 
 async function decideDevice(
   admin: Admin,
-  device: { device_token_digest: string },
+  device: { device_token_digest: string; parent_email_digest: string | null },
   linkDigest: string,
   decision: "approve" | "deny",
 ): Promise<Response> {
@@ -591,6 +647,10 @@ async function decideDevice(
   }
   if (!data || data.length === 0) return deadLink();
   await recordDecision(admin, approved ? "approved" : "denied");
+  // A refusal keeps the counter: it is what stops the next mail.
+  if (approved && device.parent_email_digest !== null) {
+    await forgetParentCounter(admin, device.parent_email_digest);
+  }
   return Response.json({ status: approved ? "approved" : "denied" });
 }
 
@@ -733,7 +793,7 @@ async function handleRequestDevice(
   }
   const admin = adminClient(env);
   const deviceDigest = await digest(body.deviceToken);
-  const parentDigest = await digest(parentEmail);
+  const parentKeyed = await currentParentDigest(env, parentEmail);
   const { data: existing, error: readError } = await admin
     .from("motion_device_consents")
     .select("status,requested_at,expires_at,created_at")
@@ -766,8 +826,9 @@ async function handleRequestDevice(
   // goes out; a mail that cannot be sent drops the claim and gives all slots
   // back in one more call (motion_device_consent_mail_failed_v2). A slot is
   // kept exactly when a mail went out.
-  // Slots, per UTC day, in append-only day counters that no decision or purge
-  // of a consent row touches: five per parent address, five per device token
+  // Slots, per UTC day, in day counters that no refusal or purge of a consent
+  // row touches (an approval removes the parent's own): five per parent address
+  // (counted as countedAddress spells it), five per device token
   // (a token redirected to other addresses is counted on the token key), and,
   // SHARED with the 13+ path (OST-188), one global counter `g:<day>` (300) and
   // one counter per client address (the HMAC key of platformAddress: IPv4 per
@@ -780,6 +841,9 @@ async function handleRequestDevice(
   const addressKey = address !== null && addressCap > 0
     ? await addressCounterKey(env, address, slotDay)
     : null;
+  if (!(await carryParentCounter(env, admin, parentEmail, parentKeyed))) {
+    return Response.json({ error: "server_unavailable" }, { status: 503 });
+  }
   const linkToken = randomToken();
   const linkDigest = await digest(linkToken);
   const expiresAt = new Date(now + TOKEN_TTL_MS).toISOString();
@@ -787,7 +851,7 @@ async function handleRequestDevice(
     "motion_device_consent_request_capped_v2",
     {
       p_device_digest: deviceDigest,
-      p_parent_digest: parentDigest,
+      p_parent_digest: parentKeyed,
       p_link_digest: linkDigest,
       p_locale: locale,
       p_expires_at: expiresAt,
@@ -830,7 +894,7 @@ async function handleRequestDevice(
     await admin.rpc("motion_device_consent_mail_failed_v2", {
       p_device_digest: deviceDigest,
       p_link_digest: linkDigest,
-      p_parent_digest: parentDigest,
+      p_parent_digest: parentKeyed,
       p_address_key: addressKey,
       p_global_key: `g:${slotDay}`,
       p_day: slotDay,

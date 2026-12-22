@@ -5,6 +5,7 @@ import {
   type StoredEntitlement,
   type StoreVerifiers,
 } from "./motion_entitlement_refresh.ts";
+import { INCOMPLETE_VERIFICATION } from "./motion_membership_ttl.ts";
 import type { ProviderVerifiedPurchase } from "./motion_purchase_claim.ts";
 import {
   StoreConfigurationError,
@@ -308,8 +309,43 @@ Deno.test("a verified Motion+ free trial is recorded for the account", async () 
     verifiers([claim({ freeTrial: true })]),
   );
   assert(result.ok && result.trialRecorded, "recorded");
-  assert(admin.updates.length === 2, "entitlement + ledger");
-  assert(admin.updates[1].filters[0] === `ledger:${userId}`, "ledger write");
+  assert(admin.updates.length === 2, "ledger + entitlement");
+  assert(
+    admin.updates[0].filters[0] === `ledger:${userId}`,
+    "the ledger is written before the row",
+  );
+  assert(
+    admin.updates[1].values.verified_at === now.toISOString(),
+    "the row answers for the store from now on",
+  );
+});
+
+Deno.test("O2-047-F: a trial that could not be recorded leaves the verified row due for another check", async () => {
+  const table = fakeAdmin();
+  const admin = {
+    // deno-lint-ignore no-explicit-any
+    from(name: "motion_entitlements" | "motion_trial_ledger"): any {
+      return name === "motion_trial_ledger"
+        ? { upsert: () => Promise.resolve({ error: { message: "db" } }) }
+        : table.from(name);
+    },
+  };
+  const result = await refreshStoredEntitlement(
+    admin,
+    row,
+    now,
+    verifiers([claim({ freeTrial: true })]),
+  );
+  assert(result.ok && result.granting, "the verified membership still counts");
+  assert(result.ok && !result.trialRecorded, "reported as not recorded");
+  assert(table.updates.length === 1, "the row is stored");
+  const stored = table.updates[0].values;
+  assert(stored.state === "active", "with the verified state");
+  assert(stored.expires_at === "2026-11-25T12:00:00.000Z", "and expiry");
+  assert(
+    stored.verified_at === INCOMPLETE_VERIFICATION,
+    "but not as freshly verified",
+  );
 });
 
 // ---------------------------------------------------------------- OST-056

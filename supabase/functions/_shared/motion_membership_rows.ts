@@ -22,7 +22,10 @@ import type {
   RefreshError,
   RefreshResult,
 } from "./motion_entitlement_refresh.ts";
-import { decideMembershipRow } from "./motion_membership_ttl.ts";
+import {
+  decideMembershipRow,
+  isIncompleteVerification,
+} from "./motion_membership_ttl.ts";
 import type { MotionStore } from "./motion_purchase_claim.ts";
 
 /** Rows processed per call; the rest raise an alarm (the query asks 21). */
@@ -50,7 +53,8 @@ export type MembershipAnswer =
     ok: true;
     active: boolean;
     anyActive: boolean;
-    /** Some row could not be verified (even a revoked retry). */
+    /** Some row could not be verified (even a revoked retry), or its trial
+     * could not be recorded. */
     anyFailed: boolean;
   }
   | {
@@ -67,7 +71,12 @@ export interface MembershipDeps {
 }
 
 type Outcome =
-  | { ok: true; granting: boolean; appId: string | null }
+  | {
+    ok: true;
+    granting: boolean;
+    appId: string | null;
+    trialRecorded: boolean;
+  }
   | { ok: false; error: RefreshError };
 
 function isRelevantApp(row: MembershipRow, appId: string): boolean {
@@ -126,7 +135,12 @@ export async function evaluateMembership(
     const revoked = row.state === "revoked";
     const relevant = !revoked && isRelevantApp(row, appId);
     const stored = (): Promise<Outcome> =>
-      Promise.resolve({ ok: true, granting: false, appId: null });
+      Promise.resolve({
+        ok: true,
+        granting: false,
+        appId: null,
+        trialRecorded: !isIncompleteVerification(row.verified_at),
+      });
     let work: Promise<Outcome>;
     if (revoked) {
       if (revokedRetryDue(row, now) && revokedRetries < MAX_REVOKED_RETRIES) {
@@ -140,6 +154,7 @@ export async function evaluateMembership(
           ok: true,
           granting: decision.granting,
           appId: decision.appId,
+          trialRecorded: true,
         });
       } else work = ask(row);
     }
@@ -150,7 +165,12 @@ export async function evaluateMembership(
     return refresh(row).then(
       (result): Outcome =>
         result.ok
-          ? { ok: true, granting: result.granting, appId: result.appId }
+          ? {
+            ok: true,
+            granting: result.granting,
+            appId: result.appId,
+            trialRecorded: result.trialRecorded,
+          }
           : { ok: false, error: result.error },
       (): Outcome => ({ ok: false, error: "membership_unavailable" }),
     );
@@ -158,10 +178,12 @@ export async function evaluateMembership(
 
   const outcomes = await Promise.all(entries.map((entry) => entry.work));
 
-  // A failed revoked retry stamps verified_at (isolated: never breaks the answer).
+  // A failed revoked retry stamps verified_at (isolated: never breaks the
+  // answer). An incomplete verification keeps its mark and stays due.
   await Promise.allSettled(
     entries.flatMap((entry, i) =>
-      entry.revoked && !outcomes[i].ok && deps.touch
+      entry.revoked && !outcomes[i].ok && deps.touch &&
+        !isIncompleteVerification(entry.row.verified_at)
         ? [deps.touch(entry.row)]
         : []
     ),
@@ -169,7 +191,8 @@ export async function evaluateMembership(
 
   let active = false;
   let anyActive = false;
-  let anyFailed = false;
+  let anyFailed = ordered.slice(MAX_MEMBERSHIP_ROWS)
+    .some((row) => isIncompleteVerification(row.verified_at));
   let firstRelevantError: RefreshError | null = null;
   let firstError: RefreshError | null = null;
   let liveRows = 0;
@@ -179,6 +202,8 @@ export async function evaluateMembership(
     const outcome = outcomes[i];
     if (!entry.revoked) liveRows++;
     if (outcome.ok) {
+      // The membership itself is verified; only no trial is offered.
+      if (!outcome.trialRecorded) anyFailed = true;
       if (!entry.revoked) liveOk++;
       if (outcome.granting) {
         anyActive = true;

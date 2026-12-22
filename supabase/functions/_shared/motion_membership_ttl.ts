@@ -14,6 +14,19 @@
 /** How long a store verification (`verified_at`) answers for the store. */
 export const MEMBERSHIP_TTL_SECONDS = 60;
 
+/**
+ * `verified_at` of a row whose verification could not be recorded completely
+ * (O2-047-F: the trial record is missing). The time is a mark, not a moment:
+ * it is older than every window in which a stored row answers for the store,
+ * so the row stays due until a definite store answer has been written
+ * completely.
+ */
+export const INCOMPLETE_VERIFICATION = "1970-01-01T00:00:00.000Z";
+
+export function isIncompleteVerification(verifiedAt: string): boolean {
+  return Date.parse(verifiedAt) === Date.parse(INCOMPLETE_VERIFICATION);
+}
+
 /** Another isolate's clock may run a little ahead of this one. */
 const FUTURE_SKEW_MS = 5000;
 

@@ -60,7 +60,8 @@ declare
   tables text[] := array[
     'motion_profiles', 'motion_entitlements', 'motion_store_review_access',
     'motion_trial_ledger', 'motion_age_declarations',
-    'motion_parental_consents', 'motion_edge_rate_limits'
+    'motion_parental_consents', 'motion_edge_rate_limits',
+    'motion_ostinato_progress'
   ];
 begin
   insert into auth.users
@@ -94,6 +95,10 @@ begin
     values (uid, 'pending', 'digest-' || uid::text, now() + interval '1 day');
     insert into public.motion_edge_rate_limits (user_id, endpoint)
       values (uid, 'delete-test');
+    insert into public.motion_ostinato_progress
+      (user_id, course_id, lesson_id, generation, deleted, version_tag, seq,
+       device_id, written_at, format, payload_chars, payload)
+    values (uid, 'gtr', 'gtr-s1-m01-01', 0, false, 'tag', 1, uid, now(), 2, 2, '{}');
   end loop;
 
   foreach t in array tables loop

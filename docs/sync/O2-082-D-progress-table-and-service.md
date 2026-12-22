@@ -1,6 +1,6 @@
 # O2-082 and O2-083: progress table and write service (design)
 
-Status: design, 2026-12-22. Nothing here is built, merged or live. No migration, function or test comes with this note.
+Status: design of 2026-12-22. O2-082 (the table) is built, see section 0; O2-083 (the service) is not. Nothing here is live.
 Base: core `main` at `3ed2312`. O2-082 can start when the `docs/85` rule of O2-081 is merged; O2-083 starts after O2-082.
 Paths without a prefix are in this repo. `app:` means the Ostinato app repo, `main` at `9735e83a`.
 
@@ -13,6 +13,14 @@ Paths without a prefix are in this repo. `app:` means the Ostinato app repo, `ma
 - The rows go with the account. A late write leaves nothing behind.
 - No new database function is needed.
 - Two questions are open for the founder (section 8). The build follows the closed answer to both until they are answered.
+
+## 0. As built by O2-082 (2026-12-22)
+
+The table is `supabase/migrations/20261222140000_motion_ostinato_progress.sql`, statement for statement as in section 1. It is not live, and the service (O2-083) is not built. Three points differ from the text below:
+
+- **Return note: data-loss risk `var`, not `yok` (section 5).** `docs/88` keeps `yok` for functions, rights and throw-away counters. Dropping this table later would erase people's progress, as with the other lasting tables.
+- **`service_role` can hold more than the three granted rights (section 2).** On the local Supabase stack it also has truncate, references, trigger and maintain from the platform's defaults, but no delete. The disposable database of section 2 did not show that. `docs/85` allows no `revoke` from `service_role`, so the migration cannot take them away. PostgREST offers no truncate. The live rights are read back after the migration is applied.
+- **More tests than section 6 asks:** the client roles' rights are also read directly, no column has a default, and the largest allowed values are accepted.
 
 ## 1. The table (O2-082)
 
