@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -35,8 +36,13 @@ from target import PROVIDER, Api, Failure, Refusal  # noqa: E402
 
 INVENTORY = source.ROOT / "tools/migration_order/schema_inventory.sql"
 HEADER = "# made from migrations "
+# An empty schema that says: this project was filled by the kit. The live
+# project has tables of the same names, but never this.
+MARK = "trial_project_kit"
+OWN_FUNCTION = re.compile(r"motion-[a-z0-9-]+")
 
 STATE = f"""select
+  (to_regnamespace('{MARK}') is not null) as is_ours,
   (to_regclass('supabase_migrations.schema_migrations') is not null) as has_history,
   (select count(*) from pg_class c where c.relnamespace = 'public'::regnamespace
      and c.relkind in ('r','p','v','m','S','f') and {{own_class}}) as relations,
@@ -101,9 +107,22 @@ begin
     execute format('drop routine if exists %s cascade', r.sig);
   end loop;
 end $kit$;
-delete from auth.users;
 delete from auth.audit_log_entries;
 delete from supabase_migrations.schema_migrations;
+drop schema if exists {MARK};
+"""
+
+
+def drop_accounts(others: int) -> str:
+    """All accounts; undone if another number of foreign ones goes than was named."""
+    return f"""
+do $kit$
+declare n bigint;
+begin
+  with gone as (delete from auth.users u returning not coalesce({people.MADE_UP}, false) as other)
+  select count(*) filter (where other) into n from gone;
+  if n <> {int(others)} then raise exception 'the number of accounts changed meanwhile'; end if;
+end $kit$;
 """
 
 
@@ -118,6 +137,15 @@ def quoted(text: str) -> str:
 # ----------------------------------------------------------------- reading
 def state(api: Api) -> dict[str, Any]:
     return api.rows(STATE)[0]
+
+
+def filled_by_the_kit(api: Api) -> dict[str, Any]:
+    """Before anything but `install` changes something."""
+    api.prove_target()
+    now = state(api)
+    if not now["is_ours"]:
+        raise Refusal("the project was not filled by this kit")
+    return now
 
 
 def applied(api: Api, now: dict[str, Any]) -> list[tuple[str, str, str]]:
@@ -139,7 +167,7 @@ def schema_lines(api: Api) -> list[str]:
         # The schema itself, extensions and the provider's own default rights
         # may differ between a hosted project and this Mac.
         if kind not in ("schema", "extension", "defacl") and (
-                name.startswith("public.") or (kind == "trigger" and "public." in line)):
+                name.startswith("public.") or (kind == "trigger" and ".motion_" in name)):
             kept.append(line)
     return kept
 
@@ -162,10 +190,17 @@ def sign_in_open(api: Api) -> list[str]:
     """Sign-in settings that differ from supabase/config.toml. Only read: writing
     them needs a permission that can also pause and delete the project, so a
     person enters them in the provider's panel."""
-    def same(value: Any) -> Any:  # a list of addresses has no order
-        return sorted(value.replace(",", " ").split()) if isinstance(value, str) else value
     now = api.read("/config/auth")
-    return [name for name, value in source.sign_in_settings().items() if same(now.get(name)) != same(value)]
+
+    def differs(name: str, value: Any) -> bool:
+        if name not in now:
+            return True
+        if isinstance(value, bool):  # the provider may send null for a switch that is off
+            return (now[name] or False) is not value
+        if isinstance(value, str):  # a list of addresses has no order
+            return sorted((now[name] or "").replace(",", " ").split()) != sorted(value.split(","))
+        return now[name] != value
+    return [name for name, value in source.sign_in_settings().items() if differs(name, value)]
 
 
 def difference(title: str, want: set, have: set) -> list[str]:
@@ -221,6 +256,8 @@ def install(api: Api, list_path: str) -> int:
     want = [(m.version, m.name, m.md5) for m in files]
     if now["foreign_objects"]:
         raise Refusal("the project holds tables or functions that are not from this kit")
+    if done and not now["is_ours"]:
+        raise Refusal("the project was not filled by this kit")
     if not done and (now["relations"] or now["functions"] or now["other_accounts"]):
         raise Refusal("the project is not empty and has no history of this kit")
     if done != want[:len(done)]:
@@ -231,7 +268,7 @@ def install(api: Api, list_path: str) -> int:
     if unknown:
         raise Refusal(f"functions that are not in this tree are deployed: {len(unknown)}")
 
-    api.execute(QUIET_DEFAULTS + HISTORY)
+    api.execute(f"{QUIET_DEFAULTS}{HISTORY}create schema if not exists {MARK};")
     for m in files[len(done):]:
         api.execute(f"{m.sql}\n;\ninsert into supabase_migrations.schema_migrations "
                     f"(version, name, statements) values "
@@ -263,6 +300,8 @@ def readback(api: Api, list_path: str) -> int:
             found.append(f"switch: is on: {name}")
         elif kind is None:
             found.append(f"setting: not listed in settings.v1.json: {name}")
+    if "MOTION_SMTP_HOST" in names and "MOTION_CONSENT_PAGE_URL" not in names:
+        found.append("setting: mail is on without MOTION_CONSENT_PAGE_URL, so it would name the public page")
     if state(api)["has_cron"]:
         jobs = api.rows("select jobname from cron.job where active order by jobname")
         found += [f"schedule: is running: {j['jobname']}" for j in jobs]
@@ -272,6 +311,8 @@ def readback(api: Api, list_path: str) -> int:
         say(f"DIFFERENT  {line}")
     say(f"compared: {len(files)} migrations, {len(expected)} schema lines, "
         f"{len(functions)} functions, {sum(k['kind'] == 'switch' for k in known.values())} switches")
+    plain = sorted(n for n in names if known.get(n, {}).get("kind") == "plain")
+    say(f"plain settings set (names): {', '.join(plain) or 'none'}")
     entered = sorted(n for n in names if known.get(n, {}).get("kind") == "secret")
     say(f"secrets entered (names): {', '.join(entered) or 'none'}")
     say("RED: the project differs from the list" if found else "OK: the project equals the list")
@@ -280,18 +321,19 @@ def readback(api: Api, list_path: str) -> int:
 
 def seed(api: Api, rows: list[str], load_people: int, password: str) -> None:
     sql = people.seed(rows, password, load_people)
-    api.prove_target()
+    filled_by_the_kit(api)
     try:
         api.execute(sql)
     except Failure as error:
         # The database may quote the statement, and the password stands in it.
-        raise Failure(str(error).replace(password, "<password>")) from None
+        status = re.search(r"status \d+", str(error))
+        raise Failure(f"the accounts were not made ({status[0] if status else 'no answer'}); "
+                      "the message is not shown, it can hold the password") from None
     say(f"OK: made-up accounts now: {state(api)['made_up_accounts']}")
 
 
 def unseed(api: Api) -> None:
-    api.prove_target()
-    before = state(api)
+    before = filled_by_the_kit(api)
     api.execute(people.REMOVE)
     after = state(api)
     if after["made_up_accounts"] or after["other_accounts"] != before["other_accounts"]:
@@ -305,6 +347,7 @@ def setting(api: Api, name: str, value: str) -> None:
         raise Refusal("this setting is not listed in settings.v1.json")
     if about["kind"] == "secret":
         raise Refusal("a secret is entered by a person in the provider's panel, never here")
+    filled_by_the_kit(api)
     if value == "off":
         api.write("DELETE", "/secrets", [name])
         say(f"OK: {name} is not set")
@@ -320,21 +363,20 @@ def setting(api: Api, name: str, value: str) -> None:
 
 
 def empty(api: Api, yes: bool, other_accounts: int) -> None:
-    api.prove_target()
-    now = state(api)
+    now = filled_by_the_kit(api)
     deployed = [f["slug"] for f in api.read("/functions")]
     names = [s["name"] for s in api.read("/secrets") if s["name"].startswith("MOTION_")]
     # Three signs that this is not the project the kit filled.
     if now["foreign_objects"]:
         raise Refusal("the project holds tables or functions that are not from this kit")
-    if any(not slug.startswith("motion-") for slug in deployed):
+    if any(not OWN_FUNCTION.fullmatch(slug) for slug in deployed):
         raise Refusal("the project holds a deployed function that is not from this kit")
     if now["other_accounts"] != other_accounts:
         raise Refusal(f"{now['other_accounts']} accounts are not made up by this kit; look at them, "
                       f"then name that number with --other-accounts")
     say(f"goes: {now['relations']} tables and sequences, {now['functions']} database functions, "
         f"{now['made_up_accounts'] + now['other_accounts']} accounts, {len(deployed)} functions, "
-        f"{len(names)} settings (entered secrets too)")
+        f"{len(names)} settings (entered secrets too), the project's sign-in log")
     if not yes:
         say("nothing was changed; add --yes")
         return
@@ -342,7 +384,7 @@ def empty(api: Api, yes: bool, other_accounts: int) -> None:
         api.write("DELETE", f"/functions/{slug}", None)
     if names:
         api.write("DELETE", "/secrets", names)
-    api.execute(HISTORY + DROP_OBJECTS)
+    api.execute(HISTORY + DROP_OBJECTS + drop_accounts(other_accounts))
     now = state(api)
     left = [now[k] for k in ("relations", "functions", "made_up_accounts", "other_accounts")]
     left += [len(applied(api, now)), len(api.read("/functions")),
@@ -352,8 +394,15 @@ def empty(api: Api, yes: bool, other_accounts: int) -> None:
     say("OK: the project is empty; it can be installed again. The sign-in settings stay")
 
 
+class Arguments(argparse.ArgumentParser):
+    def error(self, message: str) -> Any:
+        """Without the arguments: one of them could be a secret typed by mistake."""
+        self.exit(2, "REFUSED: wrong arguments; see --help\n")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
+    os.environ.pop("SSLKEYLOGFILE", None)  # would write the keys of the connection to a file
+    parser = Arguments(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("plan")
@@ -399,6 +448,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except Failure as error:
         print(f"FAILED: {error}", file=sys.stderr)
+        return 1
+    except (LookupError, TypeError, AttributeError, ValueError) as error:
+        print(f"FAILED: an answer has not the expected shape ({type(error).__name__})", file=sys.stderr)
         return 1
 
 

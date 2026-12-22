@@ -98,14 +98,20 @@ def seed(rows: list[str], password: str, load_people: int) -> str:
     return "\n".join(sql)
 
 
+def all_ids() -> list[str]:
+    """Every id this file can make."""
+    return [account_id(row, n) for row, names in GROUPS.items()
+            for n in range(1, (LOAD_MAX if row == "O2-102" else len(names)) + 1)]
+
+
 # The receipts of deleted accounts go too: they are made by a trigger and would
-# otherwise stay for years. Everything else hangs on the account and leaves
-# with it.
+# otherwise stay for years. By all ids, not only by the accounts still there: a
+# test may have deleted one itself, and its id comes back with the next seed.
+# Rows that name no account (counters, consents of a device) stay until the
+# project is emptied.
 REMOVE = f"""
-create temporary table made_up_gone on commit drop as
-  select u.id, encode(sha256(convert_to(u.id::text, 'UTF8')), 'hex') as digest
-  from auth.users u where {MADE_UP};
-delete from auth.users u using made_up_gone g where u.id = g.id;
-delete from public.motion_deleted_account_receipts r using made_up_gone g
-  where r.user_id_digest = g.digest;
+delete from auth.users u where {MADE_UP};
+delete from public.motion_deleted_account_receipts r
+  using unnest(array['{"','".join(all_ids())}']) as made_up(id)
+  where r.user_id_digest = encode(sha256(convert_to(made_up.id, 'UTF8')), 'hex');
 """

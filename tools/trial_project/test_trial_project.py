@@ -29,24 +29,33 @@ class Database:
 
     def __init__(self) -> None:
         self.state = {"has_history": False, "relations": 0, "functions": 0, "foreign_objects": 0,
-                      "made_up_accounts": 0, "other_accounts": 0, "has_cron": 0}
+                      "made_up_accounts": 0, "other_accounts": 0, "has_cron": 0, "is_ours": False}
         self.applied: list[dict] = []
         self.lines = ["relation|public.motion_x|kind=r", "schema|public|owner=someone",
                       "acl|function public.motion_x()|postgres=X/postgres",
-                      "trigger|auth.users.motion_t|EXECUTE FUNCTION public.motion_x()"]
+                      # As the database writes it: without the schema of the function.
+                      "trigger|auth.users.motion_t|EXECUTE FUNCTION motion_x()",
+                      "trigger|auth.users.of_the_provider|EXECUTE FUNCTION auth.x()"]
         self.jobs: list[dict] = []
         self.executed: list[str] = []
         self.fail_on = ""
+        self.error = ""
 
     def __call__(self, sql: str) -> list[dict]:
         if sql.startswith("begin;"):
             if self.fail_on and self.fail_on in sql:
-                raise DatabaseError(f"syntax error near {sql[-300:]}")
+                raise DatabaseError(self.error or f"syntax error near {sql[-300:]}")
+            if not sql.endswith(";commit;"):
+                raise DatabaseError("not one transaction")
             self.executed.append(sql)
+            if f"create schema if not exists {kit.MARK}" in sql:
+                self.state["is_ours"] = True
+            if f"drop schema if exists {kit.MARK}" in sql:
+                self.state["is_ours"] = False
             for m in source.migrations():
                 if f"{kit.quoted(m.version)}, {kit.quoted(m.name)}, array[" in sql:
                     self.applied.append({"version": m.version, "name": m.name, "md5": m.md5})
-            if "delete from auth.users;" in sql:
+            if kit.DROP_OBJECTS in sql:
                 self.applied = []
             self.state["has_history"] = True
             return []
@@ -189,6 +198,54 @@ class KitTest(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertEqual(len(self.db.executed), 3)
 
+    def test_only_a_project_that_the_kit_filled_is_touched(self) -> None:
+        # The case behind it: all refs and the token name the live project by
+        # mistake. Its tables have the same names; only the mark is missing.
+        self.db.state.update(relations=9, functions=9, has_history=True, other_accounts=7)
+        self.db.applied = [{"version": m.version, "name": m.name, "md5": m.md5} for m in source.migrations()]
+        for args in [*self.each_write(), ["empty", "--yes", "--other-accounts", "7"]]:
+            with self.subTest(args):
+                self.provider.log.clear()
+                code, out = self.run_kit(*args)
+                self.assertEqual(code, 2, out)
+                self.assertIn("was not filled by this kit", out)
+                self.assertEqual(self.db.executed, [])
+                self.assertTrue(all(path.endswith("/database/query") for _, path in self.provider.writes()))
+
+    def test_no_proxy_of_the_environment_is_used(self) -> None:
+        proxy = {name: "http://127.0.0.1:9" for name in ("http_proxy", "https_proxy", "all_proxy", "HTTPS_PROXY")}
+        self.assertEqual(self.run_kit("check", **proxy)[0], 0)
+
+    def test_messages_hide_token_and_ref(self) -> None:
+        with mock.patch.object(self.provider, "database",
+                               mock.Mock(side_effect=DatabaseError(f"{target.LOOPBACK_TOKEN} at {TRIAL}"))):
+            code, out = self.run_kit("check")
+        self.assertEqual(code, 1)
+        self.assertIn("<token> at <ref>", out)
+        self.assertNotIn(target.LOOPBACK_TOKEN, out)
+        self.assertNotIn(TRIAL, out)
+
+    def test_questions_are_selects_and_lists_are_local(self) -> None:
+        api = target.Api.from_environment(self.env)
+        for sql in ("delete from auth.users", "-- select\ndrop table x", ""):
+            with self.assertRaises(target.Failure):
+                api.rows(sql)
+        self.assertEqual(self.provider.log, [])
+        with self.assertRaises(target.Refusal):
+            kit.make_list(target.Api(TRIAL, target.PROVIDER, "t"), self.list)
+
+    def test_an_answer_of_another_shape_is_a_short_failure(self) -> None:
+        with mock.patch.object(self.provider, "database", lambda sql: []):
+            code, out = self.run_kit("check")
+        self.assertEqual((code, len(out.splitlines())), (1, 1), out)
+
+    def test_wrong_arguments_are_not_repeated(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stderr(out), self.assertRaises(SystemExit) as caught:
+            kit.main(["setting", "MOTION_SMTP_PASSWORD", "aaaa", "bbbb"])
+        self.assertEqual(caught.exception.code, 2)
+        self.assertNotIn("bbbb", out.getvalue())
+
     # ----------------------------------------------------------- the token
     def test_the_token_is_read_only_for_the_right_target(self) -> None:
         ask = mock.Mock(return_value="t" * 30)
@@ -227,6 +284,7 @@ class KitTest(unittest.TestCase):
                          [m.version for m in source.migrations()])
         self.assertEqual(set(self.provider.functions), {f.slug for f in source.functions()})
         self.assertEqual(self.provider.secrets, {})
+        self.assertIn(kit.QUIET_DEFAULTS, self.db.executed[0])
         code, out = self.run_kit("install", "--list", self.list)  # again: nothing twice
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.db.applied), len(source.migrations()))
@@ -244,6 +302,7 @@ class KitTest(unittest.TestCase):
                 self.assertEqual(self.db.executed, [])
 
     def test_install_refuses_a_changed_or_later_filled_history(self) -> None:
+        self.db.state["is_ours"] = True
         good = [{"version": m.version, "name": m.name, "md5": m.md5} for m in source.migrations()]
         for applied in ([{**good[0], "md5": "0" * 32}], good[1:2]):
             self.db.applied, self.db.state["has_history"] = applied, True
@@ -261,6 +320,11 @@ class KitTest(unittest.TestCase):
         self.run_kit("install", "--list", self.list)
         self.assertEqual(self.run_kit("readback", "--list", self.list)[0], 0)
         slug = "motion-delete-account"
+        self.provider.secrets["MOTION_CONSENT_ADDRESS_CAP"] = "0"
+        code, out = self.run_kit("readback", "--list", self.list)
+        self.assertEqual(code, 0)
+        self.assertIn("plain settings set (names): MOTION_CONSENT_ADDRESS_CAP", out)
+        self.provider.secrets.clear()
 
         def red(word: str) -> None:
             code, out = self.run_kit("readback", "--list", self.list)
@@ -270,16 +334,29 @@ class KitTest(unittest.TestCase):
             red("schema: not expected: acl")
         with mock.patch.object(self.db, "lines", self.db.lines[1:]):
             red("schema: missing: relation")
+        with mock.patch.object(self.db, "lines", [x for x in self.db.lines if ".motion_t|" not in x]):
+            red("schema: missing: trigger|auth.users.motion_t")
         with mock.patch.object(self.db, "applied", self.db.applied[:-1]):
             red("migration: missing")
         with mock.patch.dict(self.provider.functions[slug], {"verify_jwt": False}):
             red("function: not expected")
         with mock.patch.dict(self.provider.secrets, {"MOTION_OBSERVE_MODE": "all"}):
             red("switch: is on: MOTION_OBSERVE_MODE")
+        with mock.patch.dict(self.provider.secrets, {"MOTION_SMTP_HOST": "x"}):
+            red("mail is on without MOTION_CONSENT_PAGE_URL")
+        with mock.patch.dict(self.provider.functions[slug], {"status": "THROTTLED"}):
+            red("function: missing")
         with mock.patch.dict(self.provider.secrets, {"MOTION_NEW_THING": "1"}):
             red("not listed in settings.v1.json: MOTION_NEW_THING")
         with mock.patch.dict(self.provider.auth, {"uri_allow_list": "x://y"}):
             red("sign-in setting differs: uri_allow_list")
+        with mock.patch.dict(self.provider.auth, {"disable_signup": True}):
+            red("sign-in setting differs: disable_signup")
+        with mock.patch.dict(self.provider.auth, {"mailer_autoconfirm": None}):  # null is off
+            self.assertEqual(self.run_kit("readback", "--list", self.list)[0], 0)
+        with mock.patch.dict(self.provider.auth):
+            del self.provider.auth["mailer_autoconfirm"]
+            red("sign-in setting differs: mailer_autoconfirm")
         with mock.patch.dict(self.db.state, {"has_cron": 1}), \
                 mock.patch.object(self.db, "jobs", [{"jobname": "motion-x"}]):
             red("schedule: is running: motion-x")
@@ -297,12 +374,40 @@ class KitTest(unittest.TestCase):
         for change in ({"foreign_objects": 1}, {"other_accounts": 2}):
             with self.subTest(change), mock.patch.dict(self.db.state, change):
                 self.assertEqual(self.run_kit("empty", "--yes")[0], 2)
-        with mock.patch.dict(self.provider.functions, {"other": {"slug": "other"}}):
-            self.assertEqual(self.run_kit("empty", "--yes")[0], 2)
+        for slug in ("other", "motion-x/../../y"):
+            with mock.patch.dict(self.provider.functions, {slug: {"slug": slug}}):
+                self.assertEqual(self.run_kit("empty", "--yes")[0], 2)
+                self.assertEqual(self.run_kit("install", "--list", self.list)[0], 2)
         self.assertEqual([w for w in self.provider.writes() if w[0] == "DELETE"], [])
 
+    def test_a_removal_that_left_something_is_a_failure(self) -> None:
+        self.run_kit("install", "--list", self.list)
+        with mock.patch.dict(self.db.state, {"made_up_accounts": 1}):
+            self.assertEqual(self.run_kit("unseed")[0], 1)
+        with mock.patch.dict(self.db.state, {"relations": 1}):
+            code, out = self.run_kit("empty", "--yes", "--other-accounts", "0")
+        self.assertEqual(code, 1, out)
+        self.assertIn("sign-in log", out)
+        self.assertIn("<> 0 then", self.db.executed[-1])  # counted again while deleting
+
+    def test_both_marks_make_an_account_made_up(self) -> None:
+        self.assertRegex(people.MADE_UP, r"^\(u\.id::text like '0a220000-%' and u\.email like '%@")
+        self.assertIn(f"delete from auth.users u where {people.MADE_UP};", people.REMOVE)
+
     # ------------------------------------------------------------ settings
+    def test_the_kinds_of_the_settings(self) -> None:
+        kinds: dict[str, set[str]] = {}
+        for name, about in source.settings().items():
+            kinds.setdefault(about["kind"], set()).add(name.removeprefix("MOTION_"))
+        self.assertLessEqual({"PLUS_TRIAL_OFFER", "PURCHASE_AGE_RULE", "CONSENT_REFUSAL", "OSTINATO_PROGRESS_MODE",
+                              "OBSERVE_MODE"}, kinds["switch"])
+        self.assertLessEqual({"SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM", "CONSENT_DIGEST_KEY",
+                              "CONSENT_DIGEST_KEY_PREVIOUS", "APPLE_IAP_KEY_ID", "APPLE_IAP_ISSUER_ID",
+                              "APPLE_IAP_PRIVATE_KEY", "GOOGLE_PLAY_SERVICE_ACCOUNT", "RTDN_PUSH_SERVICE_ACCOUNT",
+                              "OBSERVE_RECIPIENT_DSN"}, kinds["secret"])
+
     def test_settings(self) -> None:
+        self.db.state["is_ours"] = True
         for args, code in ((("MOTION_SMTP_PASSWORD", "x"), 2), (("MOTION_NEW_THING", "x"), 2),
                            (("MOTION_CONSENT_REFUSAL", "delete"), 2),
                            (("MOTION_OBSERVE_MODE", "maybe"), 2), (("MOTION_OBSERVE_MODE", "all"), 0),
@@ -320,15 +425,28 @@ class KitTest(unittest.TestCase):
         self.assertEqual(set(re.findall(r"@([A-Za-z0-9.-]+)", sql)), {people.DOMAIN})
         ids = re.findall(r"'([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f-]+)'", sql)
         self.assertTrue(ids and all(i.startswith("0a220000-") for i in ids))
+        self.db.state["is_ours"] = True
         self.db.fail_on = "made_up_password"
-        code, out = self.run_kit("seed", "O2-090")
+        with mock.patch.object(self.db, "error", "e" * 270 + f"crypt('{PASSWORD}'"):
+            code, out = self.run_kit("seed", "O2-090")  # the answer is cut inside the password
         self.assertEqual(code, 1)
-        self.assertNotIn(PASSWORD, out)
+        self.assertNotIn(PASSWORD[:4], out)
+        self.assertIn("status 400", out)
         for changes in ({people.PASSWORD_ENV: None}, {people.PASSWORD_ENV: "short"},
                         {people.PASSWORD_ENV: "x" * 12 + "'"}):
             self.assertEqual(self.run_kit("seed", "O2-090", **changes)[0], 2)
         self.assertEqual(self.run_kit("seed", "O2-999")[0], 2)
         self.assertEqual(self.run_kit("seed", "O2-102", "--load-people", "0")[0], 2)
+
+    def test_the_receipts_of_all_made_up_ids_go(self) -> None:
+        # Also of an account that a test deleted itself: its id comes back.
+        ids = people.all_ids()
+        self.assertEqual(len(set(ids)), len(ids))
+        self.assertEqual(len(ids), people.LOAD_MAX + sum(map(len, people.GROUPS.values())))
+        for number, _ in enumerate(people.GROUPS["O2-045"], 1):
+            self.assertIn(people.account_id("O2-045", number), ids)
+        self.assertIn(people.account_id("O2-102", people.LOAD_MAX), ids)
+        self.assertIn(people.account_id("O2-045", 2), people.REMOVE)
 
     # ---------------------------------------------------------- the source
     def tree(self) -> Path:
@@ -362,6 +480,20 @@ class KitTest(unittest.TestCase):
             with self.subTest(name), self.assertRaises(target.Refusal):
                 source.migrations(root)
             (folder / name).unlink()
+        for text in ("commit work;", "begin transaction;", "end;", "abort;", "select 1; commit;",
+                     "/* x */ commit;", "START TRANSACTION ISOLATION LEVEL SERIALIZABLE;", "rollback to x;"):
+            (folder / "20270102000000_own.sql").write_text("select 1;\n" + text)
+            with self.subTest(text), self.assertRaises(target.Refusal):
+                source.migrations(root)
+        for text in ("/*\nbegin;\n*/ select 1;", "-- commit;\nselect 1;", "select 'a; commit;';",
+                     "do $x$ begin perform 1; end; $x$;", "do $$ begin perform 1;\nend $$;"):
+            (folder / "20270102000000_own.sql").write_text(text)
+            with self.subTest(text):
+                self.assertEqual(len(source.migrations(root)), 2)
+        (root / "outside.ts").write_text("")
+        (root / "supabase/functions/_shared/b.ts").write_text('import "../../../outside.ts";')
+        with self.assertRaises(target.Refusal):
+            source.functions(root)
         (root / "supabase/functions/_shared/b.ts").unlink()
         with self.assertRaises(target.Refusal):
             source.functions(root)

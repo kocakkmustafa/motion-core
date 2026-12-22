@@ -122,7 +122,7 @@ def run(out_dir: Path) -> None:
         env = {**CLEAN, target.TARGET_ENV: REF, target.EXPECTED_ENV: REF, target.FORBIDDEN_ENV: LIVE,
                target.API_ENV: provider.base, people.PASSWORD_ENV: PASSWORD}
 
-        def command(title: str, code: int, *args: str) -> str:
+        def command(title: str, code: int, *args: str, says: str = "") -> str:
             began = time.monotonic()
             done = subprocess.run([sys.executable, "-B", str(source.HERE / "trial_project.py"), *args],
                                   env=env, capture_output=True, text=True)
@@ -130,7 +130,7 @@ def run(out_dir: Path) -> None:
             with open(out_dir / "kit.log", "a", encoding="utf-8") as log:
                 log.write(f"== {title}: {' '.join(args)}\n{text}")
             expect(f"{title} (exit {done.returncode}, {time.monotonic() - began:.0f} s)",
-                   done.returncode == code, text[-3000:])
+                   done.returncode == code and says in text, text[-3000:])
             return text
 
         command("the list, from the CLI's own installation", 0, "list", "--out", listing)
@@ -156,12 +156,24 @@ def run(out_dir: Path) -> None:
         suite("sql", *map(str, sorted((source.ROOT / "supabase/tests").glob("*.sql"))))
 
         db.psql("grant execute on function public.motion_account_restricted(uuid) to anon;")
-        command("control: one extra right is red", 1, "readback", "--list", listing)
+        command("control: one extra right is red", 1, "readback", "--list", listing,
+                says="not expected: acl|function public.motion_account_restricted")
         db.psql("revoke execute on function public.motion_account_restricted(uuid) from anon;")
+        triggers = db.psql("select tgname || '|' || pg_get_triggerdef(oid) from pg_trigger where tgrelid = "
+                           "'auth.users'::regclass and tgname like 'motion\\_%' order by 1;").splitlines()
+        expect("the accounts table has our triggers", len(triggers) >= 2, str(triggers))
+        for name, definition in (line.split("|", 1) for line in triggers):
+            db.psql(f"drop trigger {name} on auth.users;")
+            command(f"control: without the trigger {name} it is red", 1, "readback", "--list", listing,
+                    says=f"missing: trigger|auth.users.{name}")
+            db.psql(definition + ";")
+        command("after the controls equal again", 0, "readback", "--list", listing)
 
+        outsider = f"someone@{people.DOMAIN}"  # our domain, but not an id of the kit
+        db.psql(f"insert into auth.users (id, email) values (gen_random_uuid(), '{outsider}');")
         rows = db.rows_left()
         command("made-up accounts", 0, "seed", *people.GROUPS)
-        total = 1000 + sum(len(names) for names in people.GROUPS.values())
+        total = 1001 + sum(len(names) for names in people.GROUPS.values())
         expect(f"{total} accounts", db.psql("select count(*) from auth.users;").strip() == str(total))
         tokens = {}
         for name in ("o2-045-teen-approve", "o2-049-other", "o2-090-person-a", "o2-102-load-1000",
@@ -181,11 +193,17 @@ def run(out_dir: Path) -> None:
                                  tokens["o2-045-teen-approve"])
         expect("without the mail secret no mail goes out",
                (status, answer.get("error")) == (503, "mail_unavailable"), f"{status} {answer}")
+        gone = f"o2-045-teen-deny@{people.DOMAIN}"  # as a test that deletes its account
+        db.psql(f"delete from auth.users where email = '{gone}';")
         command("the made-up accounts go", 0, "unseed")
-        expect("no row of them is left", db.rows_left() == rows, str(db.rows_left()))
+        expect("no row of them is left", db.rows_left() == rows, f"{db.rows_left()} instead of {rows}")
+        expect("an account with only one of the two marks stays",
+               db.psql("select email from auth.users;").strip() == outsider)
+        db.psql("delete from auth.users;")
 
         db.psql("insert into auth.users (id, email) values (gen_random_uuid(), 'someone@example.org');")
-        command("an account that is not ours stops the emptying", 2, "empty", "--yes")
+        command("an account that is not ours stops the emptying", 2, "empty", "--yes",
+                says="1 accounts are not made up")
         command("emptying", 0, "empty", "--yes", "--other-accounts", "1")
         after = db.inventory()
         expect("tables, functions and rights are as before the installation", before == after,

@@ -94,6 +94,8 @@ class FakeProvider:
             if method == "GET":
                 return 200, [{"name": n, "value": "0" * 64}
                              for n in sorted({*self.secrets, "SUPABASE_URL"})]
+            if method == "DELETE" and any(not n.startswith("MOTION_") for n in json.loads(body)):
+                return 400, {"message": "not a setting of this family"}
             for item in json.loads(body):
                 if method == "POST":
                     self.secrets[item["name"]] = item["value"]

@@ -18,8 +18,11 @@ from target import Refusal
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MIGRATION = re.compile(r"([0-9]{14})_([a-z0-9_]+)\.sql")
+# Comments, texts and dollar-quoted bodies: what stands in them is no statement.
+QUOTED = re.compile(r"--[^\n]*|/\*.*?\*/|\be'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|(\$\w*\$).*?\1", re.I | re.S)
 # A file that ends its own transaction would leave half of itself behind.
-OWN_TRANSACTION = re.compile(r"^\s*(begin|commit|rollback|start\s+transaction)\s*;", re.I | re.M)
+OWN_TRANSACTION = re.compile(
+    r"(?:^|;)\s*(?:begin|commit|end|abort|rollback|start\s+transaction|prepare\s+transaction)\b", re.I)
 IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["'](\.{1,2}/[^"']+)["']""")
 NAMES_SETTING = re.compile(r"""\bconst\s+\w+\s*=\s*["'](MOTION_[A-Z0-9_]+)["']""")
 READS_SETTING = re.compile(r"""(?:\benv(?:\.get)?|\bget|\brequiredEnv|\bread)\(\s*["'](MOTION_[A-Z0-9_]+)["']""")
@@ -61,7 +64,7 @@ def migrations(root: Path = ROOT) -> list[Migration]:
         if version in found:
             raise Refusal(f"two migrations have the version {version}")
         sql = path.read_text(encoding="utf-8")
-        if OWN_TRANSACTION.search(sql):
+        if OWN_TRANSACTION.search(QUOTED.sub(" ", sql)):
             raise Refusal(f"{path.name} opens or ends a transaction of its own")
         found[version] = Migration(version, name, sql)
     if not found:
@@ -138,4 +141,5 @@ def sign_in_settings(root: Path = ROOT) -> dict[str, object]:
         "password_min_length": auth["minimum_password_length"],
         "external_anonymous_users_enabled": auth["enable_anonymous_sign_ins"],
         "mailer_autoconfirm": not auth["email"]["enable_confirmations"],
+        "disable_signup": not auth["enable_signup"],
     }
