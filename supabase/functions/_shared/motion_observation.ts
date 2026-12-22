@@ -80,24 +80,27 @@ export type ParseResult =
 
 // The migration's CHECK constraints hold the same or a wider form.
 const DEVICE_TOKEN = /^[0-9a-f]{32}$/;
-const APP_VERSION = /^[0-9]{1,3}(\.[0-9]{1,3}){1,3}(\+[0-9]{1,5})?$/;
+const APP_VERSION = /^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(\+[0-9]{1,5})?$/;
 const ERROR_CLASS = /^[A-Za-z0-9_.]{1,80}$/;
 const FRAME_FILE =
   /^package:ostinato\/[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*\.dart$/;
 const FRAME_FILE_MAX = 120;
 const FRAME_FN = /^[A-Za-z0-9_.<>$ ]{1,80}$/;
-const FRAME_LINE_MAX = 9_999_999;
+const FRAME_LINE_MAX = 99_999;
 // A frame is the application's own when its file is under this package.
 const APP_PACKAGE_PREFIX = "package:ostinato/";
 // The only spaces a Dart function name has in a trace.
 const DART_FN_SPACES = /^new |<anonymous closure>/g;
 
 /**
- * An id, a token or a phone number written into a name. The app must drop the
- * same runs before it sends, so a real report never has one.
+ * An id, a token, a phone number or an internet address written into a name,
+ * also with dots, dashes or underscores between its parts. The app must drop
+ * such a name before it sends (O2-098): here it costs the whole report.
  */
 function identityLike(text: string): boolean {
-  return /[0-9]{6,}/.test(text) ||
+  return /[0-9](?:[._-]?[0-9]){5,}/.test(text) ||
+    /[0-9]{1,3}(?:\.[0-9]{1,3}){3}/.test(text) ||
+    /[0-9a-f]{8}[._-]?[0-9a-f]{4}[._-]?[0-9a-f]{4}/i.test(text) ||
     (text.match(/[A-Za-z0-9]{16,}/g) ?? []).some((run) => /[0-9]/.test(run));
 }
 

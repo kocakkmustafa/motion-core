@@ -33,7 +33,7 @@ const PERSON = {
   mail: "anna@example.invalid",
   phone: "5550001234",
   address: "203.0.113.7",
-  account: "00000000-0000-4000-8000-0000000000a1",
+  account: "a1b2c3d4-e5f6-4a7b-8c9d-e0f1a2b3c4d5",
   device: "Annas-iPhone",
   folder: "/Users/anna",
   session: "fixture-session",
@@ -100,7 +100,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   throw new Error(`blocked outbound host ${url.host}`);
 }) as typeof fetch;
-const realError = console.error;
+const LOGGERS = ["debug", "error", "info", "log", "warn"] as const;
+const realConsole = { ...console };
 
 const handler = await loadHandler(() => import("../motion-observe/index.ts"));
 
@@ -117,11 +118,13 @@ async function run(
   Deno.env.delete(DSN);
   if (settings.mode !== undefined) Deno.env.set(MODE, settings.mode);
   if (settings.dsn !== undefined) Deno.env.set(DSN, settings.dsn);
-  console.error = (...parts: unknown[]) => void logs.push(parts.join(" "));
+  for (const name of LOGGERS) {
+    console[name] = (...parts: unknown[]) => void logs.push(parts.join(" "));
+  }
   try {
     await test();
   } finally {
-    console.error = realError;
+    for (const name of LOGGERS) console[name] = realConsole[name];
   }
 }
 
@@ -382,6 +385,27 @@ Deno.test("personal data put into any field is refused: no row, no report, no lo
       "account as file",
       frame({ file: `package:ostinato/${PERSON.account}.dart` }),
     ],
+    // The same details in the shape a name may have.
+    ...[
+      PERSON.address,
+      "1.1.1.1",
+      "555.000.1234",
+      "555_000_1234",
+      PERSON.account.replaceAll("-", "."),
+      PERSON.account.replaceAll("-", "_"),
+      PERSON.account.replaceAll("-", ""),
+    ].flatMap((text): [string, unknown][] => [
+      [`${text} as version`, { ...SAMPLE, appVersion: text }],
+      [`${text} as error class`, { ...SAMPLE, errorClass: text }],
+      [`${text} as function`, frame({ fn: `user.${text}` })],
+      [
+        `${text} as file`,
+        frame({
+          file: `package:ostinato/${text.replaceAll(".", "-")}.dart`,
+        }),
+      ],
+    ]).filter(([label]) => label !== "1.1.1.1 as file"), // no dots in a file
+    ["phone as line", frame({ line: 5550001 })],
     ["text in a frame", frame({ note: PERSON.name })],
     ["no permission", { ...SAMPLE, permission: undefined }],
     ["permission of a minor", { ...SAMPLE, permission: "teen_crash_v1" }],
@@ -421,13 +445,48 @@ Deno.test("the published field list is what the code takes and sends", async () 
     fields.received.frame,
     "received frame",
   );
-  // Leaving out any listed field is refused, so the list has none too many.
-  for (const name of [...fields.received.common, ...fields.received.crash]) {
-    await run({ mode: "crash" }, async () => {
-      const answer = await send({ ...SAMPLE, [name]: undefined });
-      assertEquals(answer.status, 400, `without ${name}`);
+  // Exactly the listed fields are taken: with all of them yes, without one no.
+  const counter = {
+    deviceToken: MARKER,
+    appId: "ostinato",
+    appVersion: "2.0.0",
+    platform: "ios",
+    kind: "counter",
+    permission: PERMISSION.counter,
+    counterName: "restore",
+  };
+  assertEquals(
+    sorted(Object.keys(counter)),
+    sorted([...fields.received.common, ...fields.received.counter]),
+    "received counter",
+  );
+  for (const whole of [SAMPLE, counter]) {
+    await run({ mode: "all" }, async () => {
+      assertEquals((await send(whole)).status, 204, `${whole.kind}: all`);
+      for (const name of Object.keys(whole)) {
+        const answer = await send({ ...whole, [name]: undefined });
+        assertEquals(answer.status, 400, `${whole.kind}: without ${name}`);
+      }
     });
   }
+  // The table and its 30 days are held by supabase/tests/motion_observations.sql
+  // (CI, real database); a change there or here has to be made in both.
+  assertEquals(fields.stored.columns, [
+    "app_id",
+    "app_version",
+    "counter_name",
+    "error_class",
+    "frames",
+    "id",
+    "kind",
+    "platform",
+    "received_at",
+  ], "columns");
+  assertEquals(
+    [fields.retention.storedDays, fields.retention.recipientDaysAtMost],
+    [30, 30],
+    "days",
+  );
   await run({ mode: "crash", dsn: TEST_DSN }, async () => {
     await send(SAMPLE);
     assertEquals(
@@ -451,16 +510,26 @@ Deno.test("a report without own frames is still a valid report", async () => {
 
 Deno.test("nothing is passed on that was not stored", async () => {
   for (
-    const [answer, status] of [
-      [() => Response.json("limit"), 429],
-      [() => Response.json("other"), 503],
-      [() => Response.json({ code: "23514" }, { status: 400 }), 503],
+    const [answer, status, log] of [
+      [() => Response.json("limit"), 429, []],
+      [() => Response.json("other"), 503, []],
+      [
+        () =>
+          Response.json({
+            code: "23514",
+            message: `row of ${PERSON.name}`,
+            details: MARKER,
+          }, { status: 400 }),
+        503,
+        [JSON.stringify({ event: "motion_observation_failed", code: "23514" })],
+      ],
     ] as const
   ) {
     await run({ mode: "crash", dsn: TEST_DSN }, async () => {
       databaseAnswer = answer;
       assertEquals((await send(SAMPLE)).status, status, "answer");
       assertEquals(received.length, 0, "no report");
+      assertEquals(logs, log, "the log has the code only");
     });
   }
 });
@@ -471,7 +540,8 @@ Deno.test("a recipient that refuses or redirects costs only the copy, once, with
       [() => new Response("no", { status: 429 }), "429"],
       [() => new Response(null, { status: 500 }), "500"],
       [
-        () => Response.redirect("https://elsewhere.example.invalid/", 307),
+        // Back to the test recipient: a followed redirect would arrive there.
+        () => Response.redirect(`http://${RECIPIENT}/elsewhere`, 307),
         "network",
       ],
     ] as const

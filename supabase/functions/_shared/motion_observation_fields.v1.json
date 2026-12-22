@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "about": "What the observation channel may receive, keep and pass on (O2-097). Tests hold the code, the table and the outgoing report to this list; a field that is not here must not appear.",
+  "about": "What the observation channel may receive, keep and pass on (O2-097). Tests hold the request, the table columns, the 30 days and the outgoing report to this list; a field that is not here must not appear.",
   "permission": {
     "who": "Only an adult (18 or older by the age stated in the app) who switched the report on. Unknown age, under 18, a waiting or refused parental approval, or a choice made by another account means: nothing is sent. The app decides this; the server refuses a report that does not name the permission, but it cannot check it.",
     "crash": "adult_crash_v1",
@@ -62,6 +62,7 @@
     "storedDays": 30,
     "dayCounterDays": 2,
     "recipientDaysAtMost": 30,
+    "holdsOnlyIf": "The daily clean-up is scheduled on the server (motion_schedule_observation_purge); without it old rows go only when a new event of the day arrives, and never while the channel is off. A database backup keeps a deleted row for its own lifetime. The days of the recipient are a setting of that service, checked when it is chosen; this code cannot enforce them.",
     "sentAgain": "never: a report the recipient did not take is not repeated"
   }
 }

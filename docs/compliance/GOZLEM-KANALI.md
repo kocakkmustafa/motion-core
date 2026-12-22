@@ -39,7 +39,8 @@ geçmez. Alan yoksa ya da başka bir değerse istek 400 alır; alan saklanmaz.
    - Kurulum işareti, kullanıcı, IP adresi ya da istek başlığı iletilmez.
      Bağlantıyı telefon değil sunucu kurar. Hizmet, raporun geldiği anı bilir.
    - Hizmet yanıt vermezse rapor yinelenmez; satır tabloda kalır.
-   - Adres biçimi yanlışsa kanal 503 verir ve günlüğe adressiz tek satır yazar.
+   - Adres biçimi yanlışsa çökme raporu 503 alır, saklanmaz ve günlüğe adressiz
+     tek satır yazılır.
    - Alıcı varken çökme tavanı günde **150**'ye iner (ücretsiz planın aylık 5.000
      hakkı: 31 gün × 150 = 4.650).
 
@@ -61,8 +62,11 @@ Her olay tek satır (`motion_observations`), kapalı bir sözlükle:
 Doğrulama iki katlıdır: uç fonksiyon (`motion_observation.ts`) ve tablonun CHECK
 kısıtları. O2-097'den beri uç fonksiyon daha sıkıdır: sürümde yalnız sayı, işlev
 adında yalnız Dart'ın kendi boşlukları (`new X`, `<anonymous closure>`) geçer.
-Bir adın içinde altı ya da daha uzun rakam dizisi, ya da rakam içeren 16 ve daha
-uzun harf-rakam dizisi varsa (telefon, jeton, kimlik) istek reddedilir.
+Sürüm üç parçadır, satır numarası en çok 99.999'dur. Bir adın içinde telefon,
+IP adresi, kimlik ya da jeton biçimi varsa (araya nokta, tire ya da alt çizgi
+girse de altı rakam, dört parçalı adres, UUID, rakam içeren 16 ve daha uzun
+harf-rakam dizisi) istek reddedilir; uygulama böyle adları göndermeden önce
+kendisi atmalıdır.
 
 **Sözlüğün kapsamı (dürüst sınır):** sayaç adları, uygulama kimliği, platform ve
 tür **kapalı listedir**. Çökme olayında `error_class` ve `fn` kapalı liste
@@ -111,7 +115,8 @@ silme işlevi de çalışır, böylece olay geldikçe tablo cron'dan bağımsız
 temizlenir. Hiç olay gelmeyen bir dönemde eski satırlar bir sonraki olaya ya da
 cron'a kadar kalır; kesin 30 gün sözü ancak pg_cron açıldıktan sonra
 verilebilir. Canlıya uygulama sırasında pg_cron adımı yapılmadan kanal
-açılmamalıdır.
+açılmamalıdır. Kanal sonradan kapatılırsa olay gelmediği için (2) çalışmaz:
+satırları yalnız pg_cron siler; o yoksa temizlik elle çağrılır.
 
 Bu süre tablo içindir. Veritabanı yedeği, silinen satırı yedeğin kendi ömrü kadar
 daha tutar. Alıcı hizmette saklama en çok 30 gün olmalıdır; bunu kod sağlayamaz,
