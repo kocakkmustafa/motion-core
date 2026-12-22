@@ -5,6 +5,7 @@ import {
   type StoredEntitlement,
   type StoreVerifiers,
 } from "./motion_entitlement_refresh.ts";
+import { storeNewRight } from "./motion_purchase_order.ts";
 import { INCOMPLETE_VERIFICATION } from "./motion_membership_ttl.ts";
 import {
   expectedAccountMarker,
@@ -676,4 +677,138 @@ Deno.test("O2-048: in both stores a stored test purchase counts only within a ru
     assert(!fault.result.ok, `${store}: no verdict without the grant`);
     assert(fault.values === undefined, `${store}: the row stays`);
   }
+});
+
+// ------------- O2-052: storeNewRight decides about the row it has just read
+type Stored = Record<string, string>;
+
+/** `motion_entitlements` in memory; [beforeWrite] runs once, between the
+ * decision and the write. */
+function memoryTable(rows: Stored[], beforeWrite?: () => void) {
+  return {
+    from(_table: "motion_entitlements") {
+      const filters: [string, string][] = [];
+      let values: Stored | null = null;
+      let insert = false;
+      const hits = () =>
+        rows.filter((r) => filters.every(([k, v]) => r[k] === v));
+      const chain = {
+        select(_columns: string) {
+          if (!values) return chain;
+          beforeWrite?.();
+          beforeWrite = undefined;
+          const sameKey = (r: Stored) =>
+            ["user_id", "app_id", "store", "product_id"]
+              .every((k) => r[k] === values![k]);
+          if (insert) {
+            const free = !rows.some(sameKey);
+            if (free) rows.push({ ...values });
+            return Promise.resolve({ data: free ? [{}] : [], error: null });
+          }
+          const found = hits();
+          for (const r of found) Object.assign(r, values);
+          return Promise.resolve({ data: found, error: null });
+        },
+        update(next: Stored) {
+          values = next;
+          return chain;
+        },
+        upsert(next: Stored) {
+          values = next;
+          insert = true;
+          return chain;
+        },
+        eq(column: string, value: string) {
+          filters.push([column, value]);
+          return chain;
+        },
+        maybeSingle: () => {
+          const found = hits()[0];
+          return Promise.resolve({
+            data: found ? { ...found } : null,
+            error: null,
+          });
+        },
+      };
+      return chain;
+    },
+  };
+}
+
+const MONTHLY = "com.yulalab.jablab.motionplus.monthly";
+const stored = (reference: string, expires: string, more: Stored = {}) => ({
+  user_id: userId,
+  app_id: "motion_plus",
+  store: "apple",
+  product_id: MONTHLY,
+  original_transaction_id: reference,
+  state: "active",
+  expires_at: expires,
+  verified_at: now.toISOString(),
+  ...more,
+});
+const ENDS = {
+  soon: "2026-11-01T12:00:00Z",
+  middle: "2026-11-25T12:00:00Z",
+  late: "2026-12-25T12:00:00Z",
+};
+// deno-lint-ignore no-explicit-any
+const asWrite = (value: Stored) => value as any;
+
+Deno.test("O2-052: a stored purchase that turns out to be another product does not keep the new one out", async () => {
+  const rows: Stored[] = [stored("1", ENDS.late)];
+  const answer = await storeNewRight(
+    memoryTable(rows),
+    asWrite(stored("2", ENDS.middle)),
+    claim({ reference: "2", expiresAt: ENDS.middle }),
+    now,
+    () => {
+      // The store names another product: its row moves to that key.
+      rows[0].app_id = "jablab";
+      rows[0].product_id = "com.yulalab.jablab.individual.yearly";
+      return Promise.resolve({
+        ok: true,
+        granting: true,
+        appId: "jablab",
+        claim: claim({ reference: "1", productId: rows[0].product_id }),
+        trialRecorded: true,
+      });
+    },
+  );
+  assert(answer.ok && !answer.kept, "the new purchase is stored");
+  assert(
+    rows.map((r) => `${r.app_id}:${r.original_transaction_id}`).join() ===
+      "jablab:1,motion_plus:2",
+    `both rights: ${JSON.stringify(rows)}`,
+  );
+});
+
+Deno.test("O2-052: a purchase that took the row between the decision and the write is weighed too", async () => {
+  // Same state and end as the one decided about: only the reference differs.
+  const expiry: Record<string, string> = { "1": ENDS.soon, "3": ENDS.late };
+  const rows: Stored[] = [stored("1", ENDS.soon)];
+  const asked: string[] = [];
+  const answer = await storeNewRight(
+    memoryTable(rows, () => {
+      rows[0].original_transaction_id = "3";
+    }),
+    asWrite(stored("2", ENDS.middle)),
+    claim({ reference: "2", expiresAt: ENDS.middle }),
+    now,
+    (held) => {
+      const reference = held.original_transaction_id;
+      asked.push(reference);
+      rows[0].expires_at = expiry[reference];
+      return Promise.resolve({
+        ok: true,
+        granting: true,
+        appId: "motion_plus",
+        claim: claim({ reference, expiresAt: expiry[reference] }),
+        trialRecorded: true,
+      });
+    },
+  );
+  assert(answer.ok && answer.kept, "the longer one stays");
+  assert(asked.join() === "1,3", `both were asked about: ${asked}`);
+  assert(rows[0].original_transaction_id === "3", "nothing was overwritten");
 });
