@@ -495,3 +495,85 @@ end;
 $test$;
 
 rollback;
+
+-- MEASUREMENT ONLY (O2-103), never merged: how long the first write of a UTC
+-- day takes, with and without an index on the counters' day. Rolled back.
+begin;
+do $measure$
+declare
+  today date := (now() at time zone 'utc')::date;
+  s record;
+  with_index boolean;
+  t0 timestamptz;
+  ms numeric[];
+  later numeric[];
+  i int;
+  r record;
+  plan text;
+  call constant text := 'select public.motion_observation_record(''0123456789abcdef0123456789abcdef'','
+    || '(now() at time zone ''utc'')::date,50,20000,1000,''1.2.3'',''ios'',''counter'',''restore'',null,null)';
+  answer text;
+  report text := '';
+begin
+  for s in
+    -- name, counters per day, first and last day back, observations per day, last day of them
+    select * from (values
+      ('A 1000-people-a-day', 1000, 1, 2, 4000, 30),
+      ('B every-ceiling-reached', 21000, 1, 2, 21000, 30),
+      ('C seed-of-2026-12-13', 3334, 0, 29, 6667, 29)
+    ) as v(name, per_day, first_day, last_day, obs_per_day, obs_last)
+  loop
+    delete from public.motion_observations;
+    delete from public.motion_observation_counters;
+    insert into public.motion_observation_counters
+      select 'd:' || d || ':' || md5(n::text), today - d, 1
+      from generate_series(s.first_day, s.last_day) d, generate_series(1, s.per_day) n;
+    insert into public.motion_observations
+      (received_at, app_id, app_version, platform, kind, counter_name)
+      select date_trunc('hour', now() - d * interval '1 day' - interval '2 hours'),
+             'ostinato', '1.2.3', 'ios', 'counter', 'restore'
+      from generate_series(0, s.obs_last) d, generate_series(1, s.obs_per_day) n;
+    foreach with_index in array array[false, true] loop
+      if with_index then
+        create index probe_counters_day on public.motion_observation_counters (day);
+      end if;
+      analyze public.motion_observations;
+      analyze public.motion_observation_counters;
+      ms := '{}';
+      later := '{}';
+      for i in 1..11 loop
+        begin
+          t0 := clock_timestamp();
+          execute call into answer;
+          ms := ms || (extract(epoch from clock_timestamp() - t0) * 1000)::numeric;
+          if answer <> 'ok' then raise exception 'unexpected answer %', answer; end if;
+          t0 := clock_timestamp();
+          execute call into answer;
+          later := later || (extract(epoch from clock_timestamp() - t0) * 1000)::numeric;
+          raise exception 'probe_rollback';
+        exception when raise_exception then
+          if sqlerrm <> 'probe_rollback' then raise; end if;
+        end;
+      end loop;
+      plan := '';
+      for r in execute 'explain (costs off) delete from public.motion_observation_counters where day < (now() at time zone ''utc'')::date - 1' loop
+        plan := plan || ' / ' || trim(r."QUERY PLAN");
+      end loop;
+      -- the first of the eleven warms the cache and is left out.
+      report := report || E'\n' || format(
+        'O2-103 %s index=%s counters=%s observations=%s first-write median=%s max=%s later-write median=%s ms | plan%s',
+        s.name, with_index,
+        (select count(*) from public.motion_observation_counters),
+        (select count(*) from public.motion_observations),
+        (select round(percentile_cont(0.5) within group (order by x)::numeric, 1) from unnest(ms[2:]) x),
+        (select round(max(x), 1) from unnest(ms[2:]) x),
+        (select round(percentile_cont(0.5) within group (order by x)::numeric, 1) from unnest(later[2:]) x),
+        plan);
+    end loop;
+    drop index public.probe_counters_day;
+  end loop;
+  -- the local runner shows a file's output only when it fails: red on purpose.
+  raise exception 'MEASUREMENT RESULT, not a test failure%', report;
+end
+$measure$;
+rollback;
