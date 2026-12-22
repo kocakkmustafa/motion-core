@@ -116,7 +116,8 @@ $test$;
 --    old: purchase, trial, stated age, approval, withdrawal, refusal, the
 --    anonymous trace of a decision. After both jobs every table of the
 --    product and the accounts are, value by value, what they were, except
---    the old counters and receipts. A new table is covered by itself.
+--    the old counters and receipts, and the last day of use (section 3b). A
+--    new table is covered by itself.
 create function pg_temp.picture() returns table (tab text, content text)
 language plpgsql as $$
 declare
@@ -127,12 +128,14 @@ begin
       from pg_class c join pg_namespace n on n.oid = c.relnamespace
       where c.relkind in ('r', 'p')
         and (n.nspname = 'public' or (n.nspname, c.relname) = ('auth', 'users'))
+        and c.relname <> 'motion_account_app_days'
   loop
     tab := t;
     execute format('select coalesce(string_agg(x, E''\n'' order by x), '''')
       from (select (to_jsonb(s) - $1)::text as x from %s s) q', t)
       into content
-      using case t when 'public.motion_parental_consents'
+      using case when t in ('public.motion_parental_consents',
+          'public.motion_device_consents')
         then 'requests_today' else '' end;
     return next;
   end loop;
@@ -169,8 +172,16 @@ begin
   values
     (own, 'approved', 'tr', old, old, old, 3, old::date),
     (gone, 'withdrawn', 'tr', old, old, old, 2, old::date),
-    (no_answer, 'denied', 'tr', old, old, old, 1, current_date - 29),
-    (other, 'approved', 'tr', now(), now(), now(), 4, current_date - 28);
+    (no_answer, 'denied', 'tr', old, old, old, 1, current_date - 28),
+    (other, 'approved', 'tr', now(), now(), now(), 4, current_date - 27);
+  insert into public.motion_device_consents
+    (device_token_digest, status, created_at, requested_at, expires_at,
+     decided_at, requests_today, requests_day)
+  values
+    (repeat('a', 64), 'denied', now() - interval '28 days', old, old,
+     now() - interval '22 days', 5, current_date - 28),
+    (repeat('b', 64), 'approved', now() - interval '27 days', old, old,
+     now(), 5, current_date - 27);
   insert into public.motion_consent_decisions (status, decided_on)
   values ('approved', old::date), ('withdrawn', old::date);
   delete from public.motion_edge_rate_limits;
@@ -184,7 +195,8 @@ begin
         ('auth.users', 'public.motion_entitlements',
          'public.motion_trial_ledger', 'public.motion_parental_consents',
          'public.motion_age_declarations',
-         'public.motion_consent_decisions')) <> 6 then
+         'public.motion_device_consents',
+         'public.motion_consent_decisions')) <> 7 then
     raise exception 'the picture misses a record';
   end if;
 
@@ -193,8 +205,8 @@ begin
   insert into public.motion_deleted_account_receipts (user_id_digest, created_at)
   values (repeat('9', 64), old);
   answer := public.motion_purge_old_request_counters();
-  if answer <> 5 then
-    raise exception 'two old counters and three old requests, answered %', answer;
+  if answer <> 6 then
+    raise exception 'two old counters and four old requests, answered %', answer;
   end if;
   if public.motion_purge_old_deletion_receipts() <> 1 then
     raise exception 'one old receipt expected';
@@ -205,10 +217,14 @@ begin
   if changed is not null then
     raise exception 'the jobs changed or removed records in: %', changed;
   end if;
-  -- The request counters: old ones 0; the day on the limit (28 days) stays.
+  -- The request counters: 0 from the 28th day after their day on.
   if (select string_agg(requests_today::text, ',' order by user_id)
         from public.motion_parental_consents
-        where user_id in (own, other, gone, no_answer)) <> '0,4,0,0' then
+        where user_id in (own, other, gone, no_answer)) <> '0,4,0,0'
+     or (select string_agg(requests_today::text, ',' order by device_token_digest)
+           from public.motion_device_consents
+           where device_token_digest in (repeat('a', 64), repeat('b', 64)))
+        <> '0,5' then
     raise exception 'wrong request counters after the run';
   end if;
   if public.motion_purge_old_request_counters() <> 0 then
@@ -218,6 +234,52 @@ begin
   if public.motion_edge_rate_slot(own, 'verify-purchase', 1, 600) <> 0
      or public.motion_edge_rate_slot(own, 'verify-purchase', 1, 600) < 1 then
     raise exception 'the limit does not work after the run';
+  end if;
+end;
+$test$;
+
+-- 3b) A counter is also a sign of use that keeps an account out of the lists
+--     of unused accounts. When it goes, its day stays as the last day of use:
+--     without a number, only where no app day of that day or later is there,
+--     and never an earlier day over a later one.
+do $test$
+declare
+  bought uuid := 'a0900000-0000-4000-8000-000000000006';
+  known uuid := 'a0900000-0000-4000-8000-000000000007';
+  later uuid := 'a0900000-0000-4000-8000-000000000008';
+  only_counter uuid := 'a0900000-0000-4000-8000-000000000009';
+  today date := (now() at time zone 'utc')::date;
+  used_before bigint;
+  days text;
+begin
+  perform pg_temp.new_user(u) from unnest(array[bought, known, later, only_counter]) u;
+  update auth.users set created_at = now() - interval '2 years'
+    where id in (bought, known, later, only_counter);
+  delete from public.motion_edge_rate_limits;
+  insert into public.motion_edge_rate_limits (user_id, endpoint, window_start)
+  values (bought, 'verify-purchase', now() - interval '29 days'),
+         (bought, 'offer-eligibility', now() - interval '50 days'),
+         (known, 'check-membership', now() - interval '40 days'),
+         (later, 'verify-purchase', now() - interval '60 days'),
+         (later, 'offer-eligibility', now() - interval '65 days'),
+         (only_counter, 'verify-purchase', now() - interval '40 days');
+  insert into public.motion_account_app_days (user_id, app_id, last_day)
+  values (bought, 'ostinato', today - 45), (known, 'ostinato', today - 40),
+         (later, 'unknown', today - 70);
+  select n into used_before from public.motion_idle_count() where class = 'i01';
+  if public.motion_purge_old_request_counters() <> 6 then
+    raise exception 'six old counters expected';
+  end if;
+  select string_agg(right(user_id::text, 1) || app_id || (today - last_day), ' '
+      order by user_id, app_id) into days
+    from public.motion_account_app_days
+    where user_id in (bought, known, later, only_counter);
+  if days is distinct from '6ostinato45 6unknown29 7ostinato40 8unknown60 9unknown40' then
+    raise exception 'wrong last days of use: %', days;
+  end if;
+  if (select n from public.motion_idle_count() where class = 'i01')
+     <> used_before then
+    raise exception 'an account counts as unused because its counter went';
   end if;
 end;
 $test$;
@@ -269,6 +331,18 @@ begin
   if public.motion_purge_old_request_counters() <> 3
      or public.motion_purge_old_deletion_receipts() <> 2 then
     raise exception 'the run after a cut did not finish the work';
+  end if;
+end;
+$test$;
+
+-- The job never waits for a row that somebody else holds. One session cannot
+-- show that, so the text is held here: three kinds of counter, one account row.
+do $test$
+begin
+  if (select count(*) from regexp_matches(pg_get_functiondef(
+        'public.motion_purge_old_request_counters()'::regprocedure),
+        'for (update|key share)( of \w)? skip locked', 'g')) <> 4 then
+    raise exception 'the counter job may wait for a locked row';
   end if;
 end;
 $test$;
