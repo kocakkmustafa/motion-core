@@ -174,19 +174,26 @@ begin
     raise exception 'owner session reads an approved teen as restricted';
   end if;
 
-  -- Purge removes only unapproved consent-required accounts past 30 days.
+  -- The old purge name deletes no account any more (O2-054): an unapproved
+  -- account past 30 days stays, closed. Deleting it is a separate tool:
+  -- motion_unconsented_accounts.sql.
   update public.motion_parental_consents set status = 'pending'
     where user_id = teen;
   update public.motion_age_declarations
     set declared_at = now() - interval '31 days' where user_id = teen;
-  if public.motion_purge_unconsented_accounts() <> 1 then
+  if public.motion_purge_unconsented_accounts() <> 0 then
     raise exception 'unconsented purge count';
   end if;
-  if exists (select 1 from auth.users where id = teen) then
-    raise exception 'unconsented teen survived purge';
+  if not exists (select 1 from auth.users where id = teen)
+     or public.motion_was_account_deleted(teen) then
+    raise exception 'the old purge name deleted an account';
   end if;
+  if not public.motion_account_restricted(teen) then
+    raise exception 'an unapproved teen must stay restricted';
+  end if;
+  delete from auth.users where id = teen;
   if not public.motion_was_account_deleted(teen) then
-    raise exception 'purge wrote no deletion receipt';
+    raise exception 'a deletion wrote no receipt';
   end if;
   if not exists (select 1 from auth.users where id = adult) then
     raise exception 'purge removed an adult';
@@ -379,21 +386,25 @@ begin
   if not public.motion_account_restricted(child) then
     raise exception 'withdrawn consent does not restrict the account';
   end if;
-  -- Purge: not before 30 days, then the account goes with its receipt.
+  -- The old purge name leaves a withdrawn account alone, also after 30 days.
   if public.motion_purge_unconsented_accounts() <> 0
      or not exists (select 1 from auth.users where id = child) then
     raise exception 'a fresh withdrawal was purged early';
   end if;
   update public.motion_parental_consents
     set decided_at = now() - interval '31 days' where user_id = child;
-  if public.motion_purge_unconsented_accounts() <> 1 then
+  if public.motion_purge_unconsented_accounts() <> 0 then
     raise exception 'withdrawn purge count';
   end if;
+  if not exists (select 1 from auth.users where id = child) then
+    raise exception 'the old purge name deleted a withdrawn account';
+  end if;
+  delete from auth.users where id = child;
   if exists (select 1 from auth.users where id = child)
      or exists (select 1 from public.motion_parental_consents
                 where user_id = child)
      or not public.motion_was_account_deleted(child) then
-    raise exception 'withdrawn account purge did not cascade with a receipt';
+    raise exception 'deleting a withdrawn account did not cascade with a receipt';
   end if;
 
   -- The 30 day clock removed the unclaimed old approval; the rest (still

@@ -129,6 +129,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       user_metadata: {},
     });
   }
+  if (url.pathname.endsWith("/rpc/motion_note_app_day")) {
+    return new Response(null, { status: 204 });
+  }
   if (url.pathname.endsWith("/rpc/motion_edge_rate_slot")) {
     // Mirrors the SQL: one row per (user, endpoint); a fixed window that
     // restarts when it has elapsed; 0 = allowed, else seconds until the window
@@ -1183,6 +1186,7 @@ Deno.test("OST-199: a body stream that breaks answers 400 invalid_request on del
 type Step =
   | "auth"
   | "slot"
+  | "appDay"
   | "review"
   | "rowRead"
   | "rowWrite"
@@ -1200,6 +1204,7 @@ function stepOf(url: URL, method: string): Step | null {
   if (path === "/auth/v1/user") return "auth";
   if (path.startsWith("/auth/v1/admin/users/")) return "authDelete";
   if (path.endsWith("/rpc/motion_edge_rate_slot")) return "slot";
+  if (path.endsWith("/rpc/motion_note_app_day")) return "appDay";
   if (path.endsWith("/rpc/motion_marker_account_deleted")) return "receipt";
   if (path.endsWith("/motion_store_review_access")) return "review";
   if (path.endsWith("/motion_entitlements")) {
@@ -1252,6 +1257,7 @@ const FAULTS: Record<string, Fault> = {
 };
 const DATABASE_STEPS: Step[] = [
   "slot",
+  "appDay",
   "review",
   "rowRead",
   "rowWrite",
@@ -1430,6 +1436,29 @@ Deno.test("O2-047: every table and RPC call fails while Auth works: three endpoi
         steps: ["auth", "slot", "authDelete"],
       },
       `${kind}: deletion`,
+    );
+  }
+});
+
+Deno.test("O2-054: check-membership gives its normal answer when the app day cannot be stored", async () => {
+  reset();
+  playAnswer = playPurchase();
+  const healthy = await callWith({}, callCheck);
+  same(healthy.status, 200, "healthy");
+  for (const [kind, fault] of Object.entries(FAULTS)) {
+    reset();
+    playAnswer = playPurchase();
+    const seen = await callWith({ appDay: fault }, callCheck);
+    same([seen.status, seen.body], [healthy.status, healthy.body], kind);
+    same(
+      seen.steps.filter((step) => step === "appDay").length,
+      2,
+      `${kind}: one retry`,
+    );
+    same(
+      seen.logged,
+      ['{"event":"motion_app_day_not_stored"}'],
+      `${kind}: one line`,
     );
   }
 });

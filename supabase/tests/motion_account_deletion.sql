@@ -61,7 +61,9 @@ declare
     'motion_profiles', 'motion_entitlements', 'motion_store_review_access',
     'motion_trial_ledger', 'motion_age_declarations',
     'motion_parental_consents', 'motion_edge_rate_limits',
-    'motion_ostinato_progress'
+    'motion_ostinato_progress',
+    'motion_account_app_days', 'motion_account_holds',
+    'motion_parent_mail_attempts', 'motion_cleanup_notices'
   ];
 begin
   insert into auth.users
@@ -99,6 +101,12 @@ begin
       (user_id, course_id, lesson_id, generation, deleted, version_tag, seq,
        device_id, written_at, format, payload_chars, payload)
     values (uid, 'gtr', 'gtr-s1-m01-01', 0, false, 'tag', 1, uid, now(), 2, 2, '{}');
+    insert into public.motion_account_app_days (user_id, app_id)
+      values (uid, 'ostinato');
+    insert into public.motion_account_holds (user_id, reason)
+      values (uid, 'support');
+    insert into public.motion_parent_mail_attempts (user_id) values (uid);
+    insert into public.motion_cleanup_notices (user_id) values (uid);
   end loop;
 
   foreach t in array tables loop

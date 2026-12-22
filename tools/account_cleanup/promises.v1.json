@@ -1,0 +1,63 @@
+{
+  "about": "Which text promises a deletion after a time, and whether something in this repository does it. test_promises.py is red when text and state differ. Change the state here only together with the texts. The website has its own copy of these sentences and needs its own check.",
+  "jobs": {
+    "account_deletion": {
+      "runs": false,
+      "what": "deleting accounts without a parent's approval after 30 days"
+    },
+    "housekeeping": {
+      "runs": false,
+      "what": "motion_consent_housekeeping(): device requests and approvals older than 30 days",
+      "condition": "its schedule must be switched on before the device path is opened"
+    }
+  },
+  "places": [
+    {
+      "file": "supabase/functions/_shared/motion_consent_copy.ts",
+      "lines_matching": "(?<!\\d)30(?!\\d)",
+      "count": 0,
+      "job": "account_deletion",
+      "says_it_runs": false
+    },
+    {
+      "file": "supabase/functions/_shared/motion_device_consent_copy.ts",
+      "lines_matching": "(?<!\\d)30(?!\\d)",
+      "count": 2,
+      "job": "housekeeping",
+      "says_it_runs": true,
+      "open": "True once the schedule is switched on; it must be on before the device path is opened."
+    },
+    {
+      "file": "supabase/functions/_shared/motion_device_consent_drafts.ts",
+      "lines_matching": "(?<!\\d)30(?!\\d)",
+      "count": 12,
+      "job": "housekeeping",
+      "says_it_runs": true,
+      "open": "True once the schedule is switched on; it must be on before the device path is opened."
+    },
+    {
+      "file": "docs/compliance/YAS-VELI-VE-SAKLAMA.md",
+      "lines_matching": "Onaylanmayan hesap \\*\\*kapalı kalır; kendiliğinden silinmez\\*\\*",
+      "count": 1,
+      "job": "account_deletion",
+      "says_it_runs": false
+    },
+    {
+      "file": "docs/compliance/YAS-VELI-VE-SAKLAMA.md",
+      "lines_matching": "\\*\\*Çalışan bir silme yok\\.\\*\\*",
+      "count": 1,
+      "job": "account_deletion",
+      "says_it_runs": false
+    }
+  ],
+  "promise_words": [
+    "(unapproved|not approved)[^.\\n]{0,60}deleted after 30 days",
+    "onaylanm\\S* (genç )?hesa\\S* 30 gün sonra[^.\\n]{0,20}silin",
+    "Onaylanmamış genç hesabı \\| 30 gün"
+  ],
+  "searched": [
+    "supabase/functions",
+    "docs/compliance",
+    "packages"
+  ]
+}
