@@ -565,7 +565,7 @@ _RESERVED = frozenset(
     "from where on as user current_user session_user system_user current_role current_date current_time "
     "current_timestamp "
     "localtime localtimestamp current_catalog current_schema table create alter all any array case cast "
-    "collate column grant group having into limit offset order returning then to union using when".split()
+    "collate column grant group having into like limit offset order returning then to union using when".split()
 )
 _NUMBER_LITERAL = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 _COMPARISONS = ("=", "<>", "!=", "<", "<=", ">", ">=")
@@ -680,11 +680,13 @@ def _table_name(reader):
     if reader.accept_op("."):
         parts.append(_key(reader.peek()))
         reader.index += 1
-    if len(parts) == 2:
-        if parts[0] != "public":
-            raise _Red("a table outside the public schema")
-        return parts[1]
-    return parts[0]
+    if len(parts) == 2 and parts[0] != "public":
+        raise _Red("a table outside the public schema")
+    if parts[-1].lower().startswith("pg_"):
+        # PostgreSQL looks in pg_catalog before public: after `create table public.pg_class`, a plain
+        # `pg_class` in a revoke or grant is still the system table (O2-081 separate reviewer).
+        raise _Red("a table name starting with pg_ (a plain name would mean the system table)")
+    return parts[-1]
 
 
 def _literal(reader):
@@ -910,6 +912,8 @@ def _create_table(reader, created, earlier):
     name = _table_name(reader)
     if name in earlier or name in created:
         raise _Red("create table on a name that already exists")
+    if name.lower() in _TYPE_WORDS:
+        raise _Red("a table named like a type word (its row type could stand in for a built-in type)")
     reader.need_op("(")
     body = reader.group()
     reader.end()

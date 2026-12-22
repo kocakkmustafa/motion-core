@@ -2049,7 +2049,10 @@ class ServerOnlyTableTest(unittest.TestCase):
             for number, sql in enumerate(files):
                 path = Path(tmp) / "supabase" / "migrations" / f"2026030{number + 1}000000_m.sql"
                 path.write_bytes(sql.encode("utf-8"))  # bytes: a bare CR must reach the gate as it is
-            return gate.run_all(Path(tmp), _manifest())
+            try:
+                return gate.run_all(Path(tmp), _manifest())
+            except ValueError as error:  # outside the grammar: `main` prints FAIL and exits 1 on it
+                return [f"unreadable ({error})"]
 
     def _all_green(self, cases):
         for sql in cases:
@@ -2077,6 +2080,12 @@ class ServerOnlyTableTest(unittest.TestCase):
             self.TABLE.replace("not null", "").replace("v int", "v int, primary key (user_id, v)"),
             self.KEYED + self.CHILD % "not null references public.n1 (user_id) on delete cascade",
             self.KEYED + self.CHILD % "not null references public.n1 (user_id) on update cascade on delete cascade",
+            # account <- n1 <- n2 <- n3
+            self.KEYED + self.CHILD % "not null references public.n1 (user_id) on delete cascade"
+            + (self.CHILD % "not null references public.n2 (id) on delete cascade").replace("public.n2 enable", "public.n3 enable")
+            .replace("table public.n2 (", "table public.n3 (").replace("on public.n2 from", "on public.n3 from"),
+            # a second parent (here the table itself) does not undo the link to the account
+            self.KEYED.replace("v int", "v uuid not null references public.n1 (user_id) on delete cascade"),
         ])
 
     def test_grant_to_another_role_is_red(self):
@@ -2242,6 +2251,25 @@ class ServerOnlyTableTest(unittest.TestCase):
             self.TABLE.replace(self.REVOKE, "/* " + self.REVOKE + " */"),
             self.TABLE.replace(self.REVOKE, 'revoke all on public."N1" from anon, authenticated;'),
         ])
+
+    def test_a_name_that_means_a_system_table_is_red(self):
+        """Separate reviewer: a plain `pg_class` is pg_catalog.pg_class, whatever this file created in public."""
+        self._all_red([self.TABLE.replace("public.n1", f"public.{name}") + tail for name in (
+            "pg_class", "pg_authid", "PG_Class", '"pg_class"', '"PG_class"', "pg_n1",
+        ) for tail in ("", f"grant select on {name} to service_role;")], "starting with pg_")
+        self._all_red([
+            self.TABLE.replace("public.n1", "public.pg_class").replace("all on public.pg_class", "all on pg_class"),
+            self.TABLE + "grant select on pg_authid to service_role;",
+            self.TABLE + "revoke all on pg_class from anon, authenticated;",
+            self.TABLE + "create index on pg_class (relname);",
+        ], "starting with pg_")
+
+    def test_a_table_cannot_stand_in_for_a_type_or_be_copied(self):
+        for name in ("text", "zone", '"text"', "varying"):
+            self._all_red([self.TABLE.replace("public.n1", f"public.{name}")], "named like a type word")
+        self._all_red([self.TABLE.replace("v int", copied) for copied in (
+            "like text", "like n1", "LIKE text", "like public.motion_profiles", "like text including all",
+        )], "keyword")
 
     def test_the_command_ci_runs_applies_the_rule(self):
         """The whole gate as CI starts it, on a copy of the real migrations plus one file."""
