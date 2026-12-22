@@ -67,6 +67,32 @@ void main() {
     }
   });
 
+  test('deletion text names the account, every app and the store', () {
+    String text(Locale locale) => MotionAccountLocalizations.templateFor(
+      locale,
+      MotionAccountString.deleteExplanation,
+    );
+    expect(
+      text(const Locale('en')),
+      'This deletes your Yula Lab account and your access in every Yula Lab '
+      'app that uses it, then erases local history in this app. Cancel any '
+      'store subscription separately in your Apple or Google account.',
+    );
+    expect(
+      text(const Locale('tr')),
+      'Bu işlem Yula Lab hesabını ve bu hesabı kullanan tüm Yula Lab '
+      'uygulamalarındaki erişimini siler, ardından bu uygulamadaki yerel '
+      'geçmişi temizler. Mağaza aboneliğini Apple veya Google hesabından '
+      'ayrıca iptal etmelisin.',
+    );
+    for (final locale in MotionAccountLocalizations.supportedLocales) {
+      final names = 'Yula Lab'.allMatches(text(locale));
+      expect(names, hasLength(2), reason: '$locale');
+      expect(text(locale), contains('Apple'), reason: '$locale');
+      expect(text(locale), contains('Google'), reason: '$locale');
+    }
+  });
+
   test('resolver keeps supported variants and English fallback', () {
     expect(
       MotionAccountLocalizations.localeFor(const Locale('es', 'MX')),
