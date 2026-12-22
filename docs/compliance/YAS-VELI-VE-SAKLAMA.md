@@ -277,10 +277,18 @@ izinsiz bir hesapta deneme satın alması bilerek başarısız görünür.
 ## Aynı ürünün iki satın alması (O2-052)
 
 Bir hesabın aynı üründeki satın almaları tek satırı paylaşır
-(`_shared/motion_purchase_order.ts`). Artık hak vermeyen eski bir satın alma, hak
-veren satırın yerine geçmez. İkisi de hak veriyor görünüyorsa kayıtlı olan mağazaya
-yeniden sorulur; sürüyorsa bitişi geç olan kalır. Yanıt gönderilen satın almayı
-anlatır, eskisi gibi.
+(`_shared/motion_purchase_order.ts`). Satırda başka bir satın alma varsa mağazaya
+önce o sorulur; kayıtlı durum eski olabilir. Sonra sıra şudur:
+- Hak veren satın alma, ödemesi askıda olandan; o da bitmiş olandan önce gelir.
+- İkisi de hak veriyorsa gerçek olan denemeden, yenilenen iptal edilmişten önce
+  gelir; eşitse bitişi geç olan kalır.
+- Mağaza kayıtlı olan için yanıt veremezse, hak veren yeni bir gerçek satın alma
+  yine yazılır: yeni ödeyen kişi başka bir satın almanın yanıtını beklemez.
+
+Yanıt gönderilen satın almayı anlatır, eskisi gibi. **Sınır:** tek satır iki süren
+aboneliği birden tutamaz; geride kalan, kalan bittiğinde "Satın alımları geri
+yükle" ile geri gelir. Apple yanıtında yenilemenin kapatıldığı ayrıca okunmaz;
+orada bitiş tarihi belirler.
 
 ## Silme makbuzu okuması: bilinçli anon erişim (OST-060)
 

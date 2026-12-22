@@ -58,16 +58,19 @@ function readPurchaseRequest(value: unknown): PurchaseRequest | null {
   };
 }
 
+/** Null when the row went to another purchase in the meantime. */
 async function updateOwnRow(
   admin: EntitlementTable,
   row: EntitlementWrite,
-): Promise<StoreRightResult> {
-  const { error } = await admin.from("motion_entitlements")
+): Promise<StoreRightResult | null> {
+  const { data, error } = await admin.from("motion_entitlements")
     .update(row)
     .eq("store", row.store)
     .eq("original_transaction_id", row.original_transaction_id)
-    .eq("user_id", row.user_id);
-  return error ? { ok: false, code: error.code } : { ok: true, kept: false };
+    .eq("user_id", row.user_id)
+    .select("user_id");
+  if (error) return { ok: false, code: error.code };
+  return data?.length ? { ok: true, kept: false } : null;
 }
 
 Deno.serve(async (request: Request) => {
@@ -229,9 +232,8 @@ Deno.serve(async (request: Request) => {
   }
   // A purchase without a row may meet another purchase of the same product
   // (O2-052): the better right stays, the answer is about the one that was sent.
-  const stored = existing
-    ? await updateOwnRow(admin, row)
-    : await storeNewRight(
+  const stored = (existing ? await updateOwnRow(admin, row) : null) ??
+    await storeNewRight(
       admin,
       row,
       claim,

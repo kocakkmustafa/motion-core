@@ -2,14 +2,19 @@
 // (primary key user, app, store, product), and the store may deliver an older
 // purchase after a newer one. Which of the two stays?
 //
-// - A purchase that no longer gives access never replaces one that does.
-// - Between two that seem to give access, the store is asked again about the
-//   stored one: a right that has ended in the meantime gives way. Of two real
-//   (or two test) purchases the later end stays; a real one always comes before
-//   a test one (O2-048).
+// The stored state may be out of date in both directions (ended, or renewed),
+// so the store is always asked about the stored purchase first. Then:
+// - A purchase that gives access comes before one on hold, and that one before
+//   one that has ended.
+// - Of two that give access: a real one before a test one (O2-048), one that
+//   renews before a canceled one, then the later end.
+// - When the store cannot answer about the stored purchase, a real purchase
+//   that gives access is stored all the same: a person who has just paid never
+//   waits for an answer about another purchase.
 //
-// The write names the row it decided about, so a parallel request that changed
-// it in between is noticed and the decision is made again.
+// The write names the row and the state it decided about, so a change in
+// between (a parallel request, a store notification) is noticed and the
+// decision is made again.
 import type {
   RefreshResult,
   StoredEntitlement,
@@ -41,13 +46,24 @@ function givesAccess(
     Date.parse(row.expires_at) > now.getTime();
 }
 
+/** 2 gives access, 1 may come back (payment on hold), 0 has ended. */
+function rank(
+  granting: boolean,
+  purchase: ProviderVerifiedPurchase | null,
+): number {
+  if (granting) return 2;
+  return purchase?.state === "hold" ? 1 : 0;
+}
+
+/** Both give access: does the stored one stay? */
 function heldStays(
   held: ProviderVerifiedPurchase,
   incoming: ProviderVerifiedPurchase,
 ): boolean {
   const heldTest = held.testPurchase === true;
-  const incomingTest = incoming.testPurchase === true;
-  if (heldTest !== incomingTest) return incomingTest;
+  if (heldTest !== (incoming.testPurchase === true)) return !heldTest;
+  const heldEnds = held.state === "canceled";
+  if (heldEnds !== (incoming.state === "canceled")) return !heldEnds;
   return Date.parse(held.expiresAt) >= Date.parse(incoming.expiresAt);
 }
 
@@ -60,31 +76,50 @@ export async function storeNewRight(
   refresh: (held: StoredEntitlement) => Promise<RefreshResult>,
 ): Promise<StoreRightResult> {
   const table = () => admin.from("motion_entitlements");
-  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
-    const { data: held, error } = await table()
+  const readHeld = () =>
+    table()
       .select(`${KEY},original_transaction_id,state,expires_at`)
       .eq("user_id", row.user_id)
       .eq("app_id", row.app_id)
       .eq("store", row.store)
       .eq("product_id", row.product_id)
       .maybeSingle();
+  const granting = givesAccess(row, now);
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    let { data: held, error } = await readHeld();
     if (error) return { ok: false };
-    if (
-      held && held.original_transaction_id !== row.original_transaction_id &&
-      givesAccess(held, now)
-    ) {
-      if (!givesAccess(row, now)) return { ok: true, kept: true };
+    if (held && held.original_transaction_id !== row.original_transaction_id) {
+      const asked = held.original_transaction_id;
       const current = await refresh(held as StoredEntitlement);
-      if (!current.ok) return { ok: false };
-      if (
-        current.granting && current.claim && heldStays(current.claim, purchase)
-      ) return { ok: true, kept: true };
+      if (current.ok) {
+        // Read again: the check has written what the store said.
+        ({ data: held, error } = await readHeld());
+        if (error) return { ok: false };
+        if (
+          !held || held.original_transaction_id !== asked ||
+          givesAccess(held, now) !== current.granting
+        ) continue;
+        const heldRank = rank(current.granting, current.claim);
+        const newRank = rank(granting, purchase);
+        if (
+          heldRank > newRank ||
+          (heldRank === 2 && newRank === 2 && current.claim &&
+            heldStays(current.claim, purchase))
+        ) return { ok: true, kept: true };
+      } else if (!granting) {
+        // Nothing is won by replacing a right nobody can judge now.
+        return { ok: true, kept: true };
+      } else if (purchase.testPurchase) {
+        return { ok: false };
+      }
     }
     const write = held
       ? table().update(row)
+        .eq("user_id", row.user_id)
         .eq("store", row.store)
         .eq("original_transaction_id", held.original_transaction_id)
-        .eq("user_id", row.user_id)
+        .eq("state", held.state)
+        .eq("expires_at", held.expires_at)
       : table().upsert(row, { onConflict: KEY, ignoreDuplicates: true });
     const { data: written, error: writeError } = await write.select("user_id");
     if (writeError) return { ok: false, code: writeError.code };

@@ -1643,7 +1643,11 @@ function rememberedTables(row: Record<string, unknown> | null) {
       const next = tables.afterRowWrite;
       tables.afterRowWrite = null;
       await next?.();
-      return new Response(null, { status: 201 });
+      // The database names the written row when it is asked to.
+      return new Headers(init?.headers).get("prefer")
+          ?.includes("return=representation")
+        ? Response.json([tables.row], { status: 201 })
+        : new Response(null, { status: 201 });
     },
     ledgerRead: () => Response.json(tables.ledger ? [tables.ledger] : []),
     ledgerWrite: (init) => {
