@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (O2-095-C1)
+
+Texts, one additive option and one layout fix. No key or existing signature changes.
+
+- Additive: `MotionMembershipPage(appBenefit: null)`. A host may pass its own, already translated sentence about what its subscription opens. Without it the page shows the shared `guidedBenefit` text exactly as before. Only a host that builds the page itself can pass it: the default pages opened by `MotionAccountPage` and `requireMotionPaidAccess` keep the shared text. A host with its own membership page is not affected; if that page reads `guidedBenefit`, the host replaces the text there.
+- `deleteExplanation` (14 languages) names the Yula Lab account and says that access ends in every Yula Lab app that uses it. The sentence about cancelling the store subscription is unchanged.
+- The deletion dialog now always scrolls when it does not fit (before only with `onManageSubscriptionInDeleteDialog`): at large text on a small screen the end of the text was cut off.
+- German consent texts say "zustimmen" (approve) instead of "bestätigen" (confirm) and name parents or guardians; the Arabic parent email label names the guardian too. Clearer words in `ageIntro` (Japanese, Korean) and `ageStoreMismatch` (Hindi).
+- Consumer tests that contain the old wording must be updated when their pin moves.
+
 ## Unreleased (O2-017)
 
 - Dependencies: `supabase_flutter` is pinned exactly to 2.18.5 (was 2.18.4), together with `motion_entitlements`; the two pins must always move in one change. A consumer that moves its pin to this revision must let its own `supabase_flutter` line resolve to 2.18.5 (an exact pin must be moved to it), or version resolution fails. Consumers on an older pin are not affected. The only library change in 2.18.5 is that pausing the app also cancels the pending reconnect of a dropped Realtime socket; this package does not use Realtime.

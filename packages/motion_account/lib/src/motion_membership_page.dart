@@ -22,6 +22,7 @@ class MotionMembershipPage extends StatefulWidget {
     this.serverAdapter,
     this.teenPurchasePolicy = MotionTeenPurchasePolicy.parentalConsentRequired,
     this.underThirteenConsentEnabled = false,
+    this.appBenefit,
   });
 
   final MotionAccountClient account;
@@ -35,6 +36,13 @@ class MotionMembershipPage extends StatefulWidget {
   /// Opt-in, as on `MotionAccountPage`: an under-13 account buys only once
   /// its parent approved. Default false keeps today's rule.
   final bool underThirteenConsentEnabled;
+
+  /// What this app's own subscription opens, shown above its plans. The host
+  /// passes text already in the user's language, without a price. Null (the
+  /// default) shows the shared [MotionAccountString.guidedBenefit] text. Only a
+  /// host that builds this page itself can pass it; the pages opened by
+  /// `MotionAccountPage` and the paid-access gate keep the shared text.
+  final String? appBenefit;
 
   @override
   State<MotionMembershipPage> createState() => _MotionMembershipPageState();
@@ -141,7 +149,8 @@ class _MotionMembershipPageState extends State<MotionMembershipPage> {
   String _text(MotionAccountString key) =>
       MotionAccountLocalizations.of(context).text(key);
 
-  String _currentBenefit() => _text(MotionAccountString.guidedBenefit);
+  String _currentBenefit() =>
+      widget.appBenefit ?? _text(MotionAccountString.guidedBenefit);
 
   List<String> _productIds() =>
       Theme.of(context).platform == TargetPlatform.android
