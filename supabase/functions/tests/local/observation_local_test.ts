@@ -8,7 +8,12 @@
 //   * the per-device ceiling (50 a day) answers 429 with Retry-After;
 //   * the global ceiling holds under parallel callers (exactly the ceiling
 //     gets in, the refused write nothing and are not counted);
-//   * the 30-day purge removes only rows strictly older than 30 days.
+//   * the 30-day purge removes only rows strictly older than 30 days;
+//   * O2-097: the kept row has exactly the published columns, holds nothing of
+//     the sample person around it, and a test recipient gets one report.
+import fields from "../../_shared/motion_observation_fields.v1.json" with {
+  type: "json",
+};
 import {
   assertEquals,
   installFetchGuard,
@@ -20,6 +25,7 @@ import {
 
 const env = localEnv();
 useHandlerEnv(env);
+Deno.env.set("MOTION_OBSERVE_MODE", "all");
 const guard = installFetchGuard();
 const handler = await loadHandler(
   () => import("../../motion-observe/index.ts"),
@@ -41,6 +47,7 @@ function counterBody(deviceToken: string, version: string, extra = {}) {
     appVersion: version,
     platform: "ios",
     kind: "counter",
+    permission: "adult_usage_v1",
     counterName: "first_lesson_done",
     ...extra,
   };
@@ -93,6 +100,7 @@ Deno.test("a counter and a crash are stored with the closed fields only; the mar
       appVersion: "9.1.1",
       platform: "android",
       kind: "crash",
+      permission: "adult_crash_v1",
       errorClass: "StateError",
       frames: [
         { file: "dart:async/zone.dart", line: 1, fn: "_rootRun" },
@@ -181,6 +189,7 @@ Deno.test("off-schema, oversized and wrong-method requests are refused and write
         {
           ...counterBody(device, "9.2.0"),
           kind: "crash",
+          permission: "adult_crash_v1",
           counterName: undefined,
           errorClass: "Bad thing happened",
           frames: [],
@@ -376,6 +385,73 @@ Deno.test("the purge removes only observations strictly older than 30 days", asy
     const left = await rowsOf(version);
     assertEquals(left.length, 1, "the 29-day-old row stays");
   } finally {
+    await wipe();
+  }
+});
+
+Deno.test("sample report: the kept row and the test recipient hold nothing of the sender", async () => {
+  await wipe();
+  const device = token();
+  const host = "recipient.example.invalid";
+  const person = [
+    "Anna",
+    "anna@example.invalid",
+    "203.0.113.7",
+    "Annas-iPhone",
+  ];
+  const sent: string[] = [];
+  guard.stub(host, (url, init) => {
+    sent.push(
+      `${url.href} ${
+        JSON.stringify([...new Headers(init?.headers)])
+      } ${init?.body}`,
+    );
+    return Response.json({ id: "x" });
+  });
+  Deno.env.set("MOTION_OBSERVE_RECIPIENT_DSN", `https://fixturekey@${host}/7`);
+  try {
+    const response = await handler(
+      new Request("http://127.0.0.1/motion-observe", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: `mail=${person[1]}`,
+          "User-Agent": person[3],
+          "X-Forwarded-For": person[2],
+        },
+        body: JSON.stringify({
+          deviceToken: device,
+          appId: "ostinato",
+          appVersion: "9.6.0",
+          platform: "ios",
+          kind: "crash",
+          permission: fields.permission.crash,
+          errorClass: "StateError",
+          frames: [
+            { file: "file:///Users/Anna/main.dart", line: 1, fn: person[0] },
+            { file: "package:ostinato/main.dart", line: 40, fn: "main" },
+          ],
+        }),
+      }),
+    );
+    assertEquals(response.status, 204, "accepted");
+    const [row] = await rowsOf("9.6.0");
+    assertEquals(
+      Object.keys(row).sort(),
+      fields.stored.columns,
+      "the published columns",
+    );
+    assertEquals(sent.length, 1, "one report to the test recipient");
+    const kept = JSON.stringify([
+      await rest(env, "GET", "motion_observations?select=*"),
+      await rest(env, "GET", "motion_observation_counters?select=*"),
+      sent,
+    ]).toLowerCase();
+    for (const value of [...person, device, "/users/"]) {
+      assertEquals(kept.includes(value.toLowerCase()), false, value);
+    }
+  } finally {
+    Deno.env.delete("MOTION_OBSERVE_RECIPIENT_DSN");
     await wipe();
   }
 });

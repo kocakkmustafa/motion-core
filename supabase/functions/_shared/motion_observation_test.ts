@@ -9,6 +9,7 @@ import {
   GLOBAL_LIMIT_PER_DAY,
   MAX_BODY_BYTES,
   MAX_FRAMES,
+  observationMode,
   observationResponse,
   parseObservation,
   readBoundedBody,
@@ -34,6 +35,7 @@ function counter(overrides: Record<string, unknown> = {}): string {
     appVersion: "2.0.0",
     platform: "ios",
     kind: "counter",
+    permission: "adult_usage_v1",
     counterName: "first_lesson_done",
     ...overrides,
   });
@@ -46,6 +48,7 @@ function crash(overrides: Record<string, unknown> = {}): string {
     appVersion: "2.0.0+14",
     platform: "android",
     kind: "crash",
+    permission: "adult_crash_v1",
     errorClass: "StateError",
     frames: [
       { file: "package:ostinato/audio/pitch.dart", line: 120, fn: "Pitch.run" },
@@ -198,6 +201,55 @@ Deno.test("the closed vocabulary: ids, version, platform, class", () => {
   rejected(crash({ errorClass: "a/b" }), "class with a slash");
   rejected(crash({ errorClass: "E".repeat(81) }), "class too long");
   rejected(crash({ errorClass: "" }), "empty class");
+});
+
+Deno.test("a report without the matching permission is refused", () => {
+  for (
+    const [name, build] of [["counter", counter], ["crash", crash]] as const
+  ) {
+    const none = JSON.parse(build());
+    delete none.permission;
+    rejected(JSON.stringify(none), `${name}: no permission`);
+    for (const value of ["", "teen_crash_v1", "ADULT_CRASH_V1", true, null]) {
+      rejected(build({ permission: value }), `${name}: ${value}`);
+    }
+  }
+  rejected(crash({ permission: "adult_usage_v1" }), "a yes to counters only");
+  rejected(counter({ permission: "adult_crash_v1" }), "a yes to crashes only");
+});
+
+Deno.test("names that carry an id, a phone number or words are refused", () => {
+  const frame = (over: Record<string, unknown>) =>
+    crash({
+      frames: [{ file: "package:ostinato/a.dart", line: 1, fn: "f", ...over }],
+    });
+  const run = "a1".repeat(8);
+  rejected(counter({ appVersion: "2.0.0-anna" }), "a word behind the version");
+  rejected(counter({ appVersion: "2.0.0+anna" }), "a word as build number");
+  rejected(crash({ errorClass: "E5550001234" }), "phone number in the class");
+  rejected(crash({ errorClass: run }), "token in the class");
+  rejected(frame({ fn: "user.5550001234" }), "phone number in a function");
+  rejected(frame({ fn: run }), "token in a function");
+  rejected(frame({ fn: "Anna Example" }), "words in a function");
+  rejected(frame({ fn: "new Anna Example" }), "words behind new");
+  rejected(frame({ file: `package:ostinato/${run}.dart` }), "token in a file");
+  for (
+    const fn of [
+      "new Pitch",
+      "new Pitch.fromHz",
+      "_StageState._start.<anonymous closure>",
+      "main.<anonymous closure>.<anonymous closure>",
+      "Mp3Reader.read",
+    ]
+  ) assert(parseObservation(frame({ fn })).ok, `real Dart name: ${fn}`);
+});
+
+Deno.test("the channel is off unless the switch says exactly crash or all", () => {
+  for (const value of [undefined, "", "on", "true", "ALL", "crash ", "read"]) {
+    assertEquals(observationMode(value), "off", `mode ${value}`);
+  }
+  assertEquals(observationMode("crash"), "crash", "crash");
+  assertEquals(observationMode("all"), "all", "all");
 });
 
 Deno.test("no free text: unknown keys and mixed kinds are refused", () => {
