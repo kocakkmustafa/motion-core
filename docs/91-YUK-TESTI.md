@@ -110,6 +110,6 @@ O gün bu Mac'te kaydı bulunan bütün koşular. Yük: koşunun başındaki ve 
 | 11:18–11:41 | eski (O2-053) | ≈90–215 | **4662** | **2008** | **9426** | yok | kırmızı; aynı koşuda yığının kendisi 504 verdi, 13 test düştü |
 | 12:34–12:47 | eski | 164 → 166 | **4771** | **5194** | **2414** | yok | kırmızı; aynı koşuda 504, 7 test düştü |
 | 12:34–12:47 | yeni | 164 → 166 | **1964** | **1779** | **1469** | 1714 / 1245 / 1189 | kırmızı, `BUSY_COMPUTER` ×3 |
-| 12:47–13:00 | yeni | 166 → 99 | **3259** | **7734** | **4756** | 2855 / 7190 / 4038 | kırmızı, `BUSY_COMPUTER` ×3 |
+| 12:47–13:00 | yeni | 166 → 99 | **3259** | **7734** | **4756** | 2855 / 7190 / 4038 | kırmızı, `BUSY_COMPUTER` ×3; "yavaş kod" örneği de düştü (kontrolün ayrı koştuğu denetimi yükü hesaba katmıyordu, sonra düzeltildi) |
 
 Kötü örnekler, gerçek yığında (10:17 ve 10:19 koşuları; 30'ar çağrı, p95 ms): mağaza kapalı 142 / 114, saklanan satır 248 / 112, sınırı dolmuş hesap 118 / 51: hepsi 500'ün altında ve hepsi `NOT_A_MEASUREMENT`. Çağrı başına 600 ms ek iş: bekleyen 1128 / 800, hesap yapan 2173 / 2013: hepsi `SLOW_CODE`. Yük 100–166 iken aynı örnekler yine hiç geçmedi: ret, saklanan satır ve hata `NOT_A_MEASUREMENT`, ek iş `BUSY_COMPUTER` (kontrolün kendi p95'i 723 ms ve üstü).
