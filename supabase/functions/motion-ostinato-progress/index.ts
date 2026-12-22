@@ -142,7 +142,7 @@ async function handle(request: Request): Promise<Response> {
   } catch {
     // Only a broken stream ends here. It says nothing about the operations, so
     // the phone sends the same request again (503) instead of splitting it.
-    throw fail("server_unavailable", 503);
+    throw new ProgressUnavailable("body");
   }
   if (raw === null) return payloadTooLarge();
   const body = parseEnvelope(raw);

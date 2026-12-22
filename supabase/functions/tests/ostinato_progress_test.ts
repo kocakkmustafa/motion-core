@@ -240,7 +240,11 @@ function check(name: string, run: () => Promise<void>) {
     const kinds = ["log", "info", "warn", "error", "debug"] as const;
     const original = kinds.map((kind) => console[kind]);
     for (const kind of kinds) {
-      console[kind] = (...line: unknown[]) => logs.push(line.join(" "));
+      console[kind] = (...line: unknown[]) =>
+        logs.push(
+          line.map((one) => typeof one === "string" ? one : Deno.inspect(one))
+            .join(" "),
+        );
     }
     try {
       await run();
@@ -698,6 +702,19 @@ check(
     };
     const got = await anna.pull();
     assertEquals([got.status, got.body.error], [401, "unauthorized"], "gone");
+
+    // The same on a later page; and a silent Auth is "unknown", not "none".
+    const next = { courseId: "gtr", lessonId: LESSON };
+    reset();
+    before = (call) => {
+      if (call.name === "GET") removeAccount(ANNA);
+    };
+    assertEquals((await anna.pull(next)).status, 401, "a later page");
+    reset();
+    let asked = 0;
+    before = (call) =>
+      call.name === "auth" && ++asked > 1 ? unavailable() : undefined;
+    assertEquals((await anna.pull()).status, 503, "Auth is silent");
   },
 );
 
@@ -710,31 +727,34 @@ check("11d: the second Auth answer must name the same person", async () => {
   assertEquals([got.status, got.body.error], [401, "unauthorized"], "401");
 });
 
-check("11e: a lost race reads the account again", async () => {
-  // Another device writes in between; the order of the writes stays right.
-  const first = await store(anna);
-  before = (call) => {
-    if (call.name !== "PATCH") return;
-    before = () => {};
-    seed({ lesson_id: lessonNumber(1), seq: 50 });
-    return Response.json([]);
-  };
-  const next = await store(anna, { baseTag: first.versionTag });
-  assertEquals(next.seq, 51, "after a lost race");
-  // The total was read before the other device's write.
-  before = (call) => {
-    if (call.name === "POST") rows[1].seq = 90;
-  };
-  const { body } = await anna.push(
-    operation({ lessonId: "ear-s1-m01-01" }),
-    operation({ lessonId: lessonNumber(1), baseTag: "a".repeat(64) }),
-  );
-  assertEquals(
-    body.results.map((one: Json) => one.seq),
-    [52, 91],
-    "never back",
-  );
-});
+check(
+  "11e: the order number never goes back beside another device's write",
+  async () => {
+    // Another device writes in between; the order of the writes stays right.
+    const first = await store(anna);
+    before = (call) => {
+      if (call.name !== "PATCH") return;
+      before = () => {};
+      seed({ lesson_id: lessonNumber(1), seq: 50 });
+      return Response.json([]);
+    };
+    const next = await store(anna, { baseTag: first.versionTag });
+    assertEquals(next.seq, 51, "after a lost race");
+    // The total was read before the other device's write.
+    before = (call) => {
+      if (call.name === "POST") rows[1].seq = 90;
+    };
+    const { body } = await anna.push(
+      operation({ lessonId: "ear-s1-m01-01" }),
+      operation({ lessonId: lessonNumber(1), baseTag: "a".repeat(64) }),
+    );
+    assertEquals(
+      body.results.map((one: Json) => one.seq),
+      [52, 91],
+      "never back",
+    );
+  },
+);
 
 // ----------------------------------------------------------- deletion period
 
@@ -1197,6 +1217,7 @@ check("18: limits of one request", async () => {
     }),
   );
   assertEquals(cut.status, 503, "a broken stream");
+  assertEquals(logs.at(-1)!.includes('"step":"body"'), true, "leaves a line");
   await cut.body?.cancel();
 });
 
