@@ -211,6 +211,9 @@ jobs:
       - name: Account clean-up tool (offline)
         run: python3 -I -m unittest discover -s tools/account_cleanup -p 'test_*.py' -v
 
+      - name: Outside watch of the health alarm (offline)
+        run: python3 -I -m unittest discover -s tools/health_alarm -p 'test_*.py' -v
+
   migration-order:
     name: Göç sırası kanıtının testleri
     runs-on: ubuntu-latest
