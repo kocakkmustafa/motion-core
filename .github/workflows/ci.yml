@@ -175,3 +175,12 @@ jobs:
 
       - name: Check account, product and provider boundaries
         run: deno test --allow-env --allow-net=127.0.0.1 supabase/functions/_shared/motion_purchase_claim_test.ts supabase/functions/_shared/motion_entitlement_refresh_test.ts supabase/functions/_shared/motion_smtp_test.ts supabase/functions/_shared/motion_store_provider_test.ts supabase/functions/_shared/motion_review_access_test.ts supabase/functions/tests/deletion_contract_test.ts supabase/functions/tests/parental_consent_contract_test.ts supabase/functions/tests/store_notifications_test.ts supabase/functions/tests/trial_ledger_test.ts supabase/functions/tests/store_rate_limit_test.ts supabase/functions/_shared/motion_membership_ttl_test.ts supabase/functions/_shared/motion_membership_rows_test.ts supabase/functions/_shared/motion_ostinato_restore_test.ts supabase/functions/_shared/motion_observation_test.ts supabase/functions/_shared/motion_auth_lookup_test.ts supabase/functions/tests/membership_auth_failure_test.ts
+
+      - name: Every CI-runnable Deno test is on the list above
+        # supabase/functions/tests/local/ needs a running Supabase stack and is left out on purpose.
+        run: |
+          grep -E '^        run: deno test --allow-env --allow-net=127\.0\.0\.1( supabase/functions/[^ ]+_test\.ts)+$' .github/workflows/ci.yml | grep -oE 'supabase/functions/[^ ]+_test\.ts' | sort > "$RUNNER_TEMP/listed"
+          git -c core.quotePath=false ls-files supabase/functions | grep -E '(/|_|\.)test\.(ts|tsx|mts|js|jsx|mjs)$' | grep -v '^supabase/functions/tests/local/' | sort > "$RUNNER_TEMP/present"
+          [ -s "$RUNNER_TEMP/listed" ] || { echo "FAIL: the deno test line above was not recognised; update this step with it"; exit 1; }
+          diff "$RUNNER_TEMP/listed" "$RUNNER_TEMP/present" || { echo "FAIL: '<' is listed but not in the repo, '>' is in the repo but never runs"; exit 1; }
+          echo "OK: $(wc -l < "$RUNNER_TEMP/listed") Deno test files listed and present"
