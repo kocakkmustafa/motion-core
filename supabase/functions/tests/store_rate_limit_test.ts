@@ -184,7 +184,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (writeFault) {
       return Response.json({ message: "write fault" }, { status: 500 });
     }
-    return new Response(null, { status: 201 });
+    // The database names the written row when it is asked to.
+    return headers.get("prefer")?.includes("return=representation")
+      ? Response.json([body], { status: 201 })
+      : new Response(null, { status: 201 });
   }
   return Response.json({ message: `unexpected ${method} ${url}` }, {
     status: 500,

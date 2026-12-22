@@ -11,3 +11,13 @@ class MotionPurchaseAccountConflict extends FunctionsHttpException {
   const MotionPurchaseAccountConflict({super.details, super.reasonPhrase})
     : super(status: 409);
 }
+
+/// The subscription belonged to an account that has been deleted. It moves to
+/// this account only after the person presses "Restore purchases"; this event
+/// came from the store by itself. Nothing is granted, cached or finished, so
+/// the purchase can still be restored. The server gives this answer only to a
+/// request that says whether a restore was asked for.
+class MotionPurchaseRestoreRequired extends FunctionsHttpException {
+  const MotionPurchaseRestoreRequired({super.details, super.reasonPhrase})
+    : super(status: 409);
+}

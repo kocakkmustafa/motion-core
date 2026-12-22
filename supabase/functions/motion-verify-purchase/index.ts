@@ -4,6 +4,7 @@ import {
   VERIFY_PURCHASE_RATE,
 } from "../_shared/motion_edge_rate_limit.ts";
 import {
+  type EntitlementWrite,
   entitlementWriteFromProvider,
   isMotionAppId,
 } from "../_shared/motion_purchase_claim.ts";
@@ -13,12 +14,24 @@ import {
   verifyApplePurchase,
   verifyGooglePurchase,
 } from "../_shared/motion_store_provider.ts";
+import {
+  type EntitlementTable,
+  refreshStoredEntitlement,
+} from "../_shared/motion_entitlement_refresh.ts";
+import {
+  storeNewRight,
+  type StoreRightResult,
+} from "../_shared/motion_purchase_order.ts";
 import { INCOMPLETE_VERIFICATION } from "../_shared/motion_membership_ttl.ts";
 import { admitPurchase } from "../_shared/motion_test_purchase.ts";
 import { recordMotionPlusTrial } from "../_shared/motion_trial_ledger.ts";
 import { resolveOstinatoRestore } from "../_shared/motion_ostinato_restore.ts";
 
-type PurchaseRequest = StoreEvidence & { store: "apple" | "google" };
+type PurchaseRequest = StoreEvidence & {
+  store: "apple" | "google";
+  /** Did the person press "Restore purchases"? Not sent before 2.0. */
+  restoreRequested?: boolean;
+};
 
 function readPurchaseRequest(value: unknown): PurchaseRequest | null {
   if (typeof value !== "object" || value === null) return null;
@@ -31,7 +44,9 @@ function readPurchaseRequest(value: unknown): PurchaseRequest | null {
     typeof body.verificationData !== "string" ||
     body.verificationData.length > 200000 ||
     (body.transactionId !== undefined &&
-      typeof body.transactionId !== "string")
+      typeof body.transactionId !== "string") ||
+    (body.restoreRequested !== undefined &&
+      typeof body.restoreRequested !== "boolean")
   ) return null;
   return {
     originatingAppId: body.originatingAppId,
@@ -39,7 +54,20 @@ function readPurchaseRequest(value: unknown): PurchaseRequest | null {
     productId: body.productId,
     verificationData: body.verificationData,
     transactionId: body.transactionId as string | undefined,
+    restoreRequested: body.restoreRequested as boolean | undefined,
   };
+}
+
+async function updateOwnRow(
+  admin: EntitlementTable,
+  row: EntitlementWrite,
+): Promise<StoreRightResult> {
+  const { error } = await admin.from("motion_entitlements")
+    .update(row)
+    .eq("store", row.store)
+    .eq("original_transaction_id", row.original_transaction_id)
+    .eq("user_id", row.user_id);
+  return error ? { ok: false, code: error.code } : { ok: true, kept: false };
 }
 
 Deno.serve(async (request: Request) => {
@@ -143,7 +171,15 @@ Deno.serve(async (request: Request) => {
       claim,
       data.user.id,
       new Date(),
+      body.restoreRequested !== false,
     );
+    // Only a version that sent the mark can get this answer. The purchase
+    // stays unfinished in the app and can be restored with the button.
+    if (outcome.kind === "not_requested") {
+      return Response.json({ error: "purchase_restore_required" }, {
+        status: 409,
+      });
+    }
     if (outcome.kind === "conflict") {
       return Response.json({ error: "purchase_account_conflict" }, {
         status: 409,
@@ -179,26 +215,6 @@ Deno.serve(async (request: Request) => {
       status: 409,
     });
   }
-  // Two purchases of one product share one row: a test purchase must not take
-  // the place of another purchase that still gives access (it may be paid).
-  let keepsOther = false;
-  if (claim.testPurchase && !existing) {
-    const { data: held, error: heldError } = await admin
-      .from("motion_entitlements")
-      .select("state,expires_at")
-      .eq("user_id", data.user.id)
-      .eq("app_id", row.app_id)
-      .eq("store", row.store)
-      .eq("product_id", row.product_id)
-      .maybeSingle();
-    if (heldError) {
-      return Response.json({ error: "verification_write_failed" }, {
-        status: 503,
-      });
-    }
-    keepsOther = (held?.state === "active" || held?.state === "grace") &&
-      Date.parse(held.expires_at) > Date.now();
-  }
   // A Motion+ purchase that started a free trial is recorded once per
   // account, before the entitlement row (O2-047-F): a row with a fresh
   // `verified_at` always has its trial recorded. When the record fails the row
@@ -211,27 +227,27 @@ Deno.serve(async (request: Request) => {
   if (!trialRecorded) {
     row = { ...row, verified_at: INCOMPLETE_VERIFICATION };
   }
-  const write = keepsOther
-    ? Promise.resolve({ error: null })
-    : existing
-    ? admin.from("motion_entitlements")
-      .update(row)
-      .eq("store", row.store)
-      .eq("original_transaction_id", row.original_transaction_id)
-      .eq("user_id", data.user.id)
-    : admin.from("motion_entitlements")
-      .upsert(row, { onConflict: "user_id,app_id,store,product_id" });
-  const { error: writeError } = await write;
+  // A purchase without a row may meet another purchase of the same product
+  // (O2-052): the better right stays, the answer is about the one that was sent.
+  const stored = existing
+    ? await updateOwnRow(admin, row)
+    : await storeNewRight(
+      admin,
+      row,
+      claim,
+      new Date(),
+      (held) => refreshStoredEntitlement(admin, held, new Date()),
+    );
   // A second account restoring the same subscription at the same moment loses
   // on the unique (store, original_transaction_id) key: "bound to another
   // account", not a server fault. Restore path only; every other path keeps
   // its 503.
-  if (restored && writeError?.code === "23505") {
+  if (restored && !stored.ok && stored.code === "23505") {
     return Response.json({ error: "purchase_account_conflict" }, {
       status: 409,
     });
   }
-  if (writeError || !trialRecorded) {
+  if (!stored.ok || !trialRecorded) {
     return Response.json({ error: "verification_write_failed" }, {
       status: 503,
     });

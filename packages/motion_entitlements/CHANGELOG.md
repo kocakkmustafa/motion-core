@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (O2-052)
+
+- Additive: `StorePurchaseEvidence.restoreRequested` (and `withRestoreRequested`), `PurchaseCoordinator.verifyAndComplete(update, restoreRequested: ...)` and `MotionPurchaseRestoreRequired` (a `FunctionsHttpException` with status 409).
+- An app that sets the mark must send it with every purchase event: `true` only after the person pressed "Restore purchases". With `false` the server never moves the subscription of a deleted account; the event stays unfinished and can be restored with the button.
+- Compatibility for pinned consumers: without the mark nothing is sent and every answer stays as it was. No new dependency; the package version is not bumped (0.4.0).
+
 ## Unreleased (O2-017)
 
 - Dependencies: `supabase_flutter` is pinned exactly to 2.18.5 (was 2.18.4), together with `motion_account`. A consumer that moves its pin to this revision must let its own `supabase_flutter` line resolve to 2.18.5 (an exact pin must be moved to it), or version resolution fails. Consumers on an older pin are not affected.

@@ -196,8 +196,9 @@ void main() {
       final previous = _verified();
       cache.write(previous);
       expect(
-        await coordinator(_Server((_) async => null))
-            .verifyAndComplete(_event()),
+        await coordinator(
+          _Server((_) async => null),
+        ).verifyAndComplete(_event()),
         isNull,
       );
       await expectLater(
@@ -223,8 +224,9 @@ void main() {
     () async {
       final server = _Server((_) async => _verified(expiresAt: _now));
       expect(
-        await coordinator(server)
-            .verifyAndComplete(_event(kind: StorePurchaseKind.restored)),
+        await coordinator(
+          server,
+        ).verifyAndComplete(_event(kind: StorePurchaseKind.restored)),
         isNull,
       );
       expect(store.completed, ['local-1']);
@@ -324,4 +326,39 @@ void main() {
       },
     );
   }
+
+  test(
+    'a refused store event stays unfinished; the mark reaches the server',
+    () async {
+      final store = _Store();
+      final marks = <bool?>[];
+      final server = _Server((evidence) async {
+        marks.add(evidence.restoreRequested);
+        if (evidence.restoreRequested == false) {
+          throw const MotionPurchaseRestoreRequired();
+        }
+        return _verified();
+      });
+      final coordinator = PurchaseCoordinator(
+        appId: 'jablab',
+        currentUserId: () => 'user-a',
+        store: store,
+        server: server,
+        cache: InMemoryEntitlementCache(),
+        now: () => _now,
+      );
+      await expectLater(
+        coordinator.verifyAndComplete(_event(), restoreRequested: false),
+        throwsA(isA<MotionPurchaseRestoreRequired>()),
+      );
+      expect(store.completed, isEmpty);
+      expect(
+        await coordinator.verifyAndComplete(_event(), restoreRequested: true),
+        isNotNull,
+      );
+      expect(store.completed, ['local-1']);
+      await coordinator.verifyAndComplete(_event());
+      expect(marks, [false, true, null]);
+    },
+  );
 }
