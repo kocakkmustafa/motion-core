@@ -15,6 +15,7 @@ entitlement, Play not available, errors). Bounds are inclusive; `upper == null`
 is the open top band (18+).
 
 Used by `motion_account`: the server-signed App Store introductory-offer
-eligibility (one Motion+ free trial per Motion account) and the store age
+eligibility (whether a Motion+ free trial is available is the server's
+decision) and the store age
 range at sign-up (`MotionAgePolicy.storeCheck`: the store can only tighten the
 declared age).

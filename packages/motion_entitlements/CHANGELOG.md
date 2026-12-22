@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (O2-051)
+
+- `SupabaseMotionTrialGate.motionPlusTrialAvailable()` asks `motion-check-membership` instead of reading `motion_trial_ledger`: whether the shared Motion+ trial is on offer is the server's decision (`MOTION_PLUS_TRIAL_OFFER`, off). No answer within `timeout` (10 seconds) or an unknown one means "no trial".
+- Compatibility: additive (`timeout` is optional), no signature changed. A consumer test that fakes the ledger request has to fake the function call instead.
+
 ## Unreleased (O2-052)
 
 - Additive: `StorePurchaseEvidence.restoreRequested` (and `withRestoreRequested`), `PurchaseCoordinator.verifyAndComplete(update, restoreRequested: ...)` and `MotionPurchaseRestoreRequired` (a `FunctionsHttpException` with status 409).

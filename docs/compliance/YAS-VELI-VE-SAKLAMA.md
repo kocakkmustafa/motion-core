@@ -218,6 +218,28 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
 | Fatura/abonelik | Yalnız yasal süre | Apple/Google mağaza kayıtları (abonelik satışı açık: kurucu kararı 23 Eki 2026, `motionSubscriptionSalesAvailable = true`); Core yalnız `motion_entitlements` hak kaydını tutar, hesap silmede cascade ile gider. Mağaza aboneliği silmeyle iptal olmaz |
 | Motion+ deneme defteri (`motion_trial_ledger`) | Hesapla birlikte (silmede cascade) | Hesap başına tek Motion+ ücretsiz denemesi; yalnız uygulama/mağaza/işlem referansı ve başlangıç zamanı, istemci yalnız kendi satırının app/zaman alanlarını okur |
 
+### Silip dönen kişi ve ücretsiz deneme (O2-051)
+
+İki yol vardı: hesaptan sonra da duran bir iz, ya da ortak Motion+ denemesini hiç
+sunmamak. **İkincisi seçildi, yeni bir iz tutulmaz** (kurucu: başlangıçta yeni deneme
+yok, Motion+ satışa açılmıyor).
+
+- **Sunucu ayarı:** `MOTION_PLUS_TRIAL_OFFER` tam olarak `on` değilse
+  `motion-check-membership` her hesaba `motionPlusTrialAvailable: false` döner;
+  `motion-offer-eligibility` App Store'daki Motion+ ürünleri için imzalı ret üretir (imza
+  anahtarı varsa). İkisi de defteri okumaz. Uygulama denemeyi sunucuya sorar.
+- **Mağaza tarafı:** mağazadaki deneme teklifleri panelde yönetilir; bu ayar onları
+  değiştirmez. Panel adımı yayın adımlarındadır.
+- **Kalan veri:** canlı veritabanında silinen hesaptan denemeye dair kayıt kalmaz.
+  Yedekler ve mağazanın kendi kayıtları yukarıdaki satırlarındadır. Silme makbuzu
+  denemeyi bilmez ve bunun için kullanılmaz.
+- **Defter satırının nedeni ve süresi:** alınmış denemenin kaydı, hesap başına tek deneme
+  kuralı ve onaylanmamış hesap temizliğinde koruma (denemesi olan hesap silinmez) içindir;
+  hesabın silinmesiyle biter.
+- **Ostinato bireysel üyeliği** bu defterin dışındadır; denemesi mağaza panelinin ayarıdır.
+- **Teklif açılacaksa önce** dönen kişinin neyle, hangi gerekçeyle ve ne kadar süre
+  tanınacağına karar verilir.
+
 ### Onaylanmamış hesapların temizliği (O2-054)
 
 **Çalışan bir silme yok.** Eski ad `motion_purge_unconsented_accounts(interval)`

@@ -300,19 +300,25 @@ void main() {
       return c;
     }
 
-    test('the own ledger row decides availability', () async {
+    // O2-051: whether the shared trial is on offer is the server's setting.
+    test('the server decides availability, not the own ledger row', () async {
       for (final (status, body, expected) in [
-        (200, '[]', true),
-        (200, '[{"user_id":"$_userId"}]', false),
-        (500, '{"message":"down"}', false),
+        (200, '{"active":false,"motionPlusTrialAvailable":true}', true),
+        (200, '{"active":false,"motionPlusTrialAvailable":false}', false),
+        (200, '{"active":false,"motionPlusTrialAvailable":"true"}', false),
+        (200, '{"active":false}', false),
+        (200, '[]', false),
+        (429, '{"error":"rate_limited"}', false),
+        (503, '{"error":"membership_unavailable"}', false),
       ]) {
         final requests = <Uri>[];
         final c = await client((request) async {
           requests.add(request.url);
+          expect(request.headers['Authorization'], 'Bearer local-test-token');
+          expect(jsonDecode(request.body), {'appId': 'app'});
           return http.Response(
             body,
             status,
-            // postgrest reads the originating request from the response.
             request: request,
             headers: {'content-type': 'application/json'},
           );
@@ -323,12 +329,61 @@ void main() {
           appTransactionId: () async => null,
         );
         expect(await gate.motionPlusTrialAvailable(), expected, reason: body);
-        expect(requests.single.path, '/rest/v1/motion_trial_ledger');
+        expect(requests.single.path, '/functions/v1/motion-check-membership');
         await c.dispose();
       }
     });
 
-    test('the denial needs an app transaction ID and a used trial', () async {
+    test('no session, a failure, a stall or a sign-out is no trial', () async {
+      http.Response yes(http.Request request) => http.Response(
+        jsonEncode({'motionPlusTrialAvailable': true}),
+        200,
+        request: request,
+        headers: {'content-type': 'application/json'},
+      );
+      Future<bool> ask(SupabaseClient c) => SupabaseMotionTrialGate(
+        supabase: c,
+        appId: 'app',
+        appTransactionId: () async => null,
+        timeout: const Duration(milliseconds: 200),
+      ).motionPlusTrialAvailable();
+
+      final offline = await client(
+        (_) async => throw http.ClientException('offline'),
+      );
+      expect(await ask(offline), isFalse);
+
+      final stalled = await client((_) => Completer<http.Response>().future);
+      expect(await ask(stalled), isFalse);
+      expect(
+        await SupabaseMotionTrialGate(
+          supabase: stalled,
+          appId: 'app',
+          appTransactionId: () async => '704289572311429985',
+          timeout: const Duration(milliseconds: 200),
+        ).appleIntroductoryOfferDenial('com.yulalab.app.motionplus.monthly'),
+        isNull,
+      );
+
+      late final SupabaseClient leaving;
+      var asked = 0;
+      leaving = await client((request) async {
+        if (!request.url.path.endsWith('/motion-check-membership')) {
+          return http.Response('', 204, request: request);
+        }
+        asked++;
+        await leaving.auth.signOut(scope: SignOutScope.local);
+        return yes(request);
+      });
+      expect(await ask(leaving), isFalse, reason: 'signed out meanwhile');
+      expect(await ask(leaving), isFalse, reason: 'no session');
+      expect(asked, 1);
+      for (final c in [offline, stalled, leaving]) {
+        await c.dispose();
+      }
+    });
+
+    test('the denial needs an app transaction ID', () async {
       final bodies = <Map<String, dynamic>>[];
       final c = await client((request) async {
         bodies.add(jsonDecode(request.body) as Map<String, dynamic>);

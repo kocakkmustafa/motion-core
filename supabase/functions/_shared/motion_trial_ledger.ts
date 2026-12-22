@@ -4,6 +4,21 @@ import {
 } from "./motion_purchase_claim.ts";
 
 // One Motion+ free trial per Motion account (migration 20261025120000).
+//
+// O2-051: the shared trial is not on offer (founder: no new trial at the start,
+// Motion+ is not opened for sale). The record lives and dies with the account
+// and nothing outlives it. Before the offer is switched on: see "Silip dönen
+// kişi ve ücretsiz deneme" in docs/compliance/YAS-VELI-VE-SAKLAMA.md.
+
+/** The server's setting for "the shared Motion+ trial is on offer". */
+export const MOTION_PLUS_TRIAL_OFFER_ENV = "MOTION_PLUS_TRIAL_OFFER";
+
+/** Off unless the setting is exactly "on". */
+export function motionPlusTrialOffered(
+  env: (name: string) => string | undefined = (name) => Deno.env.get(name),
+): boolean {
+  return env(MOTION_PLUS_TRIAL_OFFER_ENV) === "on";
+}
 
 /** The minimal admin-client surface used here. */
 export interface LedgerTable {
@@ -38,6 +53,19 @@ export async function recordMotionPlusTrial(
     original_transaction_id: claim.reference,
   }, { onConflict: "user_id", ignoreDuplicates: true });
   return !error;
+}
+
+/**
+ * True when the account may not start a Motion+ trial: none is on offer (the
+ * ledger is then not read), or it had its one. Null on error.
+ */
+export async function motionPlusTrialWithheld(
+  admin: LedgerTable,
+  userId: string,
+): Promise<boolean | null> {
+  return motionPlusTrialOffered()
+    ? await motionPlusTrialUsed(admin, userId)
+    : true;
 }
 
 /** True when the account already used its Motion+ trial; null on error. */
