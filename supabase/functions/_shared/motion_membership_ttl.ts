@@ -18,8 +18,8 @@ export const MEMBERSHIP_TTL_SECONDS = 60;
  * `verified_at` of a row whose verification could not be recorded completely
  * (O2-047-F: the trial record is missing). The time is a mark, not a moment:
  * it is older than every window in which a stored row answers for the store,
- * so each check asks the store again and repeats the missing write, and only a
- * complete verification replaces it.
+ * so the row stays due until a definite store answer has been written
+ * completely.
  */
 export const INCOMPLETE_VERIFICATION = "1970-01-01T00:00:00.000Z";
 
