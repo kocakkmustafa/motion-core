@@ -29,6 +29,6 @@ Compared: versions and text of the migrations; the lines of the list; deployed f
 ## Not shown by the local run
 - The provider's real interface: its answers are made up after its published description (read 2026-12-23). The first `check` and `install` show whether they hold; a difference stops the kit.
 - The functions that the run calls are served from the tree by the local stack; the uploaded copies are only checked for completeness.
-- `unseed` leaves rows that name no account (request counters, consents of a device) and the provider's sign-in log.
+- `unseed` leaves rows that name no account (request counters, the random value of the day, consents of a device) and the provider's sign-in log.
 - Emptying does not clear the provider's own logs or records of open sign-ins and past schedules, keeps the empty table of the history, and leaves the default rights for new tables narrow and the sign-in settings as entered. Deleting the project does both.
 - The free plan's limits. The kit makes nothing that costs money; the load run of `O2-102` looks at the limits first.

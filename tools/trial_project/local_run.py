@@ -84,13 +84,14 @@ class Local:
             return []
         return json.loads(self.psql(f"select coalesce(json_agg(t), '[]') from (\n{sql}\n) t;"))
 
-    def rows_left(self) -> int:
-        """Rows in all Motion tables and accounts together."""
-        return int(self.psql(
-            "select (select count(*) from auth.users) + coalesce(sum((xpath('/row/n/text()', "
-            "query_to_xml(format('select count(*) as n from public.%I', relname), false, true, ''))"
-            ")[1]::text::bigint), 0) from pg_class where relnamespace = 'public'::regnamespace "
-            "and relkind = 'r';"))
+    def rows_left(self) -> dict[str, int]:
+        """Rows of the accounts table and of every Motion table that has some."""
+        lines = self.psql(
+            "select relname || '|' || (xpath('/row/n/text()', query_to_xml(format("
+            "'select count(*) as n from %s', oid::regclass), false, true, '')))[1]::text from pg_class "
+            "where relkind = 'r' and (relnamespace = 'public'::regnamespace or oid = 'auth.users'::regclass);")
+        counts = (line.split("|") for line in lines.splitlines())
+        return {name: int(n) for name, n in counts if n != "0"}
 
     def inventory(self) -> set[str]:
         lines = self.psql(kit.INVENTORY.read_text()).splitlines()
@@ -142,7 +143,7 @@ def run(out_dir: Path) -> None:
         suite("reset", root=blank)
         db.psql(WIDE_DEFAULTS)
         before = db.inventory()
-        expect("the database is empty", not any("|public.motion_" in x for x in before) and db.rows_left() == 0)
+        expect("the database is empty", not any("|public.motion_" in x for x in before) and not db.rows_left())
 
         command("install from empty, equal to the list", 0, "install", "--list", listing)
         for slug, files in provider.uploads.items():
@@ -196,7 +197,9 @@ def run(out_dir: Path) -> None:
         gone = f"o2-045-teen-deny@{people.DOMAIN}"  # as a test that deletes its account
         db.psql(f"delete from auth.users where email = '{gone}';")
         command("the made-up accounts go", 0, "unseed")
-        expect("no row of them is left", db.rows_left() == rows, f"{db.rows_left()} instead of {rows}")
+        # The parent path makes one random value a day; it names no account.
+        expect("no row of them is left", db.rows_left() == {**rows, "motion_consent_daily_salt": 1},
+               f"{db.rows_left()}, before the accounts {rows}")
         expect("an account with only one of the two marks stays",
                db.psql("select email from auth.users;").strip() == outsider)
         db.psql("delete from auth.users;")
