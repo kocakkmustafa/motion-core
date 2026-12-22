@@ -187,4 +187,224 @@ begin
 end;
 $test$;
 
+-- O2-082: motion_ostinato_progress is server only, and its limits hold. Other
+-- files cover the rest: motion_function_privileges.sql (row level security and
+-- the client roles' privileges on every table), motion_account_deletion.sql
+-- (every table with a user_id). The service function that must take the owner
+-- from the session is O2-083; this block cannot show that part.
+do $test$
+declare
+  a constant uuid := '0a820000-0000-4000-8000-00000000000a';
+  b constant uuid := '0a820000-0000-4000-8000-00000000000b';
+  -- A valid live record; every case below changes one or two fields of it.
+  base jsonb := jsonb_build_object(
+    'user_id', a, 'course_id', 'gtr', 'lesson_id', 'gtr-s1-m01-01',
+    'generation', 0, 'deleted', false, 'version_tag', 'tag-1', 'seq', 1,
+    'device_id', '0a820000-0000-4000-8000-0000000000d1',
+    'written_at', '2026-12-22T10:00:00Z', 'format', 2,
+    'payload_chars', 2, 'payload', '{}');
+  row_b jsonb;
+  c record;
+  r text;
+  q text;
+  n bigint;
+  state text;
+  broken text;
+begin
+  insert into auth.users
+    (id, instance_id, aud, role, email, encrypted_password, created_at, updated_at)
+  values
+    (a, '00000000-0000-0000-0000-000000000000', 'authenticated',
+      'authenticated', 'progress-a@motion.test', 'x', now(), now()),
+    (b, '00000000-0000-0000-0000-000000000000', 'authenticated',
+      'authenticated', 'progress-b@motion.test', 'x', now(), now());
+
+  -- The service role writes, for both accounts, the same lesson and tag.
+  set local role service_role;
+  insert into public.motion_ostinato_progress
+    select * from jsonb_populate_record(null::public.motion_ostinato_progress, base);
+  insert into public.motion_ostinato_progress
+    select * from jsonb_populate_record(null::public.motion_ostinato_progress,
+      base || jsonb_build_object('user_id', b));
+  select to_jsonb(t) into row_b from public.motion_ostinato_progress t where user_id = b;
+  if row_b is null then
+    raise exception 'progress: the service role cannot read what it wrote';
+  end if;
+  begin
+    delete from public.motion_ostinato_progress where user_id = a;
+    raise exception 'progress: the service role can delete rows';
+  exception when insufficient_privilege then
+    null;
+  end;
+  reset role;
+
+  -- Client roles, signed in as A: own row, the other row, every row.
+  foreach r in array array['anon', 'authenticated'] loop
+    perform set_config('request.jwt.claims',
+      json_build_object('sub', a, 'role', r)::text, true);
+    foreach q in array array[
+      format('select 1 from public.motion_ostinato_progress where user_id = %L', a),
+      format('select 1 from public.motion_ostinato_progress where user_id = %L', b),
+      'select 1 from public.motion_ostinato_progress',
+      format('insert into public.motion_ostinato_progress select * from
+        jsonb_populate_record(null::public.motion_ostinato_progress, %L)',
+        base || '{"lesson_id": "gtr-s1-m01-02"}'),
+      format('insert into public.motion_ostinato_progress select * from
+        jsonb_populate_record(null::public.motion_ostinato_progress, %L)',
+        base || jsonb_build_object('lesson_id', 'gtr-s1-m01-02', 'user_id', b)),
+      format('update public.motion_ostinato_progress set seq = 9 where user_id = %L', a),
+      format('update public.motion_ostinato_progress set seq = 9 where user_id = %L', b),
+      format('delete from public.motion_ostinato_progress where user_id = %L', a),
+      format('delete from public.motion_ostinato_progress where user_id = %L', b),
+      'truncate public.motion_ostinato_progress'
+    ] loop
+      execute format('set local role %I', r);
+      begin
+        execute q;
+        raise exception 'progress: % was allowed: %', r, q;
+      exception when insufficient_privilege then
+        null;
+      end;
+      reset role;
+    end loop;
+  end loop;
+
+  -- Second lock: with a grant made by mistake, row level security without a
+  -- policy still shows nothing, changes nothing and lets nothing in.
+  grant select, insert, update, delete on public.motion_ostinato_progress
+    to anon, authenticated;
+  foreach r in array array['anon', 'authenticated'] loop
+    perform set_config('request.jwt.claims',
+      json_build_object('sub', a, 'role', r)::text, true);
+    execute format('set local role %I', r);
+    select count(*) into n from public.motion_ostinato_progress;
+    if n <> 0 then
+      raise exception 'progress: after a mistaken grant % reads % row(s)', r, n;
+    end if;
+    update public.motion_ostinato_progress set seq = 9;
+    get diagnostics n = row_count;
+    if n <> 0 then
+      raise exception 'progress: after a mistaken grant % changes % row(s)', r, n;
+    end if;
+    delete from public.motion_ostinato_progress;
+    get diagnostics n = row_count;
+    if n <> 0 then
+      raise exception 'progress: after a mistaken grant % deletes % row(s)', r, n;
+    end if;
+    begin
+      insert into public.motion_ostinato_progress
+        select * from jsonb_populate_record(null::public.motion_ostinato_progress,
+          base || '{"lesson_id": "gtr-s1-m01-02"}');
+      raise exception 'progress: after a mistaken grant % inserts a row', r;
+    exception when insufficient_privilege then
+      null;
+    end;
+    reset role;
+  end loop;
+  revoke all on public.motion_ostinato_progress from anon, authenticated;
+
+  -- A forgotten value is an error, never a silent default.
+  select string_agg(attname, ', ' order by attname) into broken
+    from pg_attribute
+    where attrelid = 'public.motion_ostinato_progress'::regclass
+      and attnum > 0 and not attisdropped
+      and (atthasdef or (not attnotnull and attname <> 'payload'));
+  if broken is not null then
+    raise exception 'progress: column(s) with a default or without NOT NULL: %', broken;
+  end if;
+
+  -- The limits. The constraint name shows that the refusal has the right cause.
+  set local role service_role;
+  for c in
+    select * from (values
+      ('course id of 9', '{"course_id": "123456789"}'::jsonb, '22001', ''),
+      ('lesson id of 41', jsonb_build_object('lesson_id', repeat('x', 41)), '22001', ''),
+      ('tag of 65', jsonb_build_object('version_tag', repeat('x', 65)), '22001', ''),
+      ('payload of 16385', jsonb_build_object('payload', repeat('x', 16385)), '22001', ''),
+      ('payload_chars 16385', '{"payload_chars": 16385}', '23514', 'motion_ostinato_progress_payload_chars_check'),
+      ('payload_chars -1', '{"payload_chars": -1}', '23514', 'motion_ostinato_progress_payload_chars_check'),
+      ('generation -1', '{"generation": -1}', '23514', 'motion_ostinato_progress_generation_check'),
+      ('generation 1000001', '{"generation": 1000001}', '23514', 'motion_ostinato_progress_generation_check'),
+      ('format 1', '{"format": 1}', '23514', 'motion_ostinato_progress_format_check'),
+      ('format 1001', '{"format": 1001}', '23514', 'motion_ostinato_progress_format_check'),
+      ('seq 0', '{"seq": 0}', '23514', 'motion_ostinato_progress_seq_check'),
+      ('mark with a payload', '{"deleted": true, "payload_chars": 0}', '23514', 'motion_ostinato_progress_shape'),
+      ('mark with a length', '{"deleted": true, "payload": null}', '23514', 'motion_ostinato_progress_shape'),
+      ('live without a payload', '{"payload": null}', '23514', 'motion_ostinato_progress_shape'),
+      ('live with length 0', '{"payload_chars": 0}', '23514', 'motion_ostinato_progress_shape'),
+      ('second row for one lesson', '{"lesson_id": "gtr-s1-m01-01"}', '23505', 'motion_ostinato_progress_pkey')
+    ) as v(label, change, want_state, want_constraint)
+  loop
+    begin
+      insert into public.motion_ostinato_progress
+        select * from jsonb_populate_record(null::public.motion_ostinato_progress,
+          base || '{"lesson_id": "gtr-s1-m01-03"}' || c.change);
+      state := 'accepted';
+    exception when others then
+      get stacked diagnostics state = returned_sqlstate, broken = constraint_name;
+    end;
+    if state <> c.want_state or (c.want_constraint <> '' and broken <> c.want_constraint) then
+      raise exception 'progress: % gave % (%), expected % (%)',
+        c.label, state, broken, c.want_state, c.want_constraint;
+    end if;
+  end loop;
+
+  -- The largest values that are allowed, and a deletion mark.
+  insert into public.motion_ostinato_progress
+    select * from jsonb_populate_record(null::public.motion_ostinato_progress,
+      base || jsonb_build_object('course_id', repeat('c', 8),
+        'lesson_id', repeat('l', 40), 'version_tag', repeat('f', 64),
+        'generation', 1000000, 'format', 1000, 'payload_chars', 16384,
+        'payload', repeat('x', 16384)));
+  insert into public.motion_ostinato_progress
+    select * from jsonb_populate_record(null::public.motion_ostinato_progress,
+      base || '{"lesson_id": "gtr-s1-m01-04", "deleted": true, "payload": null, "payload_chars": 0}');
+
+  -- Compare and write in one statement: the current tag changes one row, the
+  -- old tag none. B holds the same lesson and the same tag and stays as it was.
+  update public.motion_ostinato_progress set version_tag = 'tag-2', seq = 2
+    where user_id = a and course_id = 'gtr' and lesson_id = 'gtr-s1-m01-01'
+      and version_tag = 'tag-1';
+  get diagnostics n = row_count;
+  if n <> 1 then
+    raise exception 'progress: the current tag changed % rows, expected 1', n;
+  end if;
+  update public.motion_ostinato_progress set version_tag = 'tag-3', seq = 3
+    where user_id = a and course_id = 'gtr' and lesson_id = 'gtr-s1-m01-01'
+      and version_tag = 'tag-1';
+  get diagnostics n = row_count;
+  if n <> 0 then
+    raise exception 'progress: an old tag changed % row(s)', n;
+  end if;
+  reset role;
+  if row_b is distinct from
+    (select to_jsonb(t) from public.motion_ostinato_progress t where user_id = b)
+  then
+    raise exception 'progress: a write for A changed the row of B';
+  end if;
+
+  -- Account deletion: every row of A goes, B keeps the same row, and a late
+  -- write for A is refused.
+  delete from auth.users where id = a;
+  select count(*) into n from public.motion_ostinato_progress where user_id = a;
+  if n <> 0 then
+    raise exception 'progress: the deleted account left % row(s)', n;
+  end if;
+  if row_b is distinct from
+    (select to_jsonb(t) from public.motion_ostinato_progress t where user_id = b)
+  then
+    raise exception 'progress: deleting A changed the row of B';
+  end if;
+  set local role service_role;
+  begin
+    insert into public.motion_ostinato_progress
+      select * from jsonb_populate_record(null::public.motion_ostinato_progress, base);
+    raise exception 'progress: a late write brought back a deleted account';
+  exception when foreign_key_violation then
+    null;
+  end;
+  reset role;
+end;
+$test$;
+
 rollback;

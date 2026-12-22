@@ -36,5 +36,5 @@ Kaynak: `tools/check_migration_notes.py` · testi: `tools/tests/test_migration_n
 
 Kırmızı: notu olmayan migration · notta olup dosyası olmayan ya da yinelenen girdi · eksik/boş zorunlu alan · `veri_kaybi_riski` `var`/`yok` dışında · migration ya da not dosyası bulunamaması (sessiz yeşil yok). Negatif test sahte ağaçta notsuz migration'ın kırmızı verdiğini gösterir.
 
-## Bugünkü durum (2026-12-11)
-20 migration'ın 20'sinde not var. `veri_kaybi_riski: var` (10): `20260924230933_motion_foundation` · `20260924230952_motion_deleted_account_receipts` · `20260924230957_motion_plus_scope` · `20260925072659_motion_store_review_access` · `20261021190000_motion_age_consent_retention` · `20261025120000_motion_trial_ledger` · `20261117100000_motion_under13_device_consent` · `20261203010000_motion_deleted_receipts_retention` · `20261203100000_motion_consent_device_caps` · `20261204100000_motion_observations`. Gerekçeler not dosyasındadır.
+## Bugünkü durum (2026-12-22)
+21 migration'ın 21'inde not var. `veri_kaybi_riski: var` (10): `20260924230933_motion_foundation` · `20260924230952_motion_deleted_account_receipts` · `20260924230957_motion_plus_scope` · `20260925072659_motion_store_review_access` · `20261021190000_motion_age_consent_retention` · `20261025120000_motion_trial_ledger` · `20261117100000_motion_under13_device_consent` · `20261203010000_motion_deleted_receipts_retention` · `20261203100000_motion_consent_device_caps` · `20261204100000_motion_observations`. Gerekçeler not dosyasındadır.
