@@ -59,14 +59,16 @@ def _own(catalog: str, alias: str) -> str:
 
 STATE = STATE.format(own_class=_own("pg_class", "c"), own_proc=_own("pg_proc", "p"))
 
-# A hosted project may hand new tables and functions to the client roles by
-# itself; supabase/config.toml does not (auto_expose_new_tables = false), and
-# the migrations are written for that.
-QUIET_DEFAULTS = """
-alter default privileges in schema public revoke all on tables from anon, authenticated, service_role;
-alter default privileges in schema public revoke all on sequences from anon, authenticated, service_role;
-alter default privileges in schema public revoke all on functions from anon, authenticated, service_role;
-"""
+# The default rights of new objects, brought to exactly what the local stack has
+# with auto_expose_new_tables = false, whatever the hosted project starts with:
+# first all of them, then without these. The migrations are written for that.
+_ROLES = "anon, authenticated, service_role"
+_NARROW = {"tables": "select, insert, update, delete", "sequences": "usage, select",
+           "functions": "execute"}
+QUIET_DEFAULTS = "".join(
+    f"alter default privileges in schema public grant all on {what} to {_ROLES};\n"
+    f"alter default privileges in schema public revoke {rights} on {what} from {_ROLES};\n"
+    for what, rights in _NARROW.items())
 
 HISTORY = """
 create schema if not exists supabase_migrations;
