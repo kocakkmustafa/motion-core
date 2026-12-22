@@ -5,10 +5,11 @@ import { appleApps, StoreConfigurationError } from "./motion_store_provider.ts";
 
 // One Motion+ free trial per Motion account on the App Store. Each app's
 // Motion+ is in its own subscription group, so Apple would offer the trial
-// again in every app. After the account's first Motion+ trial the server
+// again in every app. While no trial is on offer (O2-051, the normal state) and
+// after the account's first Motion+ trial the server
 // signs `allowIntroductoryOffer=false` for StoreKit 2's
 // Product.PurchaseOption.introductoryOfferEligibility(compactJWS:), which the
-// app passes with the purchase. Before that, nothing is signed and Apple's own
+// app passes with the purchase. Otherwise nothing is signed and Apple's own
 // eligibility applies.
 
 export interface OfferEligibilityDeps {
@@ -20,8 +21,8 @@ export interface OfferEligibilityDeps {
    * Optional so a caller without a limiter behaves as before.
    */
   rateLimit?(userId: string): Promise<Response | null>;
-  /** True when the account used its Motion+ trial; null on error. */
-  trialUsed(userId: string): Promise<boolean | null>;
+  /** True when the account may not start a trial; null on error. */
+  trialWithheld(userId: string): Promise<boolean | null>;
   /** Signs the denial for this app's product and the customer's transaction. */
   signDenial(
     appId: MotionAppId,
@@ -70,9 +71,9 @@ export function createOfferEligibilityHandler(
     if (!userId) return json({ error: "unauthorized" }, 401);
     const refused = await deps.rateLimit?.(userId);
     if (refused) return refused;
-    const used = await deps.trialUsed(userId);
-    if (used === null) return json({ error: "server_unavailable" }, 503);
-    if (!used) return json({ trialAvailable: true }, 200);
+    const withheld = await deps.trialWithheld(userId);
+    if (withheld === null) return json({ error: "server_unavailable" }, 503);
+    if (!withheld) return json({ trialAvailable: true }, 200);
     try {
       return json({
         trialAvailable: false,

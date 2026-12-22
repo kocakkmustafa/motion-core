@@ -63,6 +63,7 @@ let live = new Map<string, Account>(); // by session token
 let receipts = new Set<string>();
 let rows: Row[] = [];
 let ledger: Row[] = [];
+let ledgerReads = 0;
 /** Server-issued review grants: account id -> end. */
 let grants = new Map<string, string>();
 let grantReads = 0;
@@ -84,6 +85,7 @@ function reset() {
   receipts = new Set();
   rows = [];
   ledger = [];
+  ledgerReads = 0;
   grants = new Map();
   grantReads = 0;
   grantFault = false;
@@ -94,6 +96,8 @@ function reset() {
   rowSeen = null;
   deletionFault = false;
   unexpected = [];
+  // The files of one `deno test` run share the environment: start as deployed.
+  Deno.env.delete("MOTION_PLUS_TRIAL_OFFER");
 }
 
 async function signUp(): Promise<Account> {
@@ -323,9 +327,16 @@ async function answer(
     );
   }
   if (path.endsWith("/motion_trial_ledger")) {
-    if (method === "GET") return Response.json(ledger.filter(filterOf(url)));
+    if (method === "GET") {
+      ledgerReads++;
+      return Response.json(ledger.filter(filterOf(url)));
+    }
     if (method !== "POST") throw new Error("ledger");
-    ledger.push(body);
+    // One row per account; the first record wins.
+    if (!headers.get("prefer")?.includes("resolution=ignore-duplicates")) {
+      throw new Error("ledger duplicates");
+    }
+    if (!ledger.some((row) => row.user_id === body.user_id)) ledger.push(body);
     return new Response(null, { status: 201 });
   }
   if (path.endsWith("/motion_entitlements")) {
@@ -389,6 +400,9 @@ const deleteHandler = await loadHandler(
 );
 const pushHandler = await loadHandler(
   () => import("../motion-store-notifications/index.ts"),
+);
+const offerHandler = await loadHandler(
+  () => import("../motion-offer-eligibility/index.ts"),
 );
 
 // ---------------------------------------------------------------- the actions
@@ -1525,3 +1539,139 @@ journey("the mark changes nothing else", async () => {
     );
   }
 });
+
+// ------------------------------------------------------------------- O2-051
+// The shared Motion+ trial is not on offer (founder decisions 23 and 25), to a
+// new account as little as to a returning person, and nothing is kept.
+const MOTION_PLUS = "ostinato_motion_plus";
+const TRIAL_OFFER = "MOTION_PLUS_TRIAL_OFFER";
+
+async function trialOffered(account: Account): Promise<unknown> {
+  const seen = await call(
+    membershipHandler,
+    "motion-check-membership",
+    account.token,
+    { appId: "ostinato" },
+  );
+  same(seen.status, 200, "membership answers");
+  return seen.body.motionPlusTrialAvailable;
+}
+
+const asksAppleOffer = (account: Account) =>
+  call(offerHandler, "motion-offer-eligibility", account.token, {
+    appId: "ostinato",
+    productId: "com.yulalab.ostinato.motionplus.monthly",
+    appTransactionId: "704289572311429985",
+  });
+
+/** Runs `work` with a made-up App Store signing key. */
+async function withAppleKey(work: () => Promise<void>) {
+  const pair = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const pkcs8 = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+  );
+  const body = btoa(String.fromCharCode(...pkcs8));
+  const env = {
+    MOTION_APPLE_IAP_PRIVATE_KEY:
+      `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----`,
+    MOTION_APPLE_IAP_KEY_ID: "TESTKEY123",
+    MOTION_APPLE_IAP_ISSUER_ID: "00000000-0000-0000-0000-000000000000",
+  };
+  for (const [name, value] of Object.entries(env)) Deno.env.set(name, value);
+  try {
+    await work();
+  } finally {
+    for (const name of Object.keys(env)) Deno.env.delete(name);
+  }
+}
+
+/** What the App Store is told: `allowIntroductoryOffer` in the signed part. */
+function appleDenial(answer: Answer): unknown {
+  const jws = String(answer.body.introductoryOfferEligibilityJws);
+  const payload = jws.split(".")[1].replaceAll("-", "+").replaceAll("_", "/");
+  return JSON.parse(atob(payload)).allowIntroductoryOffer;
+}
+
+/** One trial, then the account is deleted. */
+async function usesTrialAndDeletes() {
+  const old = await signUp();
+  const token = buys(old, MOTION_PLUS);
+  play.get(token)!.trial = true;
+  same((await sendsPurchase(old, token, MOTION_PLUS)).status, 200, "trial");
+  same(ledger.map((row) => row.user_id), [old.id], "recorded for the account");
+  same(await trialOffered(old), false, "no second trial for the account");
+  await deletesAccount(old);
+}
+
+journey(
+  "a person who used the trial, deleted the account and came back is offered no new trial",
+  () =>
+    withAppleKey(async () => {
+      await usesTrialAndDeletes();
+      const fresh = await signUp();
+      same(await trialOffered(fresh), false, "Google Play: no trial offer");
+      const apple = await asksAppleOffer(fresh);
+      same(
+        [apple.status, apple.body.trialAvailable, appleDenial(apple)],
+        [200, false, false],
+        "App Store: no trial, and Apple is told so",
+      );
+    }),
+  "O2-051",
+);
+
+journey(
+  "nothing about the trial outlives the account, and coming back writes nothing",
+  () =>
+    withAppleKey(async () => {
+      await usesTrialAndDeletes();
+      same([ledger, rows], [[], []], "ledger and right went with the account");
+      // The deletion receipt every deleted account leaves (a digest of the
+      // random id) is all there is; it says nothing about a trial.
+      same(receipts.size, 1, "the usual receipt, nothing else");
+      const fresh = await signUp();
+      await trialOffered(fresh);
+      await asksAppleOffer(fresh);
+      same([ledger, rows], [[], []], "asking for the offer leaves no record");
+      same(receipts.size, 1, "and no second receipt");
+    }),
+  "O2-051",
+);
+
+journey(
+  "the offer is on only for the exact setting; off, the ledger is not read",
+  async () => {
+    try {
+      for (const value of ["", "off", "true", "1", "ON", " on"]) {
+        Deno.env.set(TRIAL_OFFER, value);
+        same(await trialOffered(await signUp()), false, `setting "${value}"`);
+      }
+      same(ledgerReads, 0, "off: not read");
+      Deno.env.set(TRIAL_OFFER, "on");
+      same(await trialOffered(await signUp()), true, "on");
+      same(ledgerReads, 1, "on: read");
+    } finally {
+      Deno.env.delete(TRIAL_OFFER);
+    }
+  },
+  "O2-051",
+);
+
+journey(
+  "a trial that is already running keeps its right while the offer is off",
+  async () => {
+    const buyer = await signUp();
+    const token = buys(buyer, MOTION_PLUS);
+    play.get(token)!.trial = true;
+    same((await sendsPurchase(buyer, token, MOTION_PLUS)).status, 200, "sent");
+    same(await isMember(buyer), true, "a member");
+    letTimePass();
+    same(await isMember(buyer), true, "still one after the store is asked");
+    same(ledger.map((row) => row.user_id), [buyer.id], "recorded once");
+  },
+  "O2-051",
+);
