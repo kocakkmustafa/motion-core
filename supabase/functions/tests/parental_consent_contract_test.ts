@@ -1298,6 +1298,12 @@ Deno.test("every consent mail has all fourteen languages with the same placehold
         `${label} names the 30 days as often as English`,
       );
       assert(mail.text.endsWith(paragraphs.at(-1)!), `${label} sender line`);
+      // O2-095-C3: no app explains the bare name "Motion" to a parent.
+      assert(
+        mail.subject.includes("Yula Lab") &&
+          !/\bMotion\b/.test(mail.subject + mail.text),
+        `${label} names Yula Lab, not Motion`,
+      );
     }
   }
 });
