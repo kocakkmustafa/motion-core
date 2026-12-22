@@ -4,7 +4,8 @@ name: rls
 # motion_rls.sql (OST-215) ve kalan 11 SQL testi (YENİ-50), her biri ayrı adımda.
 # 0 USD: GitHub'ın barındırdığı koşucudaki Docker + Supabase CLI ile YEREL, tek kullanımlık yığın;
 # uzak/canlı projeye hiçbir istek gitmez (tools/local_supabase/run_local_suite.sh bunu zorlar: yalnız 127.0.0.1).
-# Üçüncü taraf EYLEM yok: CLI sürüm sayfasından indirilir ve SHA-256 ile DOĞRULANIR
+# Tek dış eylem denoland/setup-deno (gözlem testi için, ci.yml ile aynı SHA pini); CLI için eylem yok:
+# CLI sürüm sayfasından indirilir ve SHA-256 ile DOĞRULANIR
 # (yükseltirken özeti de yükselt: …/releases/download/<sürüm>/supabase_<sürüm>_checksums.txt).
 # Test adı çıktıda görünür: "PASS  sql <dosya>" ya da "FAIL  sql <dosya>" + hata iletisi; her test ayrı adım.
 # Testler tek yığında alfabetik sırayla, aralarında reset olmadan koşar (yerel `test` komutuyla aynı düzen).
@@ -86,6 +87,34 @@ jobs:
           [ -s "$RUNNER_TEMP/listed" ] || { echo "FAIL: no SQL test step was recognised; update this step with them"; exit 1; }
           diff "$RUNNER_TEMP/listed" "$RUNNER_TEMP/present" || { echo "FAIL: '<' has a step but is not in the repo, '>' is in the repo but never runs"; exit 1; }
           echo "OK: $(wc -l < "$RUNNER_TEMP/listed") SQL test files, each with its own step"
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.7
+
+      # O2-097: gözlem uç noktası bu işin kendi YEREL yığınına karşı (API + veritabanı).
+      # Anahtarlar yalnız bu adımın sürecinde kalır ve yazdırılmaz; 7'den az test KIRMIZI.
+      - name: Gözlem kanalı testi (observation_local_test.ts, en az 7 test)
+        run: |
+          set -euo pipefail
+          status="$(supabase status -o env 2>/dev/null)"
+          value() { printf '%s\n' "$status" | sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" | head -1; }
+          MOTION_LOCAL_ANON_KEY="$(value ANON_KEY)"
+          MOTION_LOCAL_SERVICE_ROLE_KEY="$(value SERVICE_ROLE_KEY)"
+          [ -n "$MOTION_LOCAL_ANON_KEY" ] && [ -n "$MOTION_LOCAL_SERVICE_ROLE_KEY" ] ||
+            { echo "FAIL: the local stack reported no keys"; exit 1; }
+          echo "::add-mask::$MOTION_LOCAL_ANON_KEY"
+          echo "::add-mask::$MOTION_LOCAL_SERVICE_ROLE_KEY"
+          export MOTION_LOCAL_ANON_KEY MOTION_LOCAL_SERVICE_ROLE_KEY
+          export MOTION_LOCAL_API_URL=http://127.0.0.1:55321
+          export MOTION_LOCAL_MAILPIT_URL=http://127.0.0.1:55324
+          NO_COLOR=1 deno test --allow-env --allow-net=127.0.0.1 \
+            supabase/functions/tests/local/observation_local_test.ts 2>&1 | tee "$RUNNER_TEMP/observation.log"
+          counts="$(sed -n 's/.*| \([0-9][0-9]*\) passed | \([0-9][0-9]*\) failed.*/\1 \2/p' "$RUNNER_TEMP/observation.log" | tail -1)"
+          read -r passed failed <<< "${counts:-0 1}"
+          ignored="$(sed -n 's/.*| \([0-9][0-9]*\) ignored.*/\1/p' "$RUNNER_TEMP/observation.log" | tail -1)"
+          [ "$passed" -ge 7 ] && [ "$failed" -eq 0 ] && [ "${ignored:-0}" -eq 0 ] ||
+            { echo "FAIL: ${passed} passed, ${failed} failed, ${ignored:-0} ignored; need at least 7, 0 and 0"; exit 1; }
 
       - name: Yığını durdur
         if: always()
