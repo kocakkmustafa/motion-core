@@ -9,6 +9,13 @@
 // - "Deleted" is a fact of the SERVER's deletion receipt, never the client's.
 // - One subscription, one account: an existing row for the transaction decides
 //   first; the receipt is asked only when there is no owner.
+// - The right moves only when the person asked for it (founder, 2026-12-22):
+//   2.0 says with every purchase whether "Restore purchases" was pressed, and
+//   an event the store delivered by itself is refused as "not_requested".
+//   With no access left to move it gets the ended state; nothing is written.
+//   Versions released before that say nothing and keep their answer. The mark
+//   is the app's word, not a proof: leaving it out or forging it gives what a
+//   released version gets, never more, because every rule here still applies.
 // - Nothing here relaxes scope, reference, expiry or state checks: a restore
 //   still goes through `entitlementWriteFromProvider`, with the new account's
 //   own marker in place of the old one.
@@ -103,6 +110,10 @@ export type RestoreOutcome =
   | { kind: "row"; row: EntitlementWrite }
   | { kind: "conflict" }
   | { kind: "not_verified" }
+  /** Would move the right, but the person did not ask for a restore. */
+  | { kind: "not_requested" }
+  /** Not asked for, and no access is left to move: said, never written. */
+  | { kind: "ended"; row: EntitlementWrite }
   | { kind: "unavailable" };
 
 /**
@@ -116,6 +127,7 @@ export async function resolveOstinatoRestore(
   purchase: ProviderVerifiedPurchase,
   userId: string,
   now: Date,
+  requested = true,
 ): Promise<RestoreOutcome> {
   if (
     !isOstinatoRestoreScope(purchase) ||
@@ -133,33 +145,53 @@ export async function resolveOstinatoRestore(
   const deleted = ownerId === null
     ? await markerAccountDeleted(admin, purchase.store, purchase.accountMarker)
     : null;
-  const decision = decideOstinatoRestore({ owner: ownerId, userId, deleted });
-  if (decision !== "restore") return { kind: decision };
+  const decision = decideOstinatoRestore({
+    owner: ownerId,
+    userId,
+    deleted,
+    requested,
+  });
+  if (decision !== "restore" && decision !== "not_requested") {
+    return { kind: decision };
+  }
   const row = await restoreWrite(purchase, userId, now);
-  return row ? { kind: "row", row } : { kind: "not_verified" };
+  if (!row) return { kind: "not_verified" };
+  if (decision === "restore") return { kind: "row", row };
+  // The stores restore only what gives access. Asking for the button here
+  // would leave the event unfinished for good, and the store then refuses to
+  // sell the same plan again.
+  return row.state === "active" || row.state === "grace"
+    ? { kind: "not_requested" }
+    : { kind: "ended", row };
 }
 
 export type RestoreDecision =
   | "restore"
   | "conflict"
   | "not_verified"
+  | "not_requested"
   | "unavailable";
 
 /**
  * One subscription, one account. `owner` is the user the transaction's stored
  * row belongs to (null: none, "error": the lookup failed); `deleted` is the
- * receipt answer, asked only when there is no owner.
+ * receipt answer, asked only when there is no owner; `requested` is false only
+ * when the app says that nobody pressed "Restore purchases". A right this
+ * account already owns needs no request.
  */
 export function decideOstinatoRestore(input: {
   owner: string | null | "error";
   userId: string;
   deleted: MarkerDeletedAnswer | null;
+  requested?: boolean;
 }): RestoreDecision {
   if (input.owner === "error") return "unavailable";
   if (input.owner !== null) {
     return input.owner === input.userId ? "restore" : "conflict";
   }
-  if (input.deleted === "deleted") return "restore";
+  if (input.deleted === "deleted") {
+    return input.requested === false ? "not_requested" : "restore";
+  }
   if (input.deleted === "error" || input.deleted === null) {
     return "unavailable";
   }

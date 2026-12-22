@@ -29,6 +29,9 @@ export interface ProviderVerifiedPurchase {
   expiresAt: string;
   /** The store reports this purchase as a free-trial (introductory) one. */
   freeTrial?: boolean;
+  /** Made in a store's test environment, without a payment (O2-048). Every
+   * store lookup sets it; see motion_test_purchase.ts for what it may give. */
+  testPurchase?: boolean;
 }
 
 export interface EntitlementWrite {

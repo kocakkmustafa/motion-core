@@ -66,8 +66,9 @@ void main() {
         addTearDown(client.dispose);
         await client.auth.setInitialSession(_session());
         final initiating = client.auth.currentSession;
-        final verifying = SupabasePurchaseServerAdapter(client)
-            .verify(_evidence());
+        final verifying = SupabasePurchaseServerAdapter(
+          client,
+        ).verify(_evidence());
         await entered.future;
         if (silent) {
           await client.auth.recoverSession(_session());
@@ -103,8 +104,9 @@ void main() {
         }),
       );
       await client.auth.setInitialSession(_session());
-      final status = await SupabasePurchaseServerAdapter(client)
-          .verify(_evidence());
+      final status = await SupabasePurchaseServerAdapter(
+        client,
+      ).verify(_evidence());
       expect(status?.source, EntitlementSource.server);
       expect(
         status?.grantsAccessAt(
@@ -130,8 +132,9 @@ void main() {
         httpClient: MockClient((_) async => response),
       );
       await client.auth.setInitialSession(_session());
-      final status = await SupabasePurchaseServerAdapter(client)
-          .verify(_evidence());
+      final status = await SupabasePurchaseServerAdapter(
+        client,
+      ).verify(_evidence());
       expect(
         status?.grantsAccessAt(
               DateTime.utc(2026, 9, 25),
@@ -312,8 +315,9 @@ void main() {
         final client = clientFor(() => pending.future);
         addTearDown(client.dispose);
         await client.auth.setInitialSession(_session());
-        final verifying = SupabasePurchaseServerAdapter(client)
-            .verify(_evidence());
+        final verifying = SupabasePurchaseServerAdapter(
+          client,
+        ).verify(_evidence());
         final outcome = expectLater(
           verifying,
           throwsA(
@@ -339,9 +343,9 @@ void main() {
         addTearDown(client.dispose);
         await client.auth.setInitialSession(_session());
         final initiating = client.auth.currentSession;
-        final verifying = SupabasePurchaseServerAdapter(client).verify(
-          _evidence(),
-        );
+        final verifying = SupabasePurchaseServerAdapter(
+          client,
+        ).verify(_evidence());
         final outcome = expectLater(
           verifying,
           throwsA(
@@ -357,5 +361,57 @@ void main() {
         await outcome;
       });
     }
+  });
+
+  group('restore on request (O2-052)', () {
+    Future<Object?> send(
+      StorePurchaseEvidence evidence,
+      http.Response answer,
+      List<Map<String, dynamic>> sent,
+    ) async {
+      final client = SupabaseClient(
+        'https://motion.example.invalid',
+        'public-test-key',
+        authOptions: const AuthClientOptions(autoRefreshToken: false),
+        httpClient: MockClient((request) async {
+          sent.add(jsonDecode(request.body) as Map<String, dynamic>);
+          return answer;
+        }),
+      );
+      addTearDown(client.dispose);
+      await client.auth.setInitialSession(_session());
+      try {
+        return await SupabasePurchaseServerAdapter(client).verify(evidence);
+      } on Object catch (error) {
+        return error;
+      }
+    }
+
+    test(
+      'the mark is sent as set, and not at all when it is not set',
+      () async {
+        final sent = <Map<String, dynamic>>[];
+        await send(_evidence(), _verified(), sent);
+        await send(_evidence().withRestoreRequested(false), _verified(), sent);
+        await send(_evidence().withRestoreRequested(true), _verified(), sent);
+        expect(sent[0].containsKey('restoreRequested'), isFalse);
+        expect(sent[1]['restoreRequested'], isFalse);
+        expect(sent[2], {...sent[0], 'restoreRequested': true});
+      },
+    );
+
+    test('409 purchase_restore_required has its own type', () async {
+      final error = await send(
+        _evidence().withRestoreRequested(false),
+        http.Response(
+          jsonEncode({'error': 'purchase_restore_required'}),
+          409,
+          headers: {'content-type': 'application/json'},
+        ),
+        [],
+      );
+      expect(error, isA<MotionPurchaseRestoreRequired>());
+      expect(error, isNot(isA<MotionPurchaseAccountConflict>()));
+    });
   });
 }

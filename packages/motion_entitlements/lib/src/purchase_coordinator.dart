@@ -25,10 +25,12 @@ class PurchaseCoordinator {
 
   /// Returns a verified right only for a purchased/restored event. A failed
   /// check leaves the transaction unacknowledged so it can be retried after
-  /// the account or verification service recovers.
+  /// the account or verification service recovers. [restoreRequested] tells the
+  /// server whether the person pressed "Restore purchases" for this event.
   Future<EntitlementStatus?> verifyAndComplete(
-    StorePurchaseUpdate update,
-  ) async {
+    StorePurchaseUpdate update, {
+    bool? restoreRequested,
+  }) async {
     if (update.kind != StorePurchaseKind.purchased &&
         update.kind != StorePurchaseKind.restored) {
       return null;
@@ -43,7 +45,11 @@ class PurchaseCoordinator {
       return null;
     }
 
-    final verified = await server.verify(evidence);
+    final verified = await server.verify(
+      restoreRequested == null
+          ? evidence
+          : evidence.withRestoreRequested(restoreRequested),
+    );
     if (currentUserId() != userId ||
         verified == null ||
         verified.userId != userId ||

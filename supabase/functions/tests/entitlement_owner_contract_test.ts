@@ -15,6 +15,9 @@
 // local/restore_after_deletion_local_test.ts; here they are only steps of a
 // journey. Only Google purchases: an Apple answer is signed by Apple, so whole
 // journeys through the handlers need the store sandbox.
+//
+// O2-048 (OST-084) uses the same project: a test purchase counts only for an
+// account with a running review grant, and never longer than the grant.
 import { fixtureGoogleServiceAccount, loadHandler } from "./local/support.ts";
 
 const DAY = 24 * 3600 * 1000;
@@ -51,17 +54,28 @@ type Purchase = {
   productId: string;
   state: string;
   expiryTime: string;
+  /** Google marks a purchase of a tester with an empty object. */
+  test?: boolean;
+  trial?: boolean;
 };
 
 let live = new Map<string, Account>(); // by session token
 let receipts = new Set<string>();
 let rows: Row[] = [];
 let ledger: Row[] = [];
+/** Server-issued review grants: account id -> end. */
+let grants = new Map<string, string>();
+let grantReads = 0;
+let grantFault = false;
 /** What Google Play answers per purchase token; no entry = 404. */
 let play = new Map<string, Purchase>();
 let playLookups = 0;
 /** Runs once inside the next Play lookup: something happens meanwhile. */
 let meanwhile: (() => Promise<void>) | null = null;
+/** Runs once after the next look for the account's row of a product. */
+let rowsRead: (() => Promise<void>) | null = null;
+/** Runs once after the next look for the row of a purchase. */
+let rowSeen: (() => Promise<void>) | null = null;
 let deletionFault = false;
 let unexpected: string[] = [];
 
@@ -70,9 +84,14 @@ function reset() {
   receipts = new Set();
   rows = [];
   ledger = [];
+  grants = new Map();
+  grantReads = 0;
+  grantFault = false;
   play = new Map();
   playLookups = 0;
   meanwhile = null;
+  rowsRead = null;
+  rowSeen = null;
   deletionFault = false;
   unexpected = [];
 }
@@ -141,7 +160,18 @@ function filterOf(url: URL): (row: Row) => boolean {
   return (row) => tests.every((test) => test(row));
 }
 
-function entitlements(url: URL, method: string, body: Row): Response {
+function entitlements(
+  url: URL,
+  method: string,
+  headers: Headers,
+  body: Row,
+): Response {
+  const prefer = headers.get("prefer") ?? "";
+  // The database names the rows it really wrote when it is asked to.
+  const wrote = (written: Row[], status: number) =>
+    prefer.includes("return=representation")
+      ? Response.json(written, { status: status === 204 ? 200 : status })
+      : new Response(null, { status });
   const matches = filterOf(url);
   if (method === "GET") {
     const wanted = (url.searchParams.get("select") ?? "").split(",");
@@ -154,8 +184,9 @@ function entitlements(url: URL, method: string, body: Row): Response {
   }
   known(Object.keys(body));
   if (method === "PATCH") {
-    for (const row of rows.filter(matches)) Object.assign(row, body);
-    return new Response(null, { status: 204 });
+    const written = rows.filter(matches);
+    for (const row of written) Object.assign(row, body);
+    return wrote(written, 204);
   }
   if (
     method !== "POST" ||
@@ -173,9 +204,12 @@ function entitlements(url: URL, method: string, body: Row): Response {
       row.original_transaction_id === body.original_transaction_id
     )
   ) return databaseError("23505");
+  if (own && prefer.includes("resolution=ignore-duplicates")) {
+    return wrote([], 201);
+  }
   if (own) Object.assign(own, body);
   else rows.push({ ...body });
-  return new Response(null, { status: 201 });
+  return wrote([body], 201);
 }
 
 function deleteUser(id: string): Response {
@@ -228,13 +262,17 @@ async function answer(
     const response = purchase
       ? Response.json({
         subscriptionState: purchase.state,
+        ...(purchase.test ? { testPurchase: {} } : {}),
         externalAccountIdentifiers: {
           obfuscatedExternalAccountId: purchase.marker,
         },
         lineItems: [{
           productId: purchase.productId,
           expiryTime: purchase.expiryTime,
-          offerDetails: { basePlanId: "monthly" },
+          offerDetails: {
+            basePlanId: "monthly",
+            ...(purchase.trial ? { offerTags: ["motion-plus-trial"] } : {}),
+          },
         }],
       })
       : new Response(null, { status: 404 });
@@ -269,13 +307,46 @@ async function answer(
     if (body.p_store !== "google") throw new Error("receipt store");
     return Response.json(receipts.has(body.p_marker));
   }
-  if (path.endsWith("/motion_store_review_access")) return Response.json([]);
+  if (path.endsWith("/motion_store_review_access")) {
+    const asked = url.searchParams.get("user_id") ?? "";
+    if (method !== "GET" || !asked.startsWith("eq.")) {
+      throw new Error("review access");
+    }
+    grantReads++;
+    if (grantFault) return Response.json({ message: "x" }, { status: 400 });
+    const userId = asked.slice(3);
+    const end = grants.get(userId);
+    return Response.json(
+      end
+        ? [{ user_id: userId, purpose: "store_review", expires_at: end }]
+        : [],
+    );
+  }
   if (path.endsWith("/motion_trial_ledger")) {
     if (method === "GET") return Response.json(ledger.filter(filterOf(url)));
-    throw new Error("no trial purchase is used here");
+    if (method !== "POST") throw new Error("ledger");
+    ledger.push(body);
+    return new Response(null, { status: 201 });
   }
   if (path.endsWith("/motion_entitlements")) {
-    return entitlements(url, method, body);
+    if (method === "GET" && url.searchParams.has("product_id") && rowsRead) {
+      const seen = entitlements(url, method, headers, body);
+      const event = rowsRead;
+      rowsRead = null;
+      await event();
+      return seen;
+    }
+    if (
+      method === "GET" && rowSeen &&
+      url.searchParams.has("original_transaction_id")
+    ) {
+      const seen = entitlements(url, method, headers, body);
+      const event = rowSeen;
+      rowSeen = null;
+      await event();
+      return seen;
+    }
+    return entitlements(url, method, headers, body);
   }
   throw new Error("no such address");
 }
@@ -443,8 +514,8 @@ const NOT_VERIFIED: Answer = {
   body: { error: "purchase_not_verified" },
 };
 
-function journey(name: string, work: () => Promise<void>) {
-  Deno.test(`O2-052: ${name}`, async () => {
+function journey(name: string, work: () => Promise<void>, item = "O2-052") {
+  Deno.test(`${item}: ${name}`, async () => {
     reset();
     await work();
     same(unexpected, [], "only known calls");
@@ -782,3 +853,675 @@ journey(
     }
   },
 );
+
+// ------------------------------------------------ O2-048: test purchases
+function testJourney(name: string, work: () => Promise<void>) {
+  journey(name, work, "O2-048");
+}
+
+function testBuys(account: Account, productId = PRODUCT): string {
+  const token = buys(account, productId);
+  play.get(token)!.test = true;
+  return token;
+}
+
+const inDays = (days: number) =>
+  new Date(Date.now() + days * DAY).toISOString();
+
+function reviewer(account: Account, days = 2): string {
+  const end = inDays(days);
+  grants.set(account.id, end);
+  return end;
+}
+
+testJourney(
+  "a test purchase gives an ordinary account nothing, however often it is sent",
+  async () => {
+    for (const product of [PRODUCT, "ostinato_motion_plus"]) {
+      reset();
+      const person = await signUp();
+      reviewer(await signUp()); // somebody else's grant
+      const token = testBuys(person, product);
+      play.get(token)!.trial = true;
+      for (const round of ["bought", "repeated", "restored"]) {
+        same(
+          await sendsPurchase(person, token, product),
+          NOT_VERIFIED,
+          `${product}: ${round}`,
+        );
+        // The store renews it and says so.
+        play.get(token)!.expiryTime = inDays(30);
+        same((await storePush(token)).body.refreshed, 0, `${product}: push`);
+      }
+      same(rights(), [], `${product}: no right`);
+      same(ledger, [], `${product}: the real free trial is not used up`);
+      same(await isMember(person), false, `${product}: not a member`);
+      grants.set(person.id, inDays(-1));
+      same(
+        await sendsPurchase(person, token, product),
+        NOT_VERIFIED,
+        `${product}: a grant that has ended`,
+      );
+      same(rights(), [], `${product}: still no right`);
+      same(unexpected, [], `${product}: only known calls`);
+    }
+  },
+);
+
+testJourney(
+  "the review account buys, renews, restores and is refunded while its grant runs",
+  async () => {
+    const account = await signUp();
+    const end = reviewer(account);
+    const token = testBuys(account);
+    const soon = inDays(1);
+    play.get(token)!.expiryTime = soon;
+    const bought = await sendsPurchase(account, token);
+    same(
+      [bought.status, bought.body.state, bought.body.expiresAt],
+      [200, "active", soon],
+      "bought, with the store's own end",
+    );
+    same(await isMember(account), true, "a member");
+
+    play.get(token)!.expiryTime = inDays(30);
+    same((await storePush(token)).body.refreshed, 1, "the renewal arrives");
+    same([rows[0].state, rows[0].expires_at], ["active", end], "renewed");
+    const restored = await sendsPurchase(account, token);
+    same(
+      [restored.status, restored.body.state, restored.body.expiresAt],
+      [200, "active", end],
+      "restored, never longer than the grant",
+    );
+
+    play.get(token)!.state = "SUBSCRIPTION_STATE_EXPIRED";
+    play.get(token)!.expiryTime = inDays(-1);
+    same((await storePush(token)).body.refreshed, 1, "the refund arrives");
+    same(rights(), [[account.id, token, "expired"]], "the test right ended");
+  },
+);
+
+testJourney(
+  "a test trial of the review account does not use up its real trial",
+  async () => {
+    const account = await signUp();
+    reviewer(account);
+    const token = testBuys(account, "ostinato_motion_plus");
+    play.get(token)!.trial = true;
+    same(
+      (await sendsPurchase(account, token, "ostinato_motion_plus")).status,
+      200,
+      "bought",
+    );
+    same((await storePush(token)).body.refreshed, 1, "push");
+    same(ledger, [], "nothing in the trial ledger");
+  },
+);
+
+testJourney("the test right ends with the grant", async () => {
+  for (const ending of ["over", "withdrawn"]) {
+    for (const trigger of ["check", "push", "restore"]) {
+      reset();
+      const label = `${ending}, ${trigger}`;
+      const account = await signUp();
+      reviewer(account);
+      const token = testBuys(account);
+      same((await sendsPurchase(account, token)).status, 200, label);
+      if (ending === "over") grants.set(account.id, inDays(-1));
+      else grants.delete(account.id);
+      letTimePass();
+      // The store still says "active" and has renewed it for a month.
+      play.get(token)!.expiryTime = inDays(30);
+      if (trigger === "push") {
+        same((await storePush(token)).status, 200, `${label}: push`);
+        same(rights()[0][2], "revoked", `${label}: ended`);
+      } else if (trigger === "restore") {
+        same(await sendsPurchase(account, token), NOT_VERIFIED, label);
+      }
+      same(await isMember(account), false, `${label}: not a member`);
+      same(rights()[0][2], "revoked", `${label}: the stored right ended`);
+      letTimePass();
+      same(await isMember(account), false, `${label}: and stays so`);
+      same(unexpected, [], `${label}: only known calls`);
+    }
+  }
+});
+
+testJourney(
+  "a test purchase does not touch a real right; a real purchase replaces a test one",
+  async () => {
+    const account = await signUp();
+    const real = buys(account);
+    await ownerBuys(account, real);
+    const before = JSON.stringify(rows);
+    const test = testBuys(account);
+    same(await sendsPurchase(account, test), NOT_VERIFIED, "no grant");
+    same(JSON.stringify(rows), before, "the real right, untouched");
+
+    reviewer(account);
+    same((await sendsPurchase(account, test)).status, 200, "with a grant");
+    same(rights(), [[account.id, real, "active"]], "the real right stays");
+    grants.delete(account.id);
+    letTimePass();
+    same(await isMember(account), true, "paid, so a member after the review");
+    same(rights(), [[account.id, real, "active"]], "by the real purchase");
+
+    const other = await signUp();
+    reviewer(other);
+    const tried = testBuys(other);
+    same((await sendsPurchase(other, tried)).status, 200, "tried");
+    grants.delete(other.id);
+    const paid = buys(other);
+    same((await sendsPurchase(other, paid)).status, 200, "then paid");
+    same(rights()[1], [other.id, paid, "active"], "the real one counts");
+    letTimePass();
+    same(await isMember(other), true, "a member");
+  },
+);
+
+testJourney(
+  "a test purchase of a deleted account is no way in for an ordinary account",
+  async () => {
+    const old = await signUp();
+    const token = testBuys(old);
+    await deletesAccount(old);
+    const person = await signUp();
+    same(await sendsPurchase(person, token), NOT_VERIFIED, "restore");
+    same(rights(), [], "no right");
+    const account = await signUp();
+    reviewer(account);
+    same((await sendsPurchase(account, token)).status, 200, "in review");
+    grants.delete(account.id);
+    letTimePass();
+    same(await isMember(account), false, "ends with the grant");
+  },
+);
+
+testJourney(
+  "when the grant cannot be read there is no verdict and nothing changes",
+  async () => {
+    const account = await signUp();
+    reviewer(account);
+    const token = testBuys(account);
+    const unavailable = {
+      status: 503,
+      body: { error: "verification_write_failed" },
+    };
+    grantFault = true;
+    same(await sendsPurchase(account, token), unavailable, "purchase");
+    same(rights(), [], "nothing written");
+    grantFault = false;
+    same((await sendsPurchase(account, token)).status, 200, "later");
+    const before = JSON.stringify(rows);
+    grantFault = true;
+    same((await storePush(token)).status, 503, "the store repeats the push");
+    same(JSON.stringify(rows), before, "unchanged");
+
+    // A real purchase never depends on the grant.
+    grantReads = 0;
+    const buyer = await signUp();
+    const real = buys(buyer);
+    same((await sendsPurchase(buyer, real)).status, 200, "a real purchase");
+    same((await storePush(real)).body.refreshed, 1, "and its push");
+    same(grantReads, 0, "no grant is read for it");
+  },
+);
+
+// ------------------------------- O2-052: two purchases of the same account
+const ENDED = "SUBSCRIPTION_STATE_EXPIRED";
+
+function ends(token: string) {
+  play.get(token)!.state = ENDED;
+  play.get(token)!.expiryTime = inDays(-1);
+}
+
+journey(
+  "an old, ended purchase that arrives again does not take the newer right away",
+  async () => {
+    const owner = await signUp();
+    const old = buys(owner);
+    same((await sendsPurchase(owner, old)).status, 200, "the first purchase");
+    ends(old);
+    const newer = buys(owner);
+    same((await sendsPurchase(owner, newer)).status, 200, "subscribed again");
+    const right = () => rows.map(({ verified_at: _, ...stored }) => stored);
+    const before = JSON.stringify(right());
+    const seen = await sendsPurchase(owner, old);
+    same([seen.status, seen.body.state], [200, "expired"], "same answer");
+    same(JSON.stringify(right()), before, "the newer right, untouched");
+    same(await isMember(owner), true, "still a member");
+    same((await storePush(newer)).body.refreshed, 1, "pushes still arrive");
+  },
+);
+
+journey(
+  "restoring a deleted account's ended purchase does not take an own right away",
+  async () => {
+    const gone = await signUp();
+    const old = buys(gone);
+    await deletesAccount(gone);
+    ends(old);
+    const owner = await signUp();
+    const own = buys(owner);
+    await ownerBuys(owner, own);
+    same((await sendsPurchase(owner, old)).status, 200, "restore");
+    same(rights(), [[owner.id, own, "active"]], "the own right stays");
+    same(await isMember(owner), true, "still a member");
+  },
+);
+
+journey(
+  "of two running purchases the one the store lets run longer stays",
+  async () => {
+    for (const longerFirst of [true, false]) {
+      reset();
+      const label = longerFirst ? "longer first" : "longer second";
+      const owner = await signUp();
+      const [first, second] = [buys(owner), buys(owner)];
+      const longer = longerFirst ? first : second;
+      play.get(longer)!.expiryTime = inDays(20);
+      for (const token of [first, second, first, second]) {
+        const seen = await sendsPurchase(owner, token);
+        same([seen.status, seen.body.state], [200, "active"], label);
+      }
+      same(rights(), [[owner.id, longer, "active"]], label);
+      same(unexpected, [], `${label}: only known calls`);
+    }
+  },
+);
+
+journey(
+  "a stored right that has ended at the store meanwhile gives way",
+  async () => {
+    const owner = await signUp();
+    const old = buys(owner);
+    play.get(old)!.expiryTime = inDays(300);
+    await ownerBuys(owner, old);
+    play.delete(old); // refunded; the push never came
+    const newer = buys(owner);
+    same((await sendsPurchase(owner, newer)).status, 200, "bought again");
+    same(rights(), [[owner.id, newer, "active"]], "the paid one counts");
+  },
+);
+
+journey(
+  "two purchases checked at the same moment: the better one is stored",
+  async () => {
+    for (const lateIsNewer of [true, false]) {
+      reset();
+      const owner = await signUp();
+      const old = buys(owner);
+      ends(old);
+      const newer = buys(owner);
+      const [late, quick] = lateIsNewer ? [newer, old] : [old, newer];
+      const label = lateIsNewer ? "newer late" : "old late";
+      rowsRead = async () => {
+        same((await sendsPurchase(owner, quick)).status, 200, label);
+      };
+      same((await sendsPurchase(owner, late)).status, 200, `${label}: sent`);
+      same(rowsRead, null, `${label}: both met`);
+      same(rights(), [[owner.id, newer, "active"]], label);
+      same(unexpected, [], `${label}: only known calls`);
+    }
+  },
+);
+
+function stored(token: string, values: Row) {
+  Object.assign(
+    rows.find((row) => row.original_transaction_id === token)!,
+    values,
+  );
+}
+
+const aMinuteAgo = () => new Date(Date.now() - 60_000).toISOString();
+
+journey(
+  "a renewing purchase comes before a canceled one that ends later",
+  async () => {
+    for (const canceledFirst of [true, false]) {
+      reset();
+      const label = canceledFirst ? "canceled first" : "canceled second";
+      const owner = await signUp();
+      const canceled = buys(owner);
+      play.get(canceled)!.state = "SUBSCRIPTION_STATE_CANCELED";
+      play.get(canceled)!.expiryTime = inDays(60);
+      const renews = buys(owner);
+      play.get(renews)!.expiryTime = inDays(30);
+      const order = canceledFirst ? [canceled, renews] : [renews, canceled];
+      for (const token of [...order, ...order]) {
+        same((await sendsPurchase(owner, token)).status, 200, label);
+      }
+      same(rights(), [[owner.id, renews, "active"]], label);
+    }
+  },
+);
+
+journey(
+  "a right the store has renewed unseen is not taken for an ended one",
+  async () => {
+    const owner = await signUp();
+    const old = buys(owner);
+    ends(old);
+    const paid = buys(owner);
+    await ownerBuys(owner, paid);
+    stored(paid, { expires_at: aMinuteAgo() });
+    play.get(paid)!.expiryTime = inDays(30);
+    same((await sendsPurchase(owner, old)).status, 200, "the old one again");
+    same(rights(), [[owner.id, paid, "active"]], "the renewed one stays");
+    letTimePass();
+    same(await isMember(owner), true, "still a member");
+  },
+);
+
+journey(
+  "a right on hold is not given up for an ended purchase",
+  async () => {
+    const owner = await signUp();
+    const old = buys(owner);
+    ends(old);
+    const paid = buys(owner);
+    await ownerBuys(owner, paid);
+    play.get(paid)!.state = "SUBSCRIPTION_STATE_ON_HOLD";
+    await storePush(paid);
+    same((await sendsPurchase(owner, old)).status, 200, "the old one again");
+    same(rights(), [[owner.id, paid, "expired"]], "the one on hold stays");
+    play.get(paid)!.state = "SUBSCRIPTION_STATE_ACTIVE";
+    play.get(paid)!.expiryTime = inDays(30);
+    same((await storePush(paid)).body.refreshed, 1, "paid again");
+    letTimePass();
+    same(await isMember(owner), true, "a member again");
+  },
+);
+
+journey(
+  "a payment that arrives between the look and the write is not overwritten",
+  async () => {
+    const owner = await signUp();
+    const paid = buys(owner);
+    await ownerBuys(owner, paid);
+    play.get(paid)!.state = "SUBSCRIPTION_STATE_ON_HOLD";
+    await storePush(paid);
+    const other = buys(owner);
+    play.get(other)!.state = "SUBSCRIPTION_STATE_ON_HOLD";
+    // The first look sees "on hold"; then the store reports the payment.
+    rowsRead = async () => {
+      play.get(paid)!.state = "SUBSCRIPTION_STATE_ACTIVE";
+      play.get(paid)!.expiryTime = inDays(30);
+      same((await storePush(paid)).body.refreshed, 1, "paid meanwhile");
+    };
+    same((await sendsPurchase(owner, other)).status, 200, "the other one");
+    same(rights(), [[owner.id, paid, "active"]], "the paid one stays");
+    // The same between the second look and the write.
+    play.get(paid)!.state = "SUBSCRIPTION_STATE_ON_HOLD";
+    await storePush(paid);
+    rowsRead = () => {
+      rowsRead = async () => {
+        play.get(paid)!.state = "SUBSCRIPTION_STATE_ACTIVE";
+        same((await storePush(paid)).body.refreshed, 1, "paid meanwhile");
+      };
+      return Promise.resolve();
+    };
+    same((await sendsPurchase(owner, other)).status, 200, "the other again");
+    same(rights(), [[owner.id, paid, "active"]], "the paid one still stays");
+  },
+);
+
+journey(
+  "a new payment does not wait for an answer about another purchase",
+  async () => {
+    const owner = await signUp();
+    const held = buys(owner);
+    await ownerBuys(owner, held);
+    play.get(held)!.state = "SUBSCRIPTION_STATE_SOMETHING_NEW";
+    const old = buys(owner);
+    ends(old);
+    same((await sendsPurchase(owner, old)).status, 200, "an ended one");
+    same(rights(), [[owner.id, held, "active"]], "changes nothing");
+    const paid = buys(owner);
+    play.get(paid)!.expiryTime = inDays(5);
+    same((await sendsPurchase(owner, paid)).status, 200, "paid just now");
+    same(rights(), [[owner.id, paid, "active"]], "counts at once");
+  },
+);
+
+journey(
+  "a purchase whose row is taken over during its own check is weighed again",
+  async () => {
+    const owner = await signUp();
+    const longer = buys(owner);
+    play.get(longer)!.expiryTime = inDays(60);
+    await ownerBuys(owner, longer);
+    const other = buys(owner);
+    // Right after its row was seen, another purchase of the product stands
+    // there (a parallel request that did not know the longer one).
+    rowSeen = () => {
+      stored(longer, { original_transaction_id: other });
+      return Promise.resolve();
+    };
+    same((await sendsPurchase(owner, longer)).status, 200, "sent again");
+    same(rowSeen, null, "both met");
+    same(rights(), [[owner.id, longer, "active"]], "the longer one stays");
+  },
+);
+
+testJourney(
+  "a real purchase does not wait for the grant of a test one",
+  async () => {
+    const account = await signUp();
+    reviewer(account);
+    same((await sendsPurchase(account, testBuys(account))).status, 200, "test");
+    grantFault = true;
+    const paid = buys(account);
+    same((await sendsPurchase(account, paid)).status, 200, "paid");
+    same(rights(), [[account.id, paid, "active"]], "the paid one counts");
+  },
+);
+
+journey(
+  "without an answer about a longer right a canceled purchase does not replace it",
+  async () => {
+    const owner = await signUp();
+    const long = buys(owner);
+    play.get(long)!.expiryTime = inDays(300);
+    await ownerBuys(owner, long);
+    play.get(long)!.state = "SUBSCRIPTION_STATE_SOMETHING_NEW";
+    const short = buys(owner);
+    play.get(short)!.state = "SUBSCRIPTION_STATE_CANCELED";
+    play.get(short)!.expiryTime = inDays(2);
+    same((await sendsPurchase(owner, short)).status, 200, "the short one");
+    same(rights(), [[owner.id, long, "active"]], "the long one stays");
+  },
+);
+
+testJourney(
+  "a purchase of an earlier review does not keep the next reviewer out",
+  async () => {
+    const account = await signUp();
+    reviewer(account);
+    const earlier = testBuys(account);
+    same((await sendsPurchase(account, earlier)).status, 200, "last review");
+    stored(earlier, { state: "expired", expires_at: inDays(-70) });
+    play.get(earlier)!.state = "SUBSCRIPTION_STATE_SOMETHING_NEW";
+    const next = testBuys(account);
+    same((await sendsPurchase(account, next)).status, 200, "this review");
+    same(rights(), [[account.id, next, "active"]], "it counts");
+  },
+);
+
+testJourney(
+  "a test purchase never takes the place of a paid right",
+  async () => {
+    const account = await signUp();
+    const paid = buys(account);
+    await ownerBuys(account, paid);
+    reviewer(account);
+    const test = testBuys(account);
+    // Renewed at the store, not seen here yet.
+    stored(paid, { expires_at: aMinuteAgo() });
+    play.get(paid)!.expiryTime = inDays(30);
+    same((await sendsPurchase(account, test)).status, 200, "tried");
+    same(rights(), [[account.id, paid, "active"]], "the paid one stays");
+    // The store cannot say anything about the paid one now.
+    play.get(paid)!.state = "SUBSCRIPTION_STATE_SOMETHING_NEW";
+    same((await sendsPurchase(account, test)).status, 503, "tried again");
+    same(rights(), [[account.id, paid, "active"]], "and still stays");
+    // Its payment is on hold: it may come back.
+    play.get(paid)!.state = "SUBSCRIPTION_STATE_ON_HOLD";
+    same((await sendsPurchase(account, test)).status, 200, "on hold");
+    same(rights(), [[account.id, paid, "expired"]], "not given up either");
+  },
+);
+
+testJourney("a paid purchase replaces a longer test one", async () => {
+  const account = await signUp();
+  reviewer(account, 60);
+  const test = testBuys(account);
+  play.get(test)!.expiryTime = inDays(50);
+  same((await sendsPurchase(account, test)).status, 200, "tried");
+  const paid = buys(account);
+  same((await sendsPurchase(account, paid)).status, 200, "paid");
+  same((await sendsPurchase(account, test)).status, 200, "the test again");
+  same(rights(), [[account.id, paid, "active"]], "the paid one stays");
+});
+
+// ---------------- O2-052: the right of a deleted account moves only on request
+// 2.0 says with every purchase whether the person pressed "Restore purchases";
+// released versions say nothing and keep their answer.
+const BY_ITSELF = { restoreRequested: false };
+const BUTTON = { restoreRequested: true };
+const RESTORE_NEEDED: Answer = {
+  status: 409,
+  body: { error: "purchase_restore_required" },
+};
+
+journey(
+  "a store event by itself moves nothing; the button does; repeats then pass",
+  async () => {
+    const old = await signUp();
+    const token = buys(old);
+    await ownerBuys(old, token);
+    await deletesAccount(old);
+    const person = await signUp();
+    for (const round of ["event", "event again"]) {
+      same(
+        await sendsPurchase(person, token, PRODUCT, BY_ITSELF),
+        RESTORE_NEEDED,
+        round,
+      );
+      same(rights(), [], `${round}: nothing is written`);
+    }
+    same(await isMember(person), false, "not a member by itself");
+    same(
+      (await sendsPurchase(person, token, PRODUCT, BUTTON)).status,
+      200,
+      "the button",
+    );
+    same(rights(), [[person.id, token, "active"]], "moved");
+    same(
+      (await sendsPurchase(person, token, PRODUCT, BY_ITSELF)).status,
+      200,
+      "a later event of the own right needs no button",
+    );
+    same(await isMember(person), true, "a member");
+    // Somebody else on the same phone: neither the event nor the button.
+    const other = await signUp();
+    for (const mark of [BY_ITSELF, BUTTON]) {
+      same(await sendsPurchase(other, token, PRODUCT, mark), CONFLICT, "other");
+    }
+  },
+);
+
+journey(
+  "an event by itself about a right with no access left is answered as ended",
+  async () => {
+    // Only a right that gives access can be restored with the button, so the
+    // app must be able to finish the others: else the plan is never sold again.
+    for (
+      const [state, end, answer] of [
+        ["SUBSCRIPTION_STATE_EXPIRED", -1, "expired"],
+        ["SUBSCRIPTION_STATE_CANCELED", -1, "expired"],
+        ["SUBSCRIPTION_STATE_ON_HOLD", -1, "expired"],
+        ["SUBSCRIPTION_STATE_PENDING_PURCHASE_CANCELED", 9, "revoked"],
+      ] as const
+    ) {
+      const old = await signUp();
+      const token = buys(old);
+      await ownerBuys(old, token);
+      await deletesAccount(old);
+      const person = await signUp();
+      Object.assign(play.get(token)!, { state, expiryTime: inDays(end) });
+      const said = await sendsPurchase(person, token, PRODUCT, BY_ITSELF);
+      same(said.status, 200, state);
+      const body = said.body as Record<string, unknown>;
+      same([body.userId, body.state], [person.id, answer], state);
+      same(rights(), [], `${state}: nothing is written`);
+      same(await isMember(person), false, `${state}: no access`);
+
+      // It comes back: again only the button moves it.
+      Object.assign(play.get(token)!, {
+        state: "SUBSCRIPTION_STATE_ACTIVE",
+        expiryTime: inDays(20),
+      });
+      same(
+        await sendsPurchase(person, token, PRODUCT, BY_ITSELF),
+        RESTORE_NEEDED,
+        `${state}: back`,
+      );
+      // Paid until later although it will not renew: there is access to move.
+      play.get(token)!.state = "SUBSCRIPTION_STATE_CANCELED";
+      same(
+        await sendsPurchase(person, token, PRODUCT, BY_ITSELF),
+        RESTORE_NEEDED,
+        `${state}: canceled, still paid`,
+      );
+      same(rights(), [], `${state}: still nothing is written`);
+    }
+  },
+);
+
+journey("the mark changes nothing else", async () => {
+  // A released version sends no mark: the restore works as before.
+  const old = await signUp();
+  const token = buys(old);
+  await deletesAccount(old);
+  const released = await signUp();
+  same((await sendsPurchase(released, token)).status, 200, "released version");
+
+  // The own purchase needs no button.
+  const buyer = await signUp();
+  const own = buys(buyer);
+  same(
+    (await sendsPurchase(buyer, own, PRODUCT, BY_ITSELF)).status,
+    200,
+    "own purchase",
+  );
+  // The button opens no other door: a living owner, Motion+, a test purchase.
+  const stranger = await signUp();
+  const unrecorded = buys(buyer);
+  same(
+    await sendsPurchase(stranger, unrecorded, PRODUCT, BUTTON),
+    NOT_VERIFIED,
+    "a living buyer's purchase",
+  );
+  const gone = await signUp();
+  const plus = buys(gone, "ostinato_motion_plus");
+  const test = testBuys(gone);
+  await deletesAccount(gone);
+  same(
+    await sendsPurchase(stranger, plus, "ostinato_motion_plus", BUTTON),
+    NOT_VERIFIED,
+    "Motion+",
+  );
+  same(
+    await sendsPurchase(stranger, test, PRODUCT, BUTTON),
+    NOT_VERIFIED,
+    "a test purchase",
+  );
+  for (const odd of ["true", 1, null, {}]) {
+    same(
+      await sendsPurchase(buyer, own, PRODUCT, { restoreRequested: odd }),
+      { status: 400, body: { error: "invalid_request" } },
+      "an unreadable mark",
+    );
+  }
+});

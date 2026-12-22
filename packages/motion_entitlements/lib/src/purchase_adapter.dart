@@ -1,3 +1,4 @@
+import 'purchase_account_conflict.dart';
 import 'store_product_ref.dart';
 
 enum StorePurchaseKind { pending, purchased, restored, canceled, failed }
@@ -14,6 +15,7 @@ class StorePurchaseEvidence {
     required this.productId,
     required this.verificationData,
     this.transactionId,
+    this.restoreRequested,
   });
 
   final StorePlatform platform;
@@ -21,6 +23,24 @@ class StorePurchaseEvidence {
   final String productId;
   final String verificationData;
   final String? transactionId;
+
+  /// Whether the person pressed "Restore purchases" for this event. False for
+  /// an event the store delivered by itself: the server then never moves the
+  /// subscription of a deleted account and answers with
+  /// [MotionPurchaseRestoreRequired]. Null (nothing is sent) keeps the answer
+  /// of versions that do not know the difference.
+  final bool? restoreRequested;
+
+  /// The same proof, with [restoreRequested] set.
+  StorePurchaseEvidence withRestoreRequested(bool requested) =>
+      StorePurchaseEvidence(
+        platform: platform,
+        originatingAppId: originatingAppId,
+        productId: productId,
+        verificationData: verificationData,
+        transactionId: transactionId,
+        restoreRequested: requested,
+      );
 }
 
 /// A purchase can finish long after the button returns. [localHandle] only

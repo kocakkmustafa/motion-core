@@ -82,7 +82,12 @@ guard.stub(
 );
 
 /** Play confirms every token for this buyer; `meanwhile` runs in one lookup. */
-function storeSells(buyerMarker: string, meanwhile?: () => Promise<void>) {
+function storeSells(
+  buyerMarker: string,
+  meanwhile?: () => Promise<void>,
+  answer: Record<string, unknown> = {},
+  days = 7,
+) {
   let event = meanwhile;
   guard.stub(PLAY, async () => {
     const now = event;
@@ -93,9 +98,10 @@ function storeSells(buyerMarker: string, meanwhile?: () => Promise<void>) {
       externalAccountIdentifiers: { obfuscatedExternalAccountId: buyerMarker },
       lineItems: [{
         productId: "ostinato_individual",
-        expiryTime: new Date(Date.now() + 7 * DAY).toISOString(),
+        expiryTime: new Date(Date.now() + days * DAY).toISOString(),
         offerDetails: { basePlanId: "monthly" },
       }],
+      ...answer,
     });
   });
 }
@@ -119,12 +125,17 @@ async function call(
   return { status: response.status, body: await response.json() };
 }
 
-const sendsPurchase = (user: TestUser, purchaseToken: string) =>
+const sendsPurchase = (
+  user: TestUser,
+  purchaseToken: string,
+  extra: Record<string, unknown> = {},
+) =>
   call(verifyHandler, "motion-verify-purchase", user.accessToken, {
     originatingAppId: "ostinato",
     store: "google",
     productId: "ostinato_individual",
     verificationData: purchaseToken,
+    ...extra,
   });
 
 const checksMembership = (user: TestUser) =>
@@ -318,5 +329,96 @@ Deno.test("O2-052 local: when the restoring account is deleted too, the next one
     assertEquals(await holders(token), [], "nothing was written");
     assertEquals((await sendsPurchase(third, token)).status, 200, "third");
     assertEquals(await holders(token), [[third.id, "active"]], "one owner");
+  });
+});
+
+Deno.test("O2-048 local: a test purchase counts only within a running review grant and ends with it", async () => {
+  await withUsers(1, async ([user], token) => {
+    storeSells(await markerOf(user), undefined, { testPurchase: {} }, 30);
+    assertEquals(
+      await sendsPurchase(user, token),
+      { status: 403, body: { error: "purchase_not_verified" } },
+      "an ordinary account",
+    );
+    assertEquals(await holders(token), [], "nothing was written");
+
+    const end = new Date(Date.now() + 2 * DAY).toISOString();
+    await rest(env, "POST", "motion_store_review_access", {
+      user_id: user.id,
+      expires_at: end,
+    });
+    const bought = await sendsPurchase(user, token);
+    assertEquals(
+      [bought.status, bought.body.state, bought.body.expiresAt],
+      [200, "active", end],
+      "in review, never longer than the grant",
+    );
+    assertEquals((await checksMembership(user)).body.active, true, "a member");
+
+    await rest(
+      env,
+      "DELETE",
+      `motion_store_review_access?user_id=eq.${user.id}`,
+    );
+    assertEquals((await storePush(token)).status, 200, "a renewal arrives");
+    assertEquals(await holders(token), [[user.id, "revoked"]], "ended");
+    assertEquals(
+      (await checksMembership(user)).body.active,
+      false,
+      "no member",
+    );
+  });
+});
+
+Deno.test("O2-052 local: of two purchases of one account the better right stays, also when both arrive at once", async () => {
+  await withUsers(1, async ([user], token) => {
+    const marker = await markerOf(user);
+    const newer = `${token}-newer`;
+    const ended = { subscriptionState: "SUBSCRIPTION_STATE_EXPIRED" };
+    // Both are looked up before either is written: the row does not exist yet.
+    guard.stub(PLAY, async (url) => {
+      await new Promise((done) => setTimeout(done, 50));
+      const old = !decodeURIComponent(url.pathname).endsWith("-newer");
+      return Response.json({
+        subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+        externalAccountIdentifiers: { obfuscatedExternalAccountId: marker },
+        lineItems: [{
+          productId: "ostinato_individual",
+          expiryTime: new Date(Date.now() + (old ? -1 : 7) * DAY)
+            .toISOString(),
+          offerDetails: { basePlanId: "monthly" },
+        }],
+        ...(old ? ended : {}),
+      });
+    });
+    const seen = await Promise.all([
+      sendsPurchase(user, newer),
+      sendsPurchase(user, token),
+    ]);
+    assertEquals(seen.map((s) => s.status), [200, 200], "both are answered");
+    assertEquals(await holders(newer), [[user.id, "active"]], "the newer one");
+    assertEquals((await sendsPurchase(user, token)).status, 200, "old again");
+    assertEquals(await holders(newer), [[user.id, "active"]], "still there");
+    assertEquals((await checksMembership(user)).body.active, true, "a member");
+  });
+});
+
+Deno.test("O2-052 local: the right of a deleted account moves with the restore button only", async () => {
+  await withUsers(2, async ([old, fresh], token) => {
+    storeSells(await markerOf(old));
+    assertEquals((await sendsPurchase(old, token)).status, 200, "bought");
+    await deletesAccount(old);
+    assertEquals(
+      await sendsPurchase(fresh, token, { restoreRequested: false }),
+      { status: 409, body: { error: "purchase_restore_required" } },
+      "a store event by itself",
+    );
+    assertEquals(await holders(token), [], "nothing was written");
+    assertEquals(
+      (await sendsPurchase(fresh, token, { restoreRequested: true })).status,
+      200,
+      "the button",
+    );
+    assertEquals(await holders(token), [[fresh.id, "active"]], "moved");
   });
 });

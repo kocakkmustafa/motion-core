@@ -5,8 +5,12 @@ import {
   type StoredEntitlement,
   type StoreVerifiers,
 } from "./motion_entitlement_refresh.ts";
+import { storeNewRight } from "./motion_purchase_order.ts";
 import { INCOMPLETE_VERIFICATION } from "./motion_membership_ttl.ts";
-import type { ProviderVerifiedPurchase } from "./motion_purchase_claim.ts";
+import {
+  expectedAccountMarker,
+  type ProviderVerifiedPurchase,
+} from "./motion_purchase_claim.ts";
 import {
   StoreConfigurationError,
   type StoreLookup,
@@ -589,4 +593,222 @@ Deno.test("OST-056: the same holds for Google rows of the frozen four and Motion
       `${productId}: revoked, receipt never asked`,
     );
   }
+});
+
+Deno.test("O2-048: in both stores a stored test purchase counts only within a running review grant", async () => {
+  for (const store of ["apple", "google"] as const) {
+    const product = store === "apple"
+      ? "com.yulalab.ostinato.individual.monthly"
+      : "ostinato_individual";
+    const stored: StoredEntitlement = {
+      user_id: userId,
+      app_id: "ostinato",
+      store,
+      product_id: product,
+      original_transaction_id: "2000000000000048",
+      state: "active",
+    };
+    const marker = await expectedAccountMarker(store, userId);
+    const bought = (testPurchase: boolean) => [
+      claim({
+        store,
+        originatingAppId: "ostinato",
+        productId: product,
+        basePlanId: store === "google" ? "monthly" : undefined,
+        accountMarker: marker!,
+        reference: stored.original_transaction_id,
+        expiresAt: "2026-11-25T12:00:00.000Z",
+        testPurchase,
+      }),
+    ];
+    const grant = (end: string | null) => ({
+      data: end &&
+        { user_id: userId, purpose: "store_review", expires_at: end },
+      error: null,
+    });
+    const run = async (
+      testPurchase: boolean,
+      answer: { data: unknown; error: unknown },
+    ) => {
+      const admin = fakeAdmin();
+      let grantReads = 0;
+      const answers = () => Promise.resolve(bought(testPurchase));
+      const result = await refreshStoredEntitlement(
+        {
+          // deno-lint-ignore no-explicit-any
+          from(table): any {
+            if (table !== "motion_store_review_access") {
+              return admin.from("motion_entitlements");
+            }
+            grantReads++;
+            const chain = {
+              select: () => chain,
+              eq: () => chain,
+              maybeSingle: () => Promise.resolve(answer),
+            };
+            return chain;
+          },
+        },
+        stored,
+        now,
+        { apple: answers, google: answers },
+      );
+      return { result, grantReads, values: admin.updates[0]?.values };
+    };
+
+    const real = await run(false, grant(null));
+    assert(real.result.ok && real.result.granting, `${store}: a real one`);
+    assert(real.grantReads === 0, `${store}: needs no grant`);
+
+    const inReview = await run(true, grant("2026-10-30T00:00:00.000Z"));
+    assert(inReview.result.ok && inReview.result.granting, `${store}: review`);
+    assert(
+      inReview.values.expires_at === "2026-10-30T00:00:00.000Z",
+      `${store}: ends with the grant`,
+    );
+
+    for (const end of [null, "2026-10-25T11:59:59.000Z"]) {
+      const over = await run(true, grant(end));
+      assert(over.result.ok && !over.result.granting, `${store}: ${end}`);
+      assert(over.values.state === "revoked", `${store}: ${end} ends it`);
+    }
+
+    const fault = await run(true, { data: null, error: { message: "db" } });
+    assert(!fault.result.ok, `${store}: no verdict without the grant`);
+    assert(fault.values === undefined, `${store}: the row stays`);
+  }
+});
+
+// ------------- O2-052: storeNewRight decides about the row it has just read
+type Stored = Record<string, string>;
+
+/** `motion_entitlements` in memory; [beforeWrite] runs once, between the
+ * decision and the write. */
+function memoryTable(rows: Stored[], beforeWrite?: () => void) {
+  return {
+    from(_table: "motion_entitlements") {
+      const filters: [string, string][] = [];
+      let values: Stored | null = null;
+      let insert = false;
+      const hits = () =>
+        rows.filter((r) => filters.every(([k, v]) => r[k] === v));
+      const chain = {
+        select(_columns: string) {
+          if (!values) return chain;
+          beforeWrite?.();
+          beforeWrite = undefined;
+          const sameKey = (r: Stored) =>
+            ["user_id", "app_id", "store", "product_id"]
+              .every((k) => r[k] === values![k]);
+          if (insert) {
+            const free = !rows.some(sameKey);
+            if (free) rows.push({ ...values });
+            return Promise.resolve({ data: free ? [{}] : [], error: null });
+          }
+          const found = hits();
+          for (const r of found) Object.assign(r, values);
+          return Promise.resolve({ data: found, error: null });
+        },
+        update(next: Stored) {
+          values = next;
+          return chain;
+        },
+        upsert(next: Stored) {
+          values = next;
+          insert = true;
+          return chain;
+        },
+        eq(column: string, value: string) {
+          filters.push([column, value]);
+          return chain;
+        },
+        maybeSingle: () => {
+          const found = hits()[0];
+          return Promise.resolve({
+            data: found ? { ...found } : null,
+            error: null,
+          });
+        },
+      };
+      return chain;
+    },
+  };
+}
+
+const MONTHLY = "com.yulalab.jablab.motionplus.monthly";
+const stored = (reference: string, expires: string, more: Stored = {}) => ({
+  user_id: userId,
+  app_id: "motion_plus",
+  store: "apple",
+  product_id: MONTHLY,
+  original_transaction_id: reference,
+  state: "active",
+  expires_at: expires,
+  verified_at: now.toISOString(),
+  ...more,
+});
+const ENDS = {
+  soon: "2026-11-01T12:00:00Z",
+  middle: "2026-11-25T12:00:00Z",
+  late: "2026-12-25T12:00:00Z",
+};
+// deno-lint-ignore no-explicit-any
+const asWrite = (value: Stored) => value as any;
+
+Deno.test("O2-052: a stored purchase that turns out to be another product does not keep the new one out", async () => {
+  const rows: Stored[] = [stored("1", ENDS.late)];
+  const answer = await storeNewRight(
+    memoryTable(rows),
+    asWrite(stored("2", ENDS.middle)),
+    claim({ reference: "2", expiresAt: ENDS.middle }),
+    now,
+    () => {
+      // The store names another product: its row moves to that key.
+      rows[0].app_id = "jablab";
+      rows[0].product_id = "com.yulalab.jablab.individual.yearly";
+      return Promise.resolve({
+        ok: true,
+        granting: true,
+        appId: "jablab",
+        claim: claim({ reference: "1", productId: rows[0].product_id }),
+        trialRecorded: true,
+      });
+    },
+  );
+  assert(answer.ok && !answer.kept, "the new purchase is stored");
+  assert(
+    rows.map((r) => `${r.app_id}:${r.original_transaction_id}`).join() ===
+      "jablab:1,motion_plus:2",
+    `both rights: ${JSON.stringify(rows)}`,
+  );
+});
+
+Deno.test("O2-052: a purchase that took the row between the decision and the write is weighed too", async () => {
+  // Same state and end as the one decided about: only the reference differs.
+  const expiry: Record<string, string> = { "1": ENDS.soon, "3": ENDS.late };
+  const rows: Stored[] = [stored("1", ENDS.soon)];
+  const asked: string[] = [];
+  const answer = await storeNewRight(
+    memoryTable(rows, () => {
+      rows[0].original_transaction_id = "3";
+    }),
+    asWrite(stored("2", ENDS.middle)),
+    claim({ reference: "2", expiresAt: ENDS.middle }),
+    now,
+    (held) => {
+      const reference = held.original_transaction_id;
+      asked.push(reference);
+      rows[0].expires_at = expiry[reference];
+      return Promise.resolve({
+        ok: true,
+        granting: true,
+        appId: "motion_plus",
+        claim: claim({ reference, expiresAt: expiry[reference] }),
+        trialRecorded: true,
+      });
+    },
+  );
+  assert(answer.ok && answer.kept, "the longer one stays");
+  assert(asked.join() === "1,3", `both were asked about: ${asked}`);
+  assert(rows[0].original_transaction_id === "3", "nothing was overwritten");
 });
