@@ -184,3 +184,26 @@ jobs:
           [ -s "$RUNNER_TEMP/listed" ] || { echo "FAIL: the deno test line above was not recognised; update this step with it"; exit 1; }
           diff "$RUNNER_TEMP/listed" "$RUNNER_TEMP/present" || { echo "FAIL: '<' is listed but not in the repo, '>' is in the repo but never runs"; exit 1; }
           echo "OK: $(wc -l < "$RUNNER_TEMP/listed") Deno test files listed and present"
+
+  offline-tool-tests:
+    name: Çevrimdışı araç testleri (hasat kuralları, yerel yığın koşucusu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Harvest rig rules (offline)
+        # test_rig.py is left out: it needs OpenCV and NumPy, which CI does not install.
+        run: |
+          for t in d1_gate eligibility first_person_plural rig_provenance weak_active_tier; do
+            python3 "tools/harvest_rig/tests/test_$t.py"
+          done
+
+      - name: Local Supabase runner guards (recording shims, no stack)
+        run: bash tools/local_supabase/run_local_suite_test.sh
