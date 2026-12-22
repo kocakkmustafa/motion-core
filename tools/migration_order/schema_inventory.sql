@@ -29,7 +29,7 @@ lines as (
   select 'extension|' || e.extname || '|schema=' || e.extnamespace::regnamespace::text || ' version=' || e.extversion
     from pg_extension e
   union all
-  select 'relation|' || nspname || '.' || relname || '|kind=' || relkind || ' rls=' || relrowsecurity
+  select 'relation|' || nspname || '.' || relname || '|kind=' || relkind::text || ' rls=' || relrowsecurity
          || ' force_rls=' || relforcerowsecurity || ' owner=' || owner
     from rel
   union all
@@ -44,7 +44,7 @@ lines as (
          || case when a.attisdropped then '(dropped)' else a.attname end || '|'
          || format_type(a.atttypid, a.atttypmod) || ' notnull=' || a.attnotnull
          || ' default=' || coalesce(pg_get_expr(d.adbin, d.adrelid), '-')
-         || ' identity=' || a.attidentity || ' generated=' || a.attgenerated
+         || ' identity=' || a.attidentity::text || ' generated=' || a.attgenerated::text
          || ' collation=' || coalesce(nullif(a.attcollation, 0)::regcollation::text, '-')
     from rel r join pg_attribute a on a.attrelid = r.oid and a.attnum > 0
     left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
@@ -69,8 +69,8 @@ lines as (
   union all
   -- Function bodies are compared by md5 of their source (exact text).
   select 'function|' || ns.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')|'
-         || 'kind=' || p.prokind || ' returns=' || coalesce(pg_get_function_result(p.oid), '-')
-         || ' lang=' || l.lanname || ' secdef=' || p.prosecdef || ' volatile=' || p.provolatile
+         || 'kind=' || p.prokind::text || ' returns=' || coalesce(pg_get_function_result(p.oid), '-')
+         || ' lang=' || l.lanname || ' secdef=' || p.prosecdef || ' volatile=' || p.provolatile::text
          || ' strict=' || p.proisstrict || ' config=' || coalesce(array_to_string(p.proconfig, ','), '-')
          || ' owner=' || pg_get_userbyid(p.proowner) || ' src_md5=' || md5(coalesce(p.prosrc, ''))
     from pg_proc p join ns on ns.oid = p.pronamespace join pg_language l on l.oid = p.prolang
@@ -81,12 +81,12 @@ lines as (
     from pg_proc p join ns on ns.oid = p.pronamespace
   union all
   select 'trigger|' || ns.nspname || '.' || c.relname || '.' || t.tgname || '|' || pg_get_triggerdef(t.oid)
-         || ' enabled=' || t.tgenabled
+         || ' enabled=' || t.tgenabled::text
     from pg_trigger t join pg_class c on c.oid = t.tgrelid join ns on ns.oid = c.relnamespace
     where not t.tgisinternal
   union all
   select 'defacl|' || pg_get_userbyid(d.defaclrole) || ' ' || coalesce(d.defaclnamespace::regnamespace::text, '*')
-         || ' ' || d.defaclobjtype || '|' || array_to_string(array(select x::text from unnest(d.defaclacl) x order by 1), ',')
+         || ' ' || d.defaclobjtype::text || '|' || array_to_string(array(select x::text from unnest(d.defaclacl) x order by 1), ',')
     from pg_default_acl d
 )
 select l from lines order by l collate "C";
