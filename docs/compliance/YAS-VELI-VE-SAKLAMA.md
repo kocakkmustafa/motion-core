@@ -72,8 +72,10 @@ bağlıdır: yalnız tam `keep` değeri açar. **Durum: kapalı, canlıya uygula
 - **Hesap yolunda özet kalmaz:** ret, veli adresinin özetini ve bağlantı özetlerini
   aynı anda siler. Cihaz yolunda kayıttaki özet silinir, günlük `p:` sayacı bilerek
   kalır (yeni postayı durdurur) ve bakım işiyle en geç iki gün sonra gider.
-- Anahtar açılmadan yarım kalmış bir ret, aynı bağlantıyla silme olmadan tamamlanır;
-  bağlantısının süresi dolmuşsa bakım işi onu tamamlanmış ret yapar, hesap kalır.
+- Anahtar açılmadan yarım kalmış bir ret, anahtar açıldıktan sonra aynı bağlantıyla
+  silme olmadan tamamlanır. Bağlantısının süresi dolmuşsa kayıt `denied` ve kısıtlı
+  kalır; anahtar açıkken yeni istek almaz, kapalıyken bugünkü gibi alabilir. Bakım
+  işi bu kayda bilerek dokunmaz: o veliye "hesap silinir" denmişti.
 - **Bağlantı, postasının sözünü tutar:** "silinmez" diyen bağlantı (`kept-` ile
   başlar) ayar kapatılsa da hesabı silmez. "Silinir" diyen eski bağlantı da ayar
   açıkken silmez. `view` yanıtındaki `refusal` alanı (`kept` / `deleted`) sayfaya
@@ -81,8 +83,12 @@ bağlıdır: yalnız tam `keep` değeri açar. **Durum: kapalı, canlıya uygula
 - **Açmadan önce iki koşul:** veli sayfası "hesap silinir" sözünü bırakmış olmalı
   (site, `refusal` alanı) ve bakım işi zamanlanmış olmalı (cihaz reddinin 30 günü ve
   özetlerin silinmesi ona bağlıdır).
-- Cihaz onayı, kayıt sırasında çocuk 13 ya da üstüyse ve ülkesi yine onay istiyorsa
-  da sayılır (eskiden veliye ikinci kez sorulurdu).
+- Cihaz onayı, istek günü 13 yaşından küçük olup kayıt sırasında 13'ü geçmiş ve
+  ülkesi yine onay isteyen çocukta da sayılır (eskiden veliye ikinci kez sorulurdu).
+  Aynı cihazdaki daha büyük kardeş bu onayı kullanamaz: istek günü zaten 13
+  yaşındaydı. **Bilinen sınır:** aynı cihazdaki 13 yaşından küçük iki çocuk ayırt
+  edilemez, çünkü istek sırasında çocuğun adı ya da doğum tarihi alınmaz; onay bir
+  kez ve tek hesapta kullanılır.
 
 **Kullanılamayan bağlantı (O2-041):** bilinmeyen, bozuk, süresi dolmuş, yeni
 postayla değişmiş ya da kullanılmış bağlantı `view` ve `decide` için hep aynı

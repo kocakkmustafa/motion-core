@@ -8,11 +8,10 @@
 --     trigger). A `denied` row that still carries its link belongs to a denial
 --     whose account delete was cut off; it behaves as before.
 --   * The housekeeping also removes the keyed digest of the parent's address
---     from every row that no longer waits for an answer, finishes a cut off
---     denial whose link has run out (the account stays, restricted), and
---     counts the 30 days of a refused device request from the refusal.
---   * An approval given on the device is not lost when the child turns out to
---     be in the parental consent band (13 or older) at sign-up.
+--     from every row that no longer waits for an answer, and counts the 30
+--     days of a refused device request from the refusal.
+--   * An approval given on the device is not lost when the child turns 13
+--     between the request and the sign-up.
 --   * Two older functions get the search path pg_catalog, pg_temp.
 --
 -- It deletes no account and changes no row when it is applied. It gives no
@@ -115,8 +114,6 @@ end;
 $$;
 
 -- 3) The housekeeping: as in 20261222150000, plus
---    * a cut off denial whose link has run out: nobody could finish it any
---      more, and a new request could overwrite it. It becomes a finished one;
 --    * the two updates that remove parent_email_digest. That digest is needed
 --      only while a request waits for its answer. They run after the expiry,
 --      so one run is enough, and they also clean rows from before this
@@ -142,11 +139,6 @@ begin
   update public.motion_device_consents
     set status = 'expired', link_digest = null
     where status = 'pending' and expires_at < now();
-  get diagnostics v_rows = row_count; v_all := v_all + v_rows;
-  update public.motion_parental_consents
-    set token_digest = null, manage_digest = null
-    where status = 'denied' and token_digest is not null
-      and expires_at < now();
   get diagnostics v_rows = row_count; v_all := v_all + v_rows;
   update public.motion_parental_consents
     set parent_email_digest = null
@@ -176,8 +168,11 @@ end;
 $$;
 
 -- 4) The declaration at sign-up: as in 20261222150000, except that an approval
---    given on the device also counts in the band that needs one. Before, it
---    was used only under 13, and the parent was asked a second time.
+--    given on the device also counts for a child who was under 13 when the
+--    parent was asked and is 13 now. Before, it was lost, and the parent was
+--    asked a second time. An older brother or sister on the same device cannot
+--    use it: at the time of the request they were 13 or older already. (Two
+--    children under 13 on one device are not told apart, as before.)
 create or replace function public.motion_store_age_declaration(
   p_user_id uuid,
   p_birth_year_month text,
@@ -192,6 +187,7 @@ set search_path = ''
 as $$
 declare
   v_band text;
+  v_device_counts boolean;
   v_approved boolean := false;
 begin
   if p_birth_year_month !~ '^[0-9]{4}-(0[1-9]|1[0-2])$' then
@@ -200,8 +196,16 @@ begin
   v_band := public.motion_age_band(
     p_birth_year_month, upper(p_country), current_date
   );
-  -- The consume call has a side effect: it runs only in these two bands.
-  if v_band in ('blocked', 'parental_consent_required') then
+  -- One day of slack: the device decides by its own date, the row has UTC.
+  v_device_counts := v_band = 'blocked'
+    or (v_band not in ('teen', 'adult') and exists (
+      select 1 from public.motion_device_consents d
+        where d.device_token_digest
+                = encode(sha256(convert_to(p_device_token, 'UTF8')), 'hex')
+          and public.motion_age_band(p_birth_year_month, upper(p_country),
+                (d.created_at at time zone 'utc')::date - 1) = 'blocked'));
+  -- The consume call has a side effect: it runs only for these children.
+  if v_device_counts then
     v_approved := public.motion_consume_device_consent(
       p_user_id, p_device_token);
   end if;

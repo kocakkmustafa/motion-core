@@ -126,9 +126,11 @@ begin
           <> receipts_before then
       raise exception '% deleted an account', s;
     end if;
+    -- 04: a parent has decided; never 18, the candidates for deletion.
     if (select class from public.motion_unconsented_classes(pg_temp.uid(n)))
-       = '18' then
-      raise exception '% made the account a candidate for deletion', s;
+       is distinct from '04' then
+      raise exception '% : class %', s,
+        (select class from public.motion_unconsented_classes(pg_temp.uid(n)));
     end if;
   end loop;
 end;
@@ -247,8 +249,8 @@ begin
     raise exception 'the second run found work';
   end if;
 
-  -- A cut off denial: with an open link it waits for the parent, with a link
-  -- that ran out it becomes a finished refusal. The account stays.
+  -- A cut off denial is not finished here: with the switch off, its parent was
+  -- told that the account goes, so a new request may ask again, as before.
   for n in 16..17 loop
     perform pg_temp.signup(n, 174, null);
     insert into public.motion_parental_consents (user_id, status,
@@ -263,7 +265,7 @@ begin
           (manage_digest is null)::text, ', ' order by user_id)
         from public.motion_parental_consents
         where user_id in (pg_temp.uid(16), pg_temp.uid(17)))
-     is distinct from 'false false, true true'
+     is distinct from 'false false, false false'
      or not exists (select 1 from auth.users where id = pg_temp.uid(17)) then
     raise exception 'a cut off denial';
   end if;
@@ -287,20 +289,28 @@ begin
 end;
 $test$;
 
--- 5) An approval given on the device counts at 13 or older too, once, and only
--- an approval does. Without one the attempt is recorded as before.
+-- 5) An approval given on the device also counts for a child who turned 13
+-- after the request, once, and only an approval does. Without one the attempt
+-- is recorded as before. The sign-up runs on the first day of the next month: a
+-- child born 156 months ago is 13 then, and was 12 at every request so far.
 do $test$
 declare
   n integer;
+  body text := pg_get_functiondef('public.motion_store_age_declaration(uuid, text, text, text, text)'::regprocedure);
 begin
+  if strpos(body, 'current_date') = 0 then raise exception 'nothing to patch'; end if;
+  execute replace(body, 'current_date',
+    '(date_trunc(''month'', current_date) + interval ''1 month'')::date');
   perform pg_temp.device(repeat('p', 43), 'approved', 1);
   perform pg_temp.device(repeat('q', 43), 'denied', 1);
   perform pg_temp.device(repeat('r', 43), 'approved', 31);
   perform pg_temp.device(repeat('s', 43), 'approved', 1);
-  perform pg_temp.signup(20, 174, repeat('p', 43)); -- approved
-  perform pg_temp.signup(21, 174, repeat('p', 43)); -- used up
-  perform pg_temp.signup(22, 174, repeat('q', 43)); -- refused
-  perform pg_temp.signup(23, 174, repeat('r', 43)); -- too old
+  -- An older sibling comes first and must not get the younger one's approval.
+  perform pg_temp.signup(27, 174, repeat('p', 43));
+  perform pg_temp.signup(20, 156, repeat('p', 43)); -- approved
+  perform pg_temp.signup(21, 156, repeat('p', 43)); -- used up
+  perform pg_temp.signup(22, 156, repeat('q', 43)); -- refused
+  perform pg_temp.signup(23, 156, repeat('r', 43)); -- too old
   perform pg_temp.signup(24, 300, repeat('s', 43)); -- needs none
   set constraints all immediate;
   if public.motion_account_restricted(pg_temp.uid(20))
@@ -310,7 +320,7 @@ begin
         'approved device_token_email ' || md5(repeat('p', 43)) then
     raise exception 'the approval was lost';
   end if;
-  for n in 21..23 loop
+  foreach n in array array[21, 22, 23, 27] loop
     if not public.motion_account_restricted(pg_temp.uid(n))
        or exists (select 1 from public.motion_parental_consents
          where user_id = pg_temp.uid(n)) then
@@ -319,8 +329,8 @@ begin
   end loop;
   if (select string_agg(right(user_id::text, 2), ' ' order by user_id)
         from public.motion_parent_mail_attempts
-        where user_id in (select pg_temp.uid(g) from generate_series(20, 24) g))
-     is distinct from '21 22 23 24' then
+        where user_id in (select pg_temp.uid(g) from generate_series(20, 27) g))
+     is distinct from '21 22 23 24 27' then
     raise exception 'the record of the attempts';
   end if;
   if not exists (select 1 from public.motion_device_consents
@@ -328,6 +338,7 @@ begin
     raise exception 'an approval was used where none is needed';
   end if;
   -- Under 13 nothing changed: with an approval yes, without one no.
+  set constraints all deferred;
   perform pg_temp.signup(25, 132, repeat('s', 43));
   begin
     perform pg_temp.signup(26, 132, repeat('q', 43));
@@ -349,6 +360,13 @@ begin
     if has_function_privilege('anon', f, 'execute')
        or has_function_privilege('authenticated', f, 'execute') then
       raise exception 'a client may execute %', f;
+    end if;
+  end loop;
+  foreach f in array array[
+    'public.motion_consent_request_claim(uuid, text, text, text, text, timestamptz, integer)',
+    'public.motion_consent_housekeeping()'] loop
+    if not has_function_privilege('service_role', f, 'execute') then
+      raise exception 'the server may no longer execute %', f;
     end if;
   end loop;
   foreach f in array array['public.motion_account_restricted(uuid)',
