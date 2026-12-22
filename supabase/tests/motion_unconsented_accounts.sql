@@ -695,6 +695,33 @@ begin
 end;
 $test$;
 
+-- 6b) The real call by the server role is refused, not only the listed right.
+do $test$
+declare
+  f text;
+  m text;
+begin
+  foreach f in array array[
+    'motion_cleanup_approve(1, ''x'', ''{}''::jsonb)',
+    'motion_cleanup_begin(1, array[''x''], array[''x''], array[''x''], now(), now())',
+    'motion_cleanup_delete_one(1, array[''x''], ''x'')'] loop
+    begin
+      set local role service_role;
+      execute 'select public.' || f;
+      raise exception 'service_role could call %', f;
+    exception when insufficient_privilege then
+      get stacked diagnostics m = message_text;
+      if m <> 'permission denied for function ' || split_part(f, '(', 1) then
+        raise exception 'refused for another reason: %', m;
+      end if;
+    end;
+  end loop;
+  if current_user = 'service_role' then
+    raise exception 'the role was not given back';
+  end if;
+end;
+$test$;
+
 -- 7) A run. Only for this test, and rolled back: the right to execute.
 do $test$
 declare
