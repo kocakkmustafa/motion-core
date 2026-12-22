@@ -108,7 +108,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           # Sabit sürüm: 5 Kas 2026 yeşil koşunun sürümü. `stable` 3.50.0'a kaydı ve
           # `flutter analyze` deprecated-import bilgilerinde düşüyor (ZA-01, motion-core#18).
@@ -144,7 +144,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
         with:
           # Bkz. yukarıdaki not: 5 Kas 2026 yeşil koşunun sürümü.
           flutter-version: 3.47.9
