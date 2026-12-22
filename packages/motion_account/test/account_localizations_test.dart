@@ -93,6 +93,48 @@ void main() {
     }
   });
 
+  testWidgets('deletion text stays reachable at large text, small screen', (
+    tester,
+  ) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    for (final locale in MotionAccountLocalizations.supportedLocales) {
+      final strings = MotionAccountLocalizations(locale);
+      await tester.pumpWidget(
+        _app(
+          locale,
+          MotionAccountPage(
+            key: UniqueKey(),
+            account: _CatalogAccount(signedIn: true),
+            clearLocalData: (_) async {},
+          ),
+        ),
+      );
+      await tester.pump();
+      final delete = find.text(
+        strings.text(MotionAccountString.deleteMotionAccount),
+      );
+      await tester.ensureVisible(delete);
+      await tester.pumpAndSettle();
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      // No overflow error, and the last paragraph can be scrolled into view.
+      expect(tester.takeException(), isNull, reason: '$locale');
+      final last = find.text(
+        strings.text(MotionAccountString.deleteOtherDevices),
+      );
+      await tester.ensureVisible(last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(strings.text(MotionAccountString.cancel)));
+      await tester.pumpAndSettle();
+      expect(last, findsNothing, reason: '$locale');
+    }
+  });
+
   test('resolver keeps supported variants and English fallback', () {
     expect(
       MotionAccountLocalizations.localeFor(const Locale('es', 'MX')),

@@ -2,10 +2,11 @@
 
 ## Unreleased (O2-095-C1)
 
-Texts only, plus one additive option. No key, signature or behaviour changes.
+Texts, one additive option and one layout fix. No key or existing signature changes.
 
-- Additive: `MotionMembershipPage(appBenefit: null)`. A host may pass its own, already translated sentence about what its subscription opens. Without it the page shows the shared `guidedBenefit` text exactly as before. A host with its own membership page is not affected and shows its own text there.
+- Additive: `MotionMembershipPage(appBenefit: null)`. A host may pass its own, already translated sentence about what its subscription opens. Without it the page shows the shared `guidedBenefit` text exactly as before. Only a host that builds the page itself can pass it: the default pages opened by `MotionAccountPage` and `requireMotionPaidAccess` keep the shared text. A host with its own membership page is not affected; if that page reads `guidedBenefit`, the host replaces the text there.
 - `deleteExplanation` (14 languages) names the Yula Lab account and says that access ends in every Yula Lab app that uses it. The sentence about cancelling the store subscription is unchanged.
+- The deletion dialog now always scrolls when it does not fit (before only with `onManageSubscriptionInDeleteDialog`): at large text on a small screen the end of the text was cut off.
 - German consent texts say "zustimmen" (approve) instead of "bestätigen" (confirm) and name parents or guardians; the Arabic parent email label names the guardian too. Clearer words in `ageIntro` (Japanese, Korean) and `ageStoreMismatch` (Hindi).
 - Consumer tests that contain the old wording must be updated when their pin moves.
 

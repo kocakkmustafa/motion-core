@@ -39,7 +39,9 @@ class MotionMembershipPage extends StatefulWidget {
 
   /// What this app's own subscription opens, shown above its plans. The host
   /// passes text already in the user's language, without a price. Null (the
-  /// default) shows the shared [MotionAccountString.guidedBenefit] text.
+  /// default) shows the shared [MotionAccountString.guidedBenefit] text. Only a
+  /// host that builds this page itself can pass it; the pages opened by
+  /// `MotionAccountPage` and the paid-access gate keep the shared text.
   final String? appBenefit;
 
   @override

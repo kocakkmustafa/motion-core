@@ -1302,7 +1302,7 @@ Deno.test("every consent mail has all fourteen languages with the same placehold
   }
 });
 
-Deno.test("the device mail drafts are not switched on", () => {
+Deno.test("the device mail drafts are not switched on", async () => {
   const values = { link: "l", expiresAt: "d" };
   const english = deviceConsentEmail("en", values);
   assert(Object.keys(deviceConsentDrafts).length === 12, "twelve drafts");
@@ -1312,6 +1312,12 @@ Deno.test("the device mail drafts are not switched on", () => {
       sent.subject === english.subject && sent.text === english.text,
       `${locale} still gets the English mail`,
     );
+  }
+  // The same through the function itself, so a direct use of the drafts shows.
+  for (const locale of ["de", "fr"]) {
+    reset();
+    assert((await device({ locale })).status === 200, `${locale} mail sent`);
+    assert(mails[0].subject === english.subject, `${locale} English subject`);
   }
 });
 
