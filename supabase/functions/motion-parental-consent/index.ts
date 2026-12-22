@@ -69,8 +69,12 @@ const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,253}\.[^\s@]{2,63}$/;
 // The mail says what the switch does, and a link whose mail said "kept" keeps
 // that promise after the switch is off again: such a link starts with
 // KEPT_LINK, and only its digest is stored, so the mark cannot be changed.
-// A link that said "deleted" deletes nothing either once the switch is on.
-// Needs migration 20261222170000.
+// A link that said "deleted" deletes nothing either once the switch is on, and
+// a page that showed "kept" (the `refusal` of view, sent back with the
+// decision) is never made a liar by a switch that went off meanwhile.
+// Order: migration 20261222170000, this function everywhere, then the switch.
+// An older version of this function does not know KEPT_LINK: do not go back to
+// it while such a link is open (TOKEN_TTL_MS after the last one).
 const KEPT_LINK = "kept-";
 function keepsRefusedAccount(): boolean {
   return Deno.env.get("MOTION_CONSENT_REFUSAL") === "keep";
@@ -841,7 +845,8 @@ async function handleDecide(
   // `denied` is not an approval, and the row keeps no digest of the parent.
   // Otherwise the denial removes the teen account entirely: the Auth delete
   // cascades product rows and writes the anonymous deletion receipt.
-  const keep = keepsAfterRefusal(String(body.token));
+  const keep = keepsAfterRefusal(String(body.token)) ||
+    body.refusal === "kept";
   const decidedAt = new Date().toISOString();
   const take = admin
     .from("motion_parental_consents")
@@ -866,7 +871,7 @@ async function handleDecide(
   if (!taken || taken.length === 0) return deadLink();
   if (keep) {
     await recordDecision(admin, "denied");
-    return Response.json({ status: "denied" });
+    return Response.json({ status: "denied", refusal: "kept" });
   }
   let failure: { code?: string } | null;
   try {

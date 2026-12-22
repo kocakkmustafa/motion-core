@@ -860,9 +860,9 @@ Deno.test("fourteen locales fill both placeholders once", () => {
   );
 });
 
-// Legal pre-review Annex D (lawyer-approved TR/EN): after the decline
-// paragraph, every locale says deleting the account does not cancel a store
-// subscription and links the privacy page.
+// Legal pre-review Annex D: after the decline paragraph, every locale says
+// deleting the account does not cancel a store subscription and links the
+// privacy page. O2-056 added "neither declining"; that wording is ours.
 Deno.test("every locale says neither a refusal nor account deletion cancels a store subscription", () => {
   const approved: Record<string, string> = {
     en:
@@ -3766,6 +3766,23 @@ Deno.test("O2-056: a link keeps what its mail said after the switch is off again
   assert((await after.json()).refusal === "kept", "on: the page is told");
   await post({ action: "decide", token: other, decision: "deny" });
   assert(deleted.length === 0 && stored!.status === "denied", "kept too");
+
+  // The page showed "kept" and the switch goes off before the parent decides.
+  reset();
+  const open = await accountLink();
+  keepRefused();
+  const shown = (await (await post({ action: "view", token: open })).json())
+    .refusal;
+  assert(shown === "kept", "the page shows it");
+  Deno.env.delete("MOTION_CONSENT_REFUSAL");
+  const late = await post({
+    action: "decide",
+    token: open,
+    decision: "deny",
+    refusal: shown,
+  });
+  assert((await late.json()).refusal === "kept", "the answer says it too");
+  assert(deleted.length === 0 && stored!.status === "denied", "page kept");
 });
 
 Deno.test("O2-056: the mail says what a refusal does, in every language", async () => {
