@@ -18,16 +18,18 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(re.findall(r"^  (\w+: \w+)$", block, re.M),
                          ["contents: read", "actions: read"])
 
-    def test_the_remembered_step_runs_before_the_red_one(self):
-        name = re.search(r'^OUTAGE_STEP = "(.*)"$',
-                         (HERE / "watch.py").read_text(encoding="utf-8"),
-                         re.M).group(1)
+    def test_the_remembered_steps_run_before_the_red_one(self):
+        script = (HERE / "watch.py").read_text(encoding="utf-8")
+        ask, untold, mailed = (
+            re.search(rf'^{name}_STEP = "(.*)"$', script, re.M).group(1)
+            for name in ("ASK", "UNTOLD", "MAILED"))
         steps = re.findall(r"^      - name: (.*)\n(?:        id: .*\n)?"
                            r"(?:        if: (.*)\n)?", TEXT, re.M)
         self.assertEqual(steps, [
-            ("Ask the alarm", ""),
-            (name, "steps.ask.outputs.outage == 'true'"),
-            ("Nobody was told", "steps.ask.outputs.red == 'true'"),
+            (ask, ""),
+            (mailed, "steps.ask.outputs.mailed == 'true'"),
+            (untold, "steps.ask.outputs.untold == 'true'"),
+            ("Red once per outage", "steps.ask.outputs.red == 'true'"),
         ])
 
     def test_address_and_key_are_secrets(self):

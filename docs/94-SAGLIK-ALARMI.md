@@ -16,30 +16,30 @@ Kaynak: `supabase/functions/motion-health-alarm/index.ts`, `_shared/motion_healt
 | Giriş hizmeti yanıt vermiyor | Auth sağlık adresi iki denemede de yanıt vermedi | bir saat hatasız |
 | Çökme ve kullanım kayıtları yazılamıyor | son 24 saatte iki ayrı aralıkta `motion-observe` yazamadı | 24 saat hatasız |
 | Çökme raporları hata hizmetine ulaşmıyor | son 24 saatte iki ayrı aralıkta iletim başarısız; ya da kanal açıkken adres biçimi yanlış | 24 saat hatasız |
-| Günlük çökme raporu, kullanım sayacı ya da veli e-postası hakkı | o günün sayısı hakkın yüzde 80'ine ulaştı | UTC gün dönünce |
-| Veritabanı yanıt vermiyor ya da yazmıyor | durum okunamadı (iki deneme) ya da yazılamadı | sonraki sağlam denetim |
+| Günlük çökme raporu, kullanım sayacı ya da veli e-postası hakkı | o günün sayısı hakkın yüzde 80'ine ulaştı | UTC gün dönünce (sayı arada düşse de) |
+| Veritabanı yanıt vermiyor ya da yazmıyor | okuma ya da yazma iki denemede de başarısız | sonraki sağlam denetim |
 
 Tek bir on dakikalık aksama alarm değildir; günlük e-postada sayılır.
 
-**Kapsam dışı:** veritabanı boyutu ve barındırma planının kendi kotaları (yeni bir veritabanı işlevi ister; dolup yazmayı kesen veritabanı yine de "yazmıyor" diye bildirilir), mağaza hizmetleri, 429 oranı, veli e-postasının tek tek hataları.
+**Kapsam dışı:** veritabanı boyutu ve barındırma planının kendi kotaları (yeni bir veritabanı işlevi ister; dolup yazmayı kesen veritabanı yine de "yazmıyor" diye bildirilir), mağaza hizmetleri, 429 oranı, veli e-postasının tek tek hataları. Bir hak, UTC gün dönmeden önceki son denetimden sonra dolarsa bildirilmez; yeni günde sayaç zaten sıfırdır.
 
 ## Olay başına bir alarm
 - İstek sırasında hata olunca on dakikada en çok bir satır yazılır (`n:<kaynak>:<aralık>`), istek sayısı ne olursa olsun. İstek bunu beklemez. Satırda kişi, cihaz, adres yoktur.
 - Söylenen koşul `h:open:<koşul>` satırıyla tutulur. Satır varken ikinci e-posta gitmez; gidip gelen bir arıza tek olaydır.
 - Aynı anda gelen iki denetimden biri çalışır (`h:run` satırı). Beş dakikadan sık çağrı hiçbir şey yapmaz.
-- Veritabanı yokken durum tutulamaz. O zaman tekrarı bekçi önler: önceki çalışmanın kötü bittiğini `{"previous":"failed"}` ile söyler.
+- Veritabanı yokken durum tutulamaz. O zaman tekrarı bekçi önler: bu kesintinin e-postası gittiyse `{"previous":"store_down"}` der. Başka bir nedenle kötü biten çalışma (`failed`) kesinti e-postasını engellemez.
 
 ## Alarm susarsa
 | Ne susar | Kim fark eder |
 |---|---|
-| İşlev kapalı, silinmiş, ayarı eksik ya da yanıt vermiyor | bekçi kırmızı olur; GitHub hesabın sahibine e-posta yollar (olay başına bir kez) |
+| İşlev kapalı, silinmiş, ayarı eksik ya da yanıt vermiyor | bekçi kırmızı olur (art arda gelenlerin yalnız ilki); GitHub, zamanlama satırını son değiştiren kullanıcıya, onun bildirim ayarına göre e-posta yollar |
 | SMTP hesabı ya da alıcı e-postayı kabul etmiyor | işlev 503 `mail_failed` verir, aynı yoldan bekçi kırmızı olur |
 | Bekçinin zamanlaması durur (GitHub, 60 gün hareketsiz genel depoda durdurur) | günlük "Sağlık alarmı çalışıyor" e-postası gelmez (Türkiye saatiyle 08.00'den sonraki ilk denetim) |
 | Bekçi 3 saatten uzun durup yeniden başlar | ilk e-posta "ALARM SUSMUŞTU" diye aralığı yazar |
 | E-posta kabul edilir ama kutuya düşmez (istenmeyen klasörü, geri dönen ileti) | yalnız günlük e-postanın yokluğu gösterir |
 
 ## Alıcıya ulaşılamazsa
-Sunucu e-postayı kabul etmeden hiçbir şey "söylendi" sayılmaz. Sonraki denetim (30 dakika) aynı haberi yeniden yollar; başlayan uyarı, biten uyarı, günlük e-posta ve susma haberi için aynıdır. Bu arada bekçi kırmızıdır. Uyarı söylenemeden biterse yalnız günlük e-postadaki sayıda görünür. Günlüğe hata sınıfı, aşama ve yanıt kodu yazılır; adres yazılmaz.
+Sunucu e-postayı kabul etmeden hiçbir şey "söylendi" sayılmaz. Sonraki denetim (30 dakika) aynı haberi yeniden yollar; başlayan uyarı, biten uyarı, günlük e-posta ve susma haberi için aynıdır. İlk başarısız çalışma kırmızıdır, sonrakiler yeşil görünür: yeşil, düzeldi demek değildir. Uyarı söylenemeden biterse yalnız günlük e-postadaki sayıda görünür. Günlüğe hata sınıfı, aşama ve yanıt kodu yazılır; adres yazılmaz.
 
 Seyrek bir durum: e-posta kabul edilir ama durum yazılamazsa (`state_not_saved`) sonraki denetim aynı haberi ikinci kez yollayabilir.
 
@@ -53,7 +53,7 @@ Seyrek bir durum: e-posta kabul edilir ama durum yazılamazsa (`state_not_saved`
 | GitHub sırrı | `HEALTH_ALARM_URL`, `HEALTH_ALARM_KEY` | işlevin tam adresi ve aynı anahtar |
 | GitHub değişkeni | `HEALTH_ALARM_WATCH` | yalnız `on` bekçiyi çalıştırır |
 
-İşlev `verify_jwt` kapalı dağıtılır (`--no-verify-jwt`); kapı `x-health-alarm-key` başlığıdır.
+İşlevde `verify_jwt` kapalıdır (`supabase/config.toml`); kapı `x-health-alarm-key` başlığıdır.
 
 ## Kapatma
 `HEALTH_ALARM_WATCH` değişkenini sil (bekçi durur), sonra `MOTION_HEALTH_ALARM_MODE` sırrını sil (işlev ve notlar durur). Yalnız ikincisi silinirse bekçi bunu susma sayar ve kırmızı olur. `n:` ve `h:` ile başlayan satırlar kalabilir; kişiye bağlı değildir.

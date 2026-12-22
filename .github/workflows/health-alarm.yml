@@ -35,14 +35,19 @@ jobs:
           HEALTH_ALARM_URL: ${{ secrets.HEALTH_ALARM_URL }}
           HEALTH_ALARM_KEY: ${{ secrets.HEALTH_ALARM_KEY }}
           GITHUB_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: python3 -I tools/health_alarm/watch.py
 
-      # The next run reads this step: it ran = the outage was already told.
-      - name: Outage is open
-        if: steps.ask.outputs.outage == 'true'
+      # The next run reads which of these two steps ran (watch.py).
+      - name: Database outage was mailed
+        if: steps.ask.outputs.mailed == 'true'
+        run: echo "The database is down; the alarm has told its recipient."
+
+      - name: Nobody could be told
+        if: steps.ask.outputs.untold == 'true'
         run: echo "No proper check this time."
 
-      - name: Nobody was told
+      - name: Red once per outage
         if: steps.ask.outputs.red == 'true'
         run: |
           echo "The health alarm could not tell anybody. See docs/94-SAGLIK-ALARMI.md."

@@ -49,7 +49,7 @@ Deno.test("health alarm: quiet when healthy, one mail when requests failed and a
   mails.length = 0;
   try {
     const now = new Date();
-    assertEquals(await check(now, false, send), {
+    assertEquals(await check(now, "ok", send), {
       result: "ok",
       mail: "sent",
     }, "first check");
@@ -80,7 +80,7 @@ Deno.test("health alarm: quiet when healthy, one mail when requests failed and a
     // Past midnight UTC the counters of `now` are yesterday's.
     const sameDay = dayOf(later[0]) === dayOf(now);
     const results = await Promise.all(
-      later.map((at) => check(at, false, send)),
+      later.map((at) => check(at, "ok", send)),
     );
     assertEquals(
       results.map((r) => r.result).toSorted(),
@@ -109,7 +109,7 @@ Deno.test("health alarm: quiet when healthy, one mail when requests failed and a
     // Two hours later both are over, or the day has changed.
     const end = new Date(now.getTime() + 120 * 60_000);
     await rest(env, "DELETE", `${COUNTERS}?counter_key=eq.g:all`);
-    assertEquals((await check(end, false, send)).result, "ok", "over");
+    assertEquals((await check(end, "ok", send)).result, "ok", "over");
     assertEquals(mails[2].text.includes("DÜZELDİ"), true, "told");
     assertEquals(
       (await rows()).filter((row) => row.counter_key.startsWith("h:open:")),

@@ -8,6 +8,7 @@ import {
   type CheckResult,
   conditionsOf,
   type Mail,
+  type Previous,
   retry,
   TEXTS,
 } from "../_shared/motion_health_alarm.ts";
@@ -40,6 +41,8 @@ const db = {
   authDown: false,
   /** Answers this many calls with an error, then works again. */
   failNext: 0,
+  /** Fails only the call with this number, counted down. */
+  failAt: 0,
   /** Fails the calls whose method is in this set. */
   failMethods: new Set<string>(),
   calls: 0,
@@ -91,6 +94,7 @@ globalThis.fetch = (async (input: string | URL | Request, init = {}) => {
     db.failNext--;
     return new Response("", { status: 503 });
   }
+  if (--db.failAt === 0) return new Response("", { status: 503 });
   if (db.failMethods.has(method)) return new Response("", { status: 503 });
   const table = url.pathname.endsWith("/motion_consent_mail_counters")
     ? "consentMails"
@@ -139,11 +143,11 @@ const send = (mail: Mail) => {
 /** One check, `minutes` after the one before. Returns the new mails too. */
 async function after(
   minutes: number,
-  previousFailed = false,
+  previous: Previous = "ok",
 ): Promise<CheckResult & { subjects: string[] }> {
   now += minutes * MINUTE;
   const before = mails.length;
-  const done = await check(new Date(now), previousFailed, send);
+  const done = await check(new Date(now), previous, send);
   return { ...done, subjects: mails.slice(before).map((m) => m.subject) };
 }
 
@@ -180,6 +184,7 @@ async function fresh(first = true): Promise<void> {
     limiterDown: false,
     authDown: false,
     failNext: 0,
+    failAt: 0,
     failMethods: new Set(),
     calls: 0,
   });
@@ -302,7 +307,7 @@ Deno.test("two checks at the same time are one: only one mail goes out", async (
   db.limiterDown = true;
   now += 30 * MINUTE;
   const both = await Promise.all(
-    [1, 2, 3].map(() => check(new Date(now), false, send)),
+    [1, 2, 3].map(() => check(new Date(now), "ok", send)),
   );
   assertEquals(both.map((b) => b.result).toSorted(), [
     "ok",
@@ -339,6 +344,8 @@ Deno.test("quota: the alarm comes at 80 percent, once a day, for each of the thr
   setCount("g:crash", 800);
   assertEquals(await after(30), told(`Uyarı: ${TEXTS.quota_crash.title}`), "");
   assertEquals(mails[0].text.includes("Bugün: 800 / 1000."), true, "figures");
+  setCount("g:crash", 799);
+  assertEquals(await after(30), QUIET, "a returned slot does not end it");
   setCount("g:crash", 1000);
   assertEquals(await after(30), QUIET, "full: the same event");
   db.consentMails.push({ counter_key: `g:${day()}`, day: day(), count: 240 });
@@ -483,14 +490,14 @@ Deno.test("database down: told once, then the caller's word keeps it quiet", asy
     mail: "sent",
     subjects: ["Uyarı: Veritabanı yanıt vermiyor"],
   }, "first");
-  assertEquals(await after(30, true), {
+  assertEquals(await after(30, "store_down"), {
     result: "store_down",
     mail: "known",
     subjects: [],
   }, "the caller says it was told");
   db.down = false;
   assertEquals(
-    await after(30, true),
+    await after(30, "store_down"),
     told("Sağlık alarmı yeniden çalışıyor"),
     "it answers again",
   );
@@ -504,6 +511,24 @@ Deno.test("database down: a mail that does not go out then is an error, a single
   db.down = true;
   mailWorks = false;
   assertEquals((await after(30)).result, "mail_failed", "nobody told");
+  mailWorks = true;
+  assertEquals(
+    (await after(30, "failed")).subjects,
+    ["Uyarı: Veritabanı yanıt vermiyor"],
+    "another kind of failure does not hide it: told now",
+  );
+  // One failed call at any place of a check is no outage.
+  for (let place = 1; place <= 6; place++) {
+    await fresh();
+    now += 200 * MINUTE;
+    db.failAt = place;
+    assertEquals(
+      await after(0),
+      told("Sağlık alarmı yeniden çalışıyor"),
+      `call ${place}`,
+    );
+    assertEquals(db.failAt <= 0, true, `call ${place} was made`);
+  }
   // Reads work, writes do not: a full or read-only database.
   await fresh();
   db.failMethods.add("PATCH");

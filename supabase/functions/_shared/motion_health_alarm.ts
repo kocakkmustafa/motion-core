@@ -304,21 +304,27 @@ async function read(now: Date): Promise<Reading> {
   const [limiter, auth, notes, used, mails] = await Promise.all([
     works(limiterWorks),
     works(authWorks),
-    healthRest<Row[]>(
-      "GET",
-      `${COUNTERS}?select=counter_key,count&counter_key=like.n:*` +
-        `&day=in.(${yesterday},${today})&count=gt.${bucket - 144}` +
-        `&order=count.desc`,
+    twice(() =>
+      healthRest<Row[]>(
+        "GET",
+        `${COUNTERS}?select=counter_key,count&counter_key=like.n:*` +
+          `&day=in.(${yesterday},${today})&count=gt.${bucket - 144}` +
+          `&order=count.desc`,
+      )
     ),
-    healthRest<Row[]>(
-      "GET",
-      `${COUNTERS}?select=counter_key,count&day=eq.${today}` +
-        `&counter_key=in.("g:all","g:crash")`,
+    twice(() =>
+      healthRest<Row[]>(
+        "GET",
+        `${COUNTERS}?select=counter_key,count&day=eq.${today}` +
+          `&counter_key=in.("g:all","g:crash")`,
+      )
     ),
-    healthRest<Row[]>(
-      "GET",
-      `motion_consent_mail_counters?select=counter_key,count` +
-        `&day=eq.${today}&counter_key=eq.g:${today}`,
+    twice(() =>
+      healthRest<Row[]>(
+        "GET",
+        `motion_consent_mail_counters?select=counter_key,count` +
+          `&day=eq.${today}&counter_key=eq.g:${today}`,
+      )
     ),
   ]);
   const failing = new Set<HealthSource>();
@@ -376,19 +382,23 @@ const stateRow = (key: string, count: number) => ({
   count,
 });
 
+/** Runs a call that may safely run twice, and once more when it fails. */
+async function twice<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, retry.pauseMs));
+    return await work();
+  }
+}
+
 async function readState(): Promise<Map<string, number>> {
-  const get = () =>
+  const rows = await twice(() =>
     healthRest<Row[]>(
       "GET",
       `${COUNTERS}?select=counter_key,count&day=eq.${STATE_DAY}`,
-    );
-  let rows: Row[];
-  try {
-    rows = await get();
-  } catch {
-    await new Promise((resolve) => setTimeout(resolve, retry.pauseMs));
-    rows = await get();
-  }
+    )
+  );
   return new Map(rows.map((row) => [row.counter_key, row.count]));
 }
 
@@ -438,6 +448,8 @@ function signDue(now: Date): number {
 
 // -------------------------------------------------------------------- check
 
+export type Previous = "ok" | "failed" | "store_down";
+
 export type CheckResult =
   | { result: "ok"; mail: "none" | "sent" }
   | { result: "too_soon"; mail: "none" }
@@ -450,12 +462,13 @@ export type CheckResult =
 
 /**
  * One check. `send` answers true only when the mail server accepted the mail.
- * `previousFailed`: the caller got no proper check last time and that was
- * already told.
+ * `previous`: how the last call ended for the caller. "store_down": this
+ * recipient was already mailed that the database is down, so it is not told
+ * again. "failed": no proper check for another reason; hides nothing.
  */
 export async function check(
   now: Date,
-  previousFailed: boolean,
+  previous: Previous,
   send: (mail: Mail) => Promise<boolean>,
 ): Promise<CheckResult> {
   const minute = Math.floor(now.getTime() / MINUTE);
@@ -464,26 +477,36 @@ export async function check(
   let silentSince: number | null;
   try {
     state = await readState();
-    const previous = state.get("h:run");
+    const last = state.get("h:run");
     if (
-      previous !== undefined && minute >= previous &&
-      minute - previous < MIN_INTERVAL_MINUTES
+      last !== undefined && minute >= last &&
+      minute - last < MIN_INTERVAL_MINUTES
     ) return { result: "too_soon", mail: "none" };
     silentSince = state.get("h:gap") ?? null;
     if (
-      silentSince === null && previous !== undefined &&
-      minute - previous > SILENCE_MINUTES
+      silentSince === null && last !== undefined &&
+      minute - last > SILENCE_MINUTES
     ) {
       // Written before the turn is taken, so it is not lost with a lost mail.
-      await addCounterRows([stateRow("h:gap", previous)]);
-      silentSince = previous;
+      await twice(() => addCounterRows([stateRow("h:gap", last)]));
+      silentSince = last;
     }
-    if (!await takeTurn(previous, minute)) {
+    let taken: boolean;
+    try {
+      taken = await takeTurn(last, minute);
+    } catch {
+      // The answer may be lost and the write done: look before trying again.
+      taken = (await readState()).get("h:run") === minute ||
+        await takeTurn(last, minute);
+    }
+    if (!taken) {
       return { result: "too_soon", mail: "none" };
     }
     reading = await read(now);
   } catch {
-    if (previousFailed) return { result: "store_down", mail: "known" };
+    if (previous === "store_down") {
+      return { result: "store_down", mail: "known" };
+    }
     return await send(storeDownMail(now))
       ? { result: "store_down", mail: "sent" }
       : { result: "mail_failed" };
@@ -493,12 +516,21 @@ export async function check(
     CONDITIONS.filter((id) => state.has(`h:open:${id}`)),
   );
   const holds = conditionsOf(reading, open);
+  // A quota that was told stays told until its UTC day is over, also when a
+  // returned slot takes the number below the mark again.
+  for (const { id } of reading.quotas) {
+    const opened = state.get(`h:open:${id}`);
+    if (
+      opened !== undefined && !holds.includes(id) &&
+      dayOf(new Date(opened * MINUTE)) === dayOf(now)
+    ) holds.push(id);
+  }
   const news: News = {
     begun: holds.filter((id) => !open.has(id)),
     ended: [...open].filter((id) => !holds.includes(id)),
     going: holds.filter((id) => open.has(id)),
     silentSince,
-    recovered: previousFailed,
+    recovered: previous !== "ok",
     sign: (state.get("h:sign") ?? 0) < signDue(now),
   };
   const mail = mailOf(news, reading, now);

@@ -12,7 +12,7 @@ import {
 // (_shared/motion_health_alarm.ts). Who is told, what raises an alarm and what
 // happens when nobody can be told: docs/94-SAGLIK-ALARMI.md.
 //
-// POST {"previous": "ok" | "failed"} with the header x-health-alarm-key.
+// POST {"previous": "ok" | "failed" | "store_down"} with the header x-health-alarm-key.
 // No bearer token (verify_jwt = false): the caller has no account.
 //
 // Switched off until MOTION_HEALTH_ALARM_MODE is "on". The one recipient is
@@ -64,7 +64,9 @@ Deno.serve(async (request: Request) => {
   } catch {
     // answered below
   }
-  if (previous !== "ok" && previous !== "failed") {
+  if (
+    previous !== "ok" && previous !== "failed" && previous !== "store_down"
+  ) {
     return answer({ error: "invalid_request" }, 400);
   }
   for (const name of ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]) {
@@ -89,7 +91,7 @@ Deno.serve(async (request: Request) => {
     }));
     return false;
   };
-  const done = await check(new Date(), previous === "failed", send);
+  const done = await check(new Date(), previous, send);
   if (done.result === "mail_failed" || done.result === "state_not_saved") {
     return answer({ error: done.result }, 503);
   }

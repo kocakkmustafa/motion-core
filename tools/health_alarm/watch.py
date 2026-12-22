@@ -6,12 +6,15 @@ it still runs when the database, the functions or the mail account do not
 (O2-099, docs/94-SAGLIK-ALARMI.md). The alarm function mails its recipient.
 This script only answers one question: could anybody be told?
 
-  outage  no proper check this time (the database is down, or nobody was told).
-          The workflow remembers it as a step that ran; the next run reads that
-          step, so no store is needed.
-  red     nobody was told, and this is the first run of the outage. The run
-          fails and GitHub mails the owner. Later runs of the same outage stay
-          green: one alarm per event here too.
+  untold  nobody was told. The first such run in a row fails (red) and GitHub
+          mails the user who last changed the schedule. Later ones stay green:
+          one alarm per event here too.
+  mailed  the function told its recipient that the database is down, and that
+          still goes on. The next call says so, so it is not told twice.
+
+These are two facts, not one: an outage that was mailed must not hide that
+later nobody can be told, and the other way round. The workflow remembers each
+as a step that ran; the next run reads those steps, so no store is needed.
 
 The address and the key come from the environment and are never printed; only
 fixed words are.
@@ -20,10 +23,14 @@ import http.client
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 
-OUTAGE_STEP = "Outage is open"
+ASK_STEP = "Ask the alarm"
+UNTOLD_STEP = "Nobody could be told"
+MAILED_STEP = "Database outage was mailed"
+PAUSE_SECONDS = 5
 TIMEOUT_SECONDS = 100
 API = "https://api.github.com"
 
@@ -39,9 +46,9 @@ def _open(request, timeout):
     return urllib.request.build_opener(NoRedirect).open(request, timeout=timeout)
 
 
-def ask(url, key, previous_failed, opener=_open):
+def ask(url, key, previous, opener=_open):
     """One call. Returns the answer's fixed word, or None without an answer."""
-    body = json.dumps({"previous": "failed" if previous_failed else "ok"})
+    body = json.dumps({"previous": previous})
     try:
         request = urllib.request.Request(
             url,
@@ -66,36 +73,45 @@ def ask(url, key, previous_failed, opener=_open):
         return None
 
 
-# word -> (somebody was told or there is nothing to tell, outage)
+# word -> somebody was told, or there was nothing to tell
 WORDS = {
-    "ok": (True, False),
-    "too_soon": (True, False),
-    "store_down": (True, True),
-    "mail_failed": (False, True),
-    "state_not_saved": (True, False),
-    "health_alarm_off": (False, True),
-    "not_configured": (False, True),
-    "unauthorized": (False, True),
-    "invalid_request": (False, True),
-    "method_not_allowed": (False, True),
+    "ok": True,
+    "too_soon": True,
+    "store_down": True,
+    "mail_failed": False,
+    "state_not_saved": True,
+    "health_alarm_off": False,
+    "not_configured": False,
+    "unauthorized": False,
+    "invalid_request": False,
+    "method_not_allowed": False,
 }
 
 
-def decide(url, key, previous_failed, opener=_open):
-    """Returns (word for the log, outage, red)."""
-    word = ask(url, key, previous_failed, opener)
+def decide(url, key, untold, mailed, opener=_open):
+    """The two facts of the last run -> (word for the log, untold, mailed)."""
+    previous = "store_down" if mailed else "failed" if untold else "ok"
+    word = ask(url, key, previous, opener)
+    if word == "too_soon":
+        # Another check ran just now and nothing new is known.
+        return word, untold, mailed
     if word is None:
+        time.sleep(PAUSE_SECONDS)
         # Once more. If the first call arrived after all, the second is told
         # "too_soon": then nobody knows whether the mail went out.
-        word = ask(url, key, previous_failed, opener)
+        word = ask(url, key, previous, opener)
         if word is None or word == "too_soon":
-            return "no_answer", True, not previous_failed
-    told, outage = WORDS[word]
-    return word, outage, not told and not previous_failed
+            return "no_answer", True, mailed
+    if word == "store_down":
+        return word, False, True
+    if WORDS[word]:
+        return word, False, False
+    # "mail_failed" means the database answered, or its outage was not mailed.
+    return word, True, mailed and word != "mail_failed"
 
 
-def previous_failed(repository, workflow, token, opener=_open):
-    """Did the last finished run leave an open outage? Unknown means no."""
+def last_run(repository, branch, workflow, token, opener=_open):
+    """The two facts (untold, mailed) of the last real run. Unknown is no."""
 
     def get(path):
         request = urllib.request.Request(
@@ -113,37 +129,59 @@ def previous_failed(repository, workflow, token, opener=_open):
             f"actions/workflows/{workflow}/runs?status=completed&per_page=20"
         )["workflow_runs"]
         for run in runs:
-            # A run that was skipped or cancelled says nothing.
-            if run["conclusion"] not in ("success", "failure"):
+            # Only this repository's own runs on its main branch: a pull
+            # request could bring a changed copy of the workflow.
+            if (
+                run["conclusion"] not in ("success", "failure")
+                or run["event"] not in ("schedule", "workflow_dispatch")
+                or run["head_branch"] != branch
+                or run["head_repository"]["full_name"] != repository
+            ):
                 continue
             jobs = get(f"actions/runs/{int(run['id'])}/jobs")["jobs"]
-            return any(
-                step["name"] == OUTAGE_STEP and step["conclusion"] == "success"
+            ran = {
+                step["name"]
+                for job in jobs
+                for step in job.get("steps", [])
+                if step["conclusion"] in ("success", "failure")
+            }
+            asked = any(
+                step["name"] == ASK_STEP and step["conclusion"] == "success"
                 for job in jobs
                 for step in job.get("steps", [])
             )
+            if asked:
+                return UNTOLD_STEP in ran, MAILED_STEP in ran
+            # It never got as far as asking: it says nothing.
     except (OSError, ValueError, KeyError, TypeError,
             http.client.HTTPException):
         pass
-    return False
+    return False, False
 
 
 def main(env=os.environ, opener=_open):
     url = env.get("HEALTH_ALARM_URL", "")
     key = env.get("HEALTH_ALARM_KEY", "")
-    before = previous_failed(
+    before = last_run(
         env.get("GITHUB_REPOSITORY", ""),
+        env.get("DEFAULT_BRANCH", ""),
         "health-alarm.yml",
         env.get("GITHUB_TOKEN", ""),
         opener,
     )
     if not url.startswith("https://") or not key:
-        word, outage, red = "watch_not_configured", True, not before
+        word, untold, mailed = "watch_not_configured", True, before[1]
     else:
-        word, outage, red = decide(url, key, before, opener)
-    print(f"health alarm: {word}; outage: {outage}; before: {before}")
+        word, untold, mailed = decide(url, key, *before, opener)
+    facts = {
+        "untold": untold,
+        "mailed": mailed,
+        "red": untold and not before[0],
+    }
+    print(f"health alarm: {word}; {facts}; before: {before}")
     with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-        output.write(f"outage={str(outage).lower()}\nred={str(red).lower()}\n")
+        for name, value in facts.items():
+            output.write(f"{name}={str(value).lower()}\n")
     return 0
 
 
