@@ -417,7 +417,16 @@ begin
   ) then
     raise exception 'a 31 day old device row survived';
   end if;
-  update public.motion_device_consents set created_at = now() - interval '31 days';
+  -- A refusal counts from the day it was given (O2-056), the rest from the
+  -- request: only the refusal is left, and it goes 30 days later.
+  update public.motion_device_consents set created_at = now() - interval '31 days',
+    decided_at = case when status = 'denied' then now() - interval '29 days' end;
+  perform public.motion_purge_unconsented_accounts();
+  if (select string_agg(status, ' ') from public.motion_device_consents)
+       is distinct from 'denied' then
+    raise exception 'after 30 days only the later refusal may be left';
+  end if;
+  update public.motion_device_consents set decided_at = now() - interval '31 days';
   perform public.motion_purge_unconsented_accounts();
   select count(*) into n from public.motion_device_consents;
   if n <> 0 then raise exception 'pending/denied rows survived 30 days: %', n; end if;

@@ -304,7 +304,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const resendable = row !== null &&
       row.status === "pending" &&
       Date.parse(String(row.requested_at)) <= Date.now() - 10 * 60_000;
-    const claimable = row === null || row.status === "denied" ||
+    // O2-056: a denial whose link is gone is final; one with a link is not.
+    const claimable = row === null ||
+      (row.status === "denied" && row.token_digest !== null) ||
       row.status === "expired" || resendable;
     if (claimable && todayCount < body.p_day_limit) {
       const fresh = {
@@ -328,6 +330,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     if (row === null) return Response.json("gone");
     if (row.status === "approved") return Response.json("approved");
     if (row.status === "withdrawn") return Response.json("withdrawn");
+    if (row.status === "denied" && row.token_digest === null) {
+      return Response.json("denied");
+    }
     if (
       row.status === "pending" && !resendable
     ) return Response.json("too_soon");
@@ -525,6 +530,7 @@ function reset() {
   Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
   Deno.env.delete("MOTION_CONSENT_DIGEST_KEY");
   Deno.env.delete("MOTION_CONSENT_DIGEST_KEY_PREVIOUS");
+  Deno.env.delete("MOTION_CONSENT_REFUSAL");
   counterFaults = 0;
   authCalls = 0;
 }
@@ -826,40 +832,44 @@ Deno.test("fourteen locales fill both placeholders once", () => {
   assert(consentLocales.length === 14, "fourteen locales");
   for (const locale of consentLocales) {
     const filled = consentEmail(locale, {
-      link: "L{expiresAt}",
+      link: "L{expiresAt}{refusal}",
       expiresAt: "D",
-    });
+    }, "kept");
     assert(
-      filled.text.includes("L{expiresAt}"),
+      filled.text.includes("L{expiresAt}{refusal}"),
       `${locale} link inserted once`,
     );
     assert(!/\{link\}/.test(filled.text), `${locale} link placeholder`);
     assert(filled.text.includes("D"), `${locale} expiry`);
   }
   assert(
-    consentEmail("es-MX", { link: "l", expiresAt: "d" }).subject ===
-      consentEmail("es-419", { link: "l", expiresAt: "d" }).subject,
+    consentEmail("es-MX", { link: "l", expiresAt: "d" }, "kept").subject ===
+      consentEmail("es-419", { link: "l", expiresAt: "d" }, "kept").subject,
     "es variant",
   );
   assert(
-    consentEmail("xx", { link: "l", expiresAt: "d" }).subject ===
-      consentEmail("en", { link: "l", expiresAt: "d" }).subject,
+    consentEmail("xx", { link: "l", expiresAt: "d" }, "kept").subject ===
+      consentEmail("en", { link: "l", expiresAt: "d" }, "kept").subject,
     "fallback",
   );
 });
 
-// Legal pre-review Annex D (lawyer-approved TR/EN): after the decline
-// paragraph, every locale says deleting the account does not cancel a store
-// subscription and links the privacy page.
-Deno.test("every locale says account deletion does not cancel a store subscription", () => {
+// Legal pre-review Annex D: after the decline paragraph, every locale says
+// deleting the account does not cancel a store subscription and links the
+// privacy page. O2-056 added "neither declining"; that wording is ours.
+Deno.test("every locale says neither a refusal nor account deletion cancels a store subscription", () => {
   const approved: Record<string, string> = {
     en:
-      "The teen may have bought a subscription through the store's family controls (e.g. Ask to Buy, Google Play parental approval). Deleting the account does not cancel it; you can manage it in the Apple or Google account. Details: https://yulalab.com/privacy/motion",
+      "The teen may have bought a subscription through the store's family controls (e.g. Ask to Buy, Google Play parental approval). Neither declining nor deleting the account cancels it; you can manage it in the Apple or Google account. Details: https://yulalab.com/privacy/motion",
     tr:
-      "Genç, mağazanın aile denetimleriyle (ör. Satın Almak İçin Sor, Google Play ebeveyn onayı) abonelik almış olabilir. Hesabın silinmesi bu aboneliği iptal etmez; aboneliği Apple veya Google hesabından yönetebilirsiniz. Ayrıntılar: https://yulalab.com/privacy/motion",
+      "Genç, mağazanın aile denetimleriyle (ör. Satın Almak İçin Sor, Google Play ebeveyn onayı) abonelik almış olabilir. Ne ret ne de hesabın silinmesi bu aboneliği iptal eder; aboneliği Apple veya Google hesabından yönetebilirsiniz. Ayrıntılar: https://yulalab.com/privacy/motion",
   };
   for (const locale of consentLocales) {
-    const paragraphs = consentEmail(locale, { link: "L", expiresAt: "D" })
+    const paragraphs = consentEmail(
+      locale,
+      { link: "L", expiresAt: "D" },
+      "kept",
+    )
       .text.split("\n\n");
     const note = paragraphs.at(-2)!;
     assert(
@@ -1319,7 +1329,7 @@ Deno.test("the device mail is neutral and falls back to English", () => {
 Deno.test("every consent mail has all fourteen languages with the same placeholders", () => {
   const raw = { link: "{link}", expiresAt: "{expiresAt}" };
   const account = Object.fromEntries(
-    consentLocales.map((locale) => [locale, consentEmail(locale, raw)]),
+    consentLocales.map((locale) => [locale, consentEmail(locale, raw, "kept")]),
   );
   const written = Object.fromEntries(
     deviceConsentLocales.map((locale) => [
@@ -2436,6 +2446,7 @@ Deno.test("OST-053: every claim answer maps to the old error names and gives the
   const cases: [string, number, string][] = [
     ["approved", 409, "already_approved"],
     ["withdrawn", 409, "already_decided"],
+    ["denied", 409, "already_decided"],
     ["too_soon", 429, "too_soon"],
     ["daily_limit", 429, "daily_limit"],
     ["gone", 503, "server_unavailable"],
@@ -3487,6 +3498,312 @@ Deno.test("O2-056: another person's address passes and gets the mail as typed", 
       `${label}: the address as typed`,
     );
   }
+});
+
+// O2-056, decision 18: MOTION_CONSENT_REFUSAL=keep. Off (unset) is what every
+// test above runs with.
+function keepRefused() {
+  Deno.env.set("MOTION_CONSENT_REFUSAL", "keep");
+}
+
+Deno.test("O2-056: a kept refusal deletes nothing, restricts at once and keeps no digest", async () => {
+  reset();
+  keepRefused();
+  const token = await accountLink();
+  assert(stored!.parent_email_digest !== null, "pending: the digest is there");
+  const deny = await post({ action: "decide", token, decision: "deny" });
+  assert(deny.status === 200, `status ${deny.status}`);
+  assert((await deny.json()).status === "denied", "same answer as before");
+  assert(deleted.length === 0 && stored !== null, "the account stays");
+  assert(stored!.status === "denied", "denied is not an approval");
+  assert(typeof stored!.decided_at === "string", "the day of the refusal");
+  for (const key of ["token_digest", "manage_digest", "parent_email_digest"]) {
+    assert(stored![key] === null, `${key} is gone`);
+  }
+  assert(
+    JSON.stringify(decisions) ===
+      JSON.stringify([{ status: "denied", method: "email_link" }]),
+    "one anonymous trace",
+  );
+  const after = JSON.stringify(stored);
+  await expectDeadLink("used by a kept refusal", token);
+  assert(JSON.stringify(stored) === after, "the used link changes nothing");
+});
+
+Deno.test("O2-056: only the exact value keeps the account; anything else is off", async () => {
+  for (const value of [null, "", "KEEP", "true", "1", "delete"]) {
+    reset();
+    if (value !== null) Deno.env.set("MOTION_CONSENT_REFUSAL", value);
+    const token = await accountLink();
+    const deny = await post({ action: "decide", token, decision: "deny" });
+    assert(deny.status === 200, `${value}: status ${deny.status}`);
+    assert(deleted.length === 1, `${value}: deletes as before`);
+    assert(
+      mails[0].text.includes("If you decline, the account is deleted."),
+      `${value}: the mail says so`,
+    );
+  }
+});
+
+Deno.test("O2-056: a kept refusal is final: no new request, no mail, no slot", async () => {
+  reset();
+  keepRefused();
+  const token = await accountLink();
+  await post({ action: "decide", token, decision: "deny" });
+  stored = { ...stored!, decided_at: ago(60 * 24), requests_day: "2000-01-01" };
+  const row = JSON.stringify(stored);
+  for (const on of [true, false]) {
+    if (!on) Deno.env.delete("MOTION_CONSENT_REFUSAL");
+    const again = await post(REQUEST, "teen-token");
+    assert(again.status === 409, `${on}: status ${again.status}`);
+    assert((await again.json()).error === "already_decided", `${on}: error`);
+    assert(JSON.stringify(stored) === row, `${on}: the refusal stays`);
+    assert(
+      mails.length === 1 && globalCount() === 1,
+      `${on}: no mail, no slot`,
+    );
+  }
+});
+
+Deno.test("O2-056: a refusal that lands during a new request wins", async () => {
+  reset();
+  keepRefused();
+  const token = await accountLink();
+  stored = { ...stored!, requested_at: ago(11) };
+  // The parent refuses with the first link after the row was read for a resend.
+  onSlot = () => {
+    onSlot = undefined;
+    stored = {
+      ...stored!,
+      status: "denied",
+      decided_at: ago(0),
+      token_digest: null,
+      manage_digest: null,
+      parent_email_digest: null,
+    };
+  };
+  const again = await post(REQUEST, "teen-token");
+  assert(again.status === 409, `status ${again.status}`);
+  assert((await again.json()).error === "already_decided", "error");
+  assert(stored!.status === "denied", "the refusal stays");
+  assert(mails.length === 1 && globalCount() === 1, "no mail, slot back");
+  await expectDeadLink("after the refusal", token);
+});
+
+Deno.test("O2-056: a kept refusal that cannot be stored is 503 and the link still works", async () => {
+  reset();
+  keepRefused();
+  const token = await accountLink();
+  const before = JSON.stringify(stored);
+  patchFaults = 1;
+  const failed = await post({ action: "decide", token, decision: "deny" });
+  assert(failed.status === 503, `status ${failed.status}`);
+  assert(JSON.stringify(stored) === before, "nothing changed");
+  const again = await post({ action: "decide", token, decision: "deny" });
+  assert(again.status === 200, `again ${again.status}`);
+  assert(stored!.status === "denied" && deleted.length === 0, "kept");
+});
+
+Deno.test("O2-056: a denial left unfinished before the switch is finished without a deletion", async () => {
+  reset();
+  const token = await accountLink();
+  stored = { ...stored!, status: "denied", decided_at: ago(20) };
+  keepRefused();
+  const request = await post(REQUEST, "teen-token");
+  assert(request.status === 409, `request ${request.status}`);
+  const approve = await post({ action: "decide", token, decision: "approve" });
+  assert(approve.status === 410, "no approval out of a denial");
+  const deny = await post({ action: "decide", token, decision: "deny" });
+  assert(deny.status === 200, `deny ${deny.status}`);
+  assert(deleted.length === 0, "nothing deleted");
+  assert(stored!.token_digest === null, "finished");
+});
+
+Deno.test("O2-056: a withdrawal deletes nothing, in both positions", async () => {
+  for (const on of [false, true]) {
+    reset();
+    if (on) keepRefused();
+    const token = await accountLink();
+    await post({ action: "decide", token, decision: "approve" });
+    const back = await post({ action: "withdraw", token });
+    assert(back.status === 200, `${on}: status ${back.status}`);
+    assert(stored!.status === "withdrawn", `${on}: withdrawn`);
+    assert(deleted.length === 0, `${on}: the account stays`);
+  }
+});
+
+Deno.test("O2-056: the device can read a kept refusal again; it stays final", async () => {
+  reset();
+  keepRefused();
+  const token = await deviceLinkToken();
+  await post({ action: "decide", token, decision: "deny" });
+  for (const time of ["first", "second"]) {
+    const read = await post({ action: "status", deviceToken: DEVICE });
+    assert((await read.json()).status === "denied", `${time} read`);
+  }
+  assert(deviceRows.length === 1, "the 30 day clock removes it");
+  assert(deviceRows[0].parent_email_digest === null, "no parent digest");
+  const restart = await device();
+  assert(restart.status === 409, `restart ${restart.status}`);
+});
+
+// Per language: refusal kept, refusal deleted, what an ignored mail means.
+const REFUSAL_WORDS: Record<string, [string, string, string]> = {
+  "en": [
+    "If you decline, the account stays limited; this does not delete the account.",
+    "If you decline, the account is deleted.",
+    "an account that is not approved stays limited.",
+  ],
+  "tr": [
+    "Reddedersen hesap kısıtlı kalır; hesap bununla silinmez.",
+    "Reddedersen hesap silinir.",
+    "onaylanmayan hesap kısıtlı kalır.",
+  ],
+  "es-419": [
+    "Si rechazas, la cuenta sigue limitada; esto no elimina la cuenta.",
+    "Si rechazas, la cuenta se elimina.",
+    "una cuenta sin aprobar sigue limitada.",
+  ],
+  "pt-BR": [
+    "Se você recusar, a conta continua limitada; isso não exclui a conta.",
+    "Se você recusar, a conta será excluída.",
+    "uma conta não aprovada continua limitada.",
+  ],
+  "de": [
+    "Wenn du ablehnst, bleibt das Konto eingeschränkt; gelöscht wird es dadurch nicht.",
+    "Wenn du ablehnst, wird das Konto gelöscht.",
+    "Ein Konto ohne deine Zustimmung bleibt eingeschränkt.",
+  ],
+  "fr": [
+    "Si tu refuses, le compte reste limité ; cela ne supprime pas le compte.",
+    "Si tu refuses, le compte est supprimé.",
+    "un compte non approuvé reste limité.",
+  ],
+  "ja": [
+    "拒否した場合、アカウントは制限されたままになります。拒否によってアカウントが削除されることはありません。",
+    "拒否した場合、アカウントは削除されます。",
+    "承認されていないアカウントは制限されたままになります。",
+  ],
+  "ar": [
+    "إذا رفضت، يبقى الحساب مقيّدًا؛ ولا يؤدي الرفض إلى حذف الحساب.",
+    "إذا رفضت، يُحذف الحساب.",
+    "يبقى الحساب غير المُوافَق عليه مقيّدًا.",
+  ],
+  "it": [
+    "Se rifiuti, l'account resta limitato; il rifiuto non elimina l'account.",
+    "Se rifiuti, l'account viene eliminato.",
+    "un account non approvato resta limitato.",
+  ],
+  "ko": [
+    "거절하면 계정은 제한된 상태로 유지되며, 거절만으로 계정이 삭제되지는 않습니다.",
+    "거절하면 계정이 삭제됩니다.",
+    "승인되지 않은 계정은 제한된 상태로 유지됩니다.",
+  ],
+  "id": [
+    "Jika Anda menolak, akun tetap dibatasi; penolakan tidak menghapus akun.",
+    "Jika Anda menolak, akun akan dihapus.",
+    "akun yang belum disetujui tetap dibatasi.",
+  ],
+  "pl": [
+    "Jeśli odrzucisz, konto pozostanie ograniczone; odmowa nie usuwa konta.",
+    "Jeśli odrzucisz, konto zostanie usunięte.",
+    "niezatwierdzone konto pozostaje ograniczone.",
+  ],
+  "hi": [
+    "अस्वीकार करने पर खाता सीमित रहेगा; इससे खाता मिटाया नहीं जाता।",
+    "अस्वीकार करने पर खाता मिटा दिया जाएगा।",
+    "बिना स्वीकृति वाला खाता सीमित रहता है।",
+  ],
+  "zh-Hans": [
+    "如果你拒绝，该账户将继续受限；拒绝不会删除该账户。",
+    "如果你拒绝，该账户将被删除。",
+    "未获批准的账户将继续受限。",
+  ],
+};
+
+Deno.test("O2-056: the approved refusal words of every language stand in the mail", () => {
+  assert(Object.keys(REFUSAL_WORDS).length === 14, "fourteen languages");
+  for (const locale of consentLocales) {
+    const [kept, gone, ignored] = REFUSAL_WORDS[locale];
+    const values = { link: "L", expiresAt: "D" };
+    for (
+      const [mode, yes, no] of [["kept", kept, gone], ["deleted", gone, kept]]
+    ) {
+      const part = consentEmail(locale, values, mode as "kept" | "deleted")
+        .text.split("\n\n").at(-3)!;
+      assert(part.startsWith(yes), `${locale} ${mode}`);
+      assert(!part.includes(no), `${locale} ${mode}: not the other one`);
+      assert(part.endsWith(ignored), `${locale} ${mode}: stays limited`);
+    }
+  }
+});
+
+Deno.test("O2-056: a link keeps what its mail said after the switch is off again", async () => {
+  reset();
+  keepRefused();
+  const token = await accountLink();
+  Deno.env.delete("MOTION_CONSENT_REFUSAL");
+  const view = await post({ action: "view", token });
+  assert((await view.json()).refusal === "kept", "the page is told");
+  const deny = await post({ action: "decide", token, decision: "deny" });
+  assert(deny.status === 200, `status ${deny.status}`);
+  assert(deleted.length === 0 && stored!.status === "denied", "kept");
+  assert(stored!.token_digest === null, "finished");
+
+  // The other direction: "deleted" was said, the switch is on: nothing goes.
+  reset();
+  const other = await accountLink();
+  const before = await post({ action: "view", token: other });
+  assert((await before.json()).refusal === "deleted", "off: the page is told");
+  keepRefused();
+  const after = await post({ action: "view", token: other });
+  assert((await after.json()).refusal === "kept", "on: the page is told");
+  await post({ action: "decide", token: other, decision: "deny" });
+  assert(deleted.length === 0 && stored!.status === "denied", "kept too");
+
+  // The page showed "kept" and the switch goes off before the parent decides.
+  reset();
+  const open = await accountLink();
+  keepRefused();
+  const shown = (await (await post({ action: "view", token: open })).json())
+    .refusal;
+  assert(shown === "kept", "the page shows it");
+  Deno.env.delete("MOTION_CONSENT_REFUSAL");
+  const late = await post({
+    action: "decide",
+    token: open,
+    decision: "deny",
+    refusal: shown,
+  });
+  assert((await late.json()).refusal === "kept", "the answer says it too");
+  assert(deleted.length === 0 && stored!.status === "denied", "page kept");
+});
+
+Deno.test("O2-056: the mail says what a refusal does, in every language", async () => {
+  const values = { link: "L", expiresAt: "D" };
+  const seen = new Set<string>();
+  for (const locale of consentLocales) {
+    const kept = consentEmail(locale, values, "kept").text.split("\n\n");
+    const gone = consentEmail(locale, values, "deleted").text.split("\n\n");
+    assert(kept.length === gone.length, `${locale} paragraphs`);
+    const differs = kept.flatMap((part, i) => part === gone[i] ? [] : [i]);
+    assert(
+      differs.length === 1 && differs[0] === kept.length - 3,
+      `${locale}: only the refusal sentence differs`,
+    );
+    assert(!/[{}]/.test(kept.join("") + gone.join("")), `${locale} filled`);
+    seen.add(kept.at(-3)!);
+  }
+  assert(seen.size === 14, "each language has its own sentence");
+  reset();
+  keepRefused();
+  await accountLink();
+  assert(
+    mails[0].text.includes(
+      "If you decline, the account stays limited; this does not delete the account.",
+    ),
+    "the sent mail follows the switch",
+  );
 });
 
 Deno.test({

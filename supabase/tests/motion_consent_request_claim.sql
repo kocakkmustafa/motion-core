@@ -128,11 +128,13 @@ begin
     raise exception 'a refused claim changed the withdrawn row: %', to_jsonb(r);
   end if;
 
-  -- Denied and expired rows can be claimed again.
+  -- An expired row, and a denial whose account delete was cut off (its link is
+  -- still there), can be claimed again. A finished denial can not (O2-056).
   delete from public.motion_parental_consents where user_id = teen;
   insert into public.motion_parental_consents
     (user_id, status, parent_email_digest, token_digest, expires_at)
-    values (teen, 'denied', repeat('p', 64), null, now() + interval '1 day');
+    values (teen, 'denied', repeat('p', 64), third_token,
+            now() + interval '1 day');
   if public.motion_consent_request_claim(
        teen, repeat('q', 64), first_token, first_token, 'en',
        now() + interval '7 days', 5) <> 'ok' then
@@ -145,6 +147,18 @@ begin
        now() + interval '7 days', 5) <> 'ok' then
     raise exception 'expired row was not claimable';
   end if;
+  delete from public.motion_parental_consents where user_id = teen;
+  insert into public.motion_parental_consents
+    (user_id, status, expires_at) values (teen, 'denied', now());
+  if public.motion_consent_request_claim(
+       teen, repeat('q', 64), first_token, first_token, 'en',
+       now() + interval '7 days', 5) <> 'denied' then
+    raise exception 'a finished denial was claimed';
+  end if;
+  delete from public.motion_parental_consents where user_id = teen;
+  perform public.motion_consent_request_claim(
+    teen, repeat('q', 64), second_token, second_token, 'en',
+    now() + interval '7 days', 5);
 
   -- Unclaim: only the still pending row with that very link digest changes.
   select to_jsonb(c) into prev
