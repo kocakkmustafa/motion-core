@@ -37,16 +37,25 @@ class SupabasePurchaseServerAdapter implements ServerAdapter {
           'verificationData': evidence.verificationData,
           if (evidence.transactionId != null)
             'transactionId': evidence.transactionId,
+          if (evidence.restoreRequested != null)
+            'restoreRequested': evidence.restoreRequested,
         },
       );
     } on FunctionsHttpException catch (error) {
       final details = error.details;
       if (error.status == 409 &&
           details is Map &&
-          details['error'] == 'purchase_account_conflict' &&
+          (details['error'] == 'purchase_account_conflict' ||
+              details['error'] == 'purchase_restore_required') &&
           supabase.auth.currentUser?.id == userId &&
           identical(supabase.auth.currentSession, initiatingSession) &&
           supabase.auth.currentSession?.accessToken == token) {
+        if (details['error'] == 'purchase_restore_required') {
+          throw MotionPurchaseRestoreRequired(
+            details: details,
+            reasonPhrase: error.reasonPhrase,
+          );
+        }
         throw MotionPurchaseAccountConflict(
           details: details,
           reasonPhrase: error.reasonPhrase,

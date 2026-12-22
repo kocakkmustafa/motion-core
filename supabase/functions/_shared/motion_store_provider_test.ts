@@ -3,6 +3,7 @@ import {
   Environment,
 } from "npm:@apple/app-store-server-library@3.1.0";
 import {
+  appleClaims,
   appleStatusWithFallback,
   isAppleTransactionNotFound,
   lookupApplePurchase,
@@ -870,5 +871,40 @@ Deno.test("a hold or revoked pending Play purchase is not acknowledged", async (
         }
       },
     );
+  }
+});
+
+Deno.test("O2-048: an App Store purchase carries the environment that confirmed it", async () => {
+  // The verifier stands for Apple's signature check, which needs Apple's keys.
+  const transaction = {
+    originalTransactionId: "2000000000000048",
+    productId: "com.yulalab.ostinato.individual.monthly",
+    appAccountToken: "11111111-1111-4111-8111-111111111111",
+    expiresDate: Date.parse("2027-01-25T12:00:00Z"),
+  };
+  const verifier = {
+    verifyAndDecodeTransaction: () => Promise.resolve(transaction),
+    verifyAndDecodeRenewalInfo: () => Promise.reject(Error("not needed")),
+  };
+  const data = [{
+    lastTransactions: [{
+      status: 1,
+      originalTransactionId: transaction.originalTransactionId,
+      signedTransactionInfo: "signed",
+    }],
+  }];
+  for (
+    const [environment, test] of [
+      [Environment.PRODUCTION, false],
+      [Environment.SANDBOX, true],
+      [Environment.XCODE, true],
+    ] as const
+  ) {
+    const claims = await appleClaims(data, environment, "ostinato", verifier);
+    if (
+      claims.length !== 1 || claims[0].testPurchase !== test ||
+      claims[0].state !== "active" ||
+      claims[0].reference !== transaction.originalTransactionId
+    ) throw Error(`${environment}: ${JSON.stringify(claims)}`);
   }
 });

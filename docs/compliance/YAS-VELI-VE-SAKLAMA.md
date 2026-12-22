@@ -341,11 +341,58 @@ Mağaza aboneliği mağaza hesabınındır, Motion hesabının değil. Ostinato'
   okunamıyorsa satır iptal EDİLMEZ (değişmez, alarm); yalnız mağazanın açık
   reddi iptal eder.
 
+- **Yalnız istek üzerine (O2-052, kurucu kararı 2026-12-22):** 2.0'dan başlayarak
+  hak, yalnız kişi "Satın alımları geri yükle" düğmesine basınca geçer. Uygulama
+  her satın alma isteğinde `restoreRequested: true|false` gönderir; mağazanın
+  kendiliğinden ilettiği olay (`false`) hakkı taşıyacaksa sunucu yazmaz ve
+  `409 purchase_restore_required` döner, işlem uygulamada bitirilmez ve düğmeyle
+  geri yüklenebilir kalır. Taşınacak erişim kalmamışsa (bitmiş, iade edilmiş ya
+  da ödemesi askıda) düğme istenmez: sunucu bitmiş durumu söyler, satır yazmaz;
+  uygulama işlemi bitirir ve aynı plan yeniden alınabilir. Hak zaten bu hesaptaysa düğme gerekmez. Alanı
+  göndermeyen eski sürümler bugünkü yanıtı alır ve yeni kodu hiç görmez. İşaret
+  uygulamanın beyanıdır, kanıt değildir: göndermeyen ya da uyduran bir istek eski
+  sürümün aldığından fazlasını alamaz, yukarıdaki bütün kurallar yine geçerlidir.
+
 **Riskler:** makbuz 3 yıl sonra düşer; o zaman yeni bir geri yükleme `403`
 olur (aktarılmış satır korunur). Mağaza jetonunu/işlem kimliğini bilen kişi,
 sahibi silinmiş bir aboneliği kendi hesabına alabilir: Apple'da işlem kimliği ve
 Google'da satın alma jetonu sahibe özeldir ama bir sır değildir (H-2 kuralının
 doğası; kayıt sunucuda tutulur).
+
+## Deneme (test) satın alması gerçek hak değildir (O2-048, OST-084, karar 28)
+
+Apple sandbox ve Google Play test satın alması ödemesizdir ama mağaza onu gerçek
+gibi doğrular ve yeniler. Ortamı her mağaza yanıtı söyler; sunucu bunu satın alma,
+geri yükleme, yenileme, iade ve bildirimde her seferinde yeniden okur
+(`_shared/motion_test_purchase.ts`). Bu yüzden veritabanında ayrı bir iz tutulmaz.
+- Süren bir inceleme izni (`motion_store_review_access`, en çok 90 gün) olmayan
+  hesapta deneme satın alması hak vermez: `403 purchase_not_verified`, satır
+  yazılmaz. Var olan bir satır sonraki mağaza sorgusunda kapanır.
+- İzni olan hesapta satın alma akışı çalışır; hak en geç izinle birlikte biter.
+- Deneme satın alması ücretli bir hakkın yerine geçmez ve Motion+ ücretsiz deneme
+  defterine yazılmaz.
+- İnceleme izni okunamazsa karar verilmez (`503`), satır değişmez.
+
+**Sonuç:** mağaza incelemecisi ve test eden kişi, izni olan hesapla girmelidir;
+izinsiz bir hesapta deneme satın alması bilerek başarısız görünür.
+
+## Aynı ürünün iki satın alması (O2-052)
+
+Bir hesabın aynı üründeki satın almaları tek satırı paylaşır
+(`_shared/motion_purchase_order.ts`). Satırda başka bir satın alma varsa mağazaya
+önce o sorulur; kayıtlı durum eski olabilir. Sonra sıra şudur:
+- Hak veren satın alma, ödemesi askıda olandan; o da bitmiş olandan önce gelir.
+- İkisi de hak veriyorsa gerçek olan denemeden, yenilenen iptal edilmişten önce
+  gelir; eşitse bitişi geç olan kalır.
+- Deneme satın alması, ödemesi askıda olan gerçek bir hakkın da yerine geçmez.
+- Mağaza kayıtlı olan için yanıt veremezse, hak veren yeni bir gerçek satın alma
+  yine yazılır: yeni ödeyen kişi başka bir satın almanın yanıtını beklemez. İptal
+  edilmiş ve daha erken biten bir satın alma ise kayıtlı olanın yerine geçmez.
+
+Yanıt gönderilen satın almayı anlatır, eskisi gibi. **Sınır:** tek satır iki süren
+aboneliği birden tutamaz; geride kalan, kalan bittiğinde "Satın alımları geri
+yükle" ile geri gelir. Apple yanıtında yenilemenin kapatıldığı ayrıca okunmaz;
+orada bitiş tarihi belirler.
 
 ## Silme makbuzu okuması: bilinçli anon erişim (OST-060)
 

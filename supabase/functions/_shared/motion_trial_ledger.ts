@@ -14,14 +14,15 @@ export interface LedgerTable {
 /**
  * Records a store-verified Motion+ free-trial purchase for the account. The
  * first record wins (later ones are ignored). Returns false only when the
- * write failed; non-trial or non-Motion+ claims need no record.
+ * write failed; non-trial or non-Motion+ claims need no record. A test purchase
+ * (O2-048) leaves none: it must not use up the account's real trial.
  */
 export async function recordMotionPlusTrial(
   admin: LedgerTable,
   userId: string,
   claim: ProviderVerifiedPurchase,
 ): Promise<boolean> {
-  if (!claim.freeTrial) return true;
+  if (!claim.freeTrial || claim.testPurchase) return true;
   const scope = purchaseScope(
     claim.store,
     claim.originatingAppId,

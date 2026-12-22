@@ -12,6 +12,7 @@ import {
   type StoreLookup,
 } from "./motion_store_provider.ts";
 import { INCOMPLETE_VERIFICATION } from "./motion_membership_ttl.ts";
+import { admitPurchase } from "./motion_test_purchase.ts";
 import { recordMotionPlusTrial } from "./motion_trial_ledger.ts";
 import {
   accountMarkerMismatch,
@@ -79,8 +80,13 @@ function asLookup(answer: StoreVerifierAnswer): StoreLookup {
 
 /** The minimal admin-client surface this module writes through. */
 export interface EntitlementTable {
-  // deno-lint-ignore no-explicit-any
-  from(table: "motion_entitlements" | "motion_trial_ledger"): any;
+  from(
+    table:
+      | "motion_entitlements"
+      | "motion_trial_ledger"
+      | "motion_store_review_access",
+    // deno-lint-ignore no-explicit-any
+  ): any;
   /** Present on the real admin client; used by the Ostinato restore only. */
   rpc?: MarkerRpc["rpc"];
 }
@@ -162,9 +168,15 @@ export async function refreshStoredEntitlement(
   // The store returned purchases but not this one (its own item may have been
   // dropped by the scope filter): that is not a confirmed absence.
   if (matching.length === 0 && claims.length > 0) return unknown();
-  if (matching.length === 0) {
-    // A provider-confirmed missing transaction must not retain an older
-    // active row until its original expiry or be retried every refresh.
+  // O2-048: a test purchase counts only within a running review grant.
+  const admission = matching.length === 0
+    ? null
+    : await admitPurchase(admin, matching[0], row.user_id, now);
+  if (admission?.kind === "unavailable") return fail("membership_unavailable");
+  if (admission?.kind !== "admitted") {
+    // A provider-confirmed missing transaction (or a test purchase without a
+    // grant) must not retain an older active row until its original expiry or
+    // be retried every refresh.
     if (!await updateRow(admin, row, revoked)) {
       return fail("membership_unavailable");
     }
@@ -176,8 +188,9 @@ export async function refreshStoredEntitlement(
       trialRecorded: true,
     };
   }
+  const claim = admission.purchase;
   let verified = await entitlementWriteFromProvider(
-    matching[0],
+    claim,
     row.user_id,
     now,
   );
@@ -188,17 +201,17 @@ export async function refreshStoredEntitlement(
   // Motion+ rows never reach this branch: their mismatch revokes, as before.
   if (
     !verified && row.app_id === "ostinato" &&
-    isOstinatoRestoreScope(matching[0]) &&
-    await accountMarkerMismatch(matching[0], row.user_id)
+    isOstinatoRestoreScope(claim) &&
+    await accountMarkerMismatch(claim, row.user_id)
   ) {
     const deleted = await markerAccountDeleted(
       admin,
       row.store,
-      matching[0].accountMarker,
+      claim.accountMarker,
     );
     if (deleted === "error") return fail("membership_unavailable");
     if (deleted !== "deleted") return unknown();
-    verified = await restoreWrite(matching[0], row.user_id, now);
+    verified = await restoreWrite(claim, row.user_id, now);
   }
   if (!verified) {
     // Account token mismatch or unsupported product is an explicit denial.
@@ -219,7 +232,7 @@ export async function refreshStoredEntitlement(
   const trialRecorded = await recordMotionPlusTrial(
     admin,
     row.user_id,
-    matching[0],
+    claim,
   );
   const values = trialRecorded
     ? { ...verified }
@@ -232,7 +245,7 @@ export async function refreshStoredEntitlement(
     granting: (verified.state === "active" || verified.state === "grace") &&
       new Date(verified.expires_at) > now,
     appId: verified.app_id,
-    claim: matching[0],
+    claim,
     trialRecorded,
   };
 }
