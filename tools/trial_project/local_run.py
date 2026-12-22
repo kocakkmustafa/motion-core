@@ -118,6 +118,7 @@ def run(out_dir: Path) -> None:
     suite("reset")
     db = Local()
     with FakeProvider(REF, db.provider) as provider, tempfile.TemporaryDirectory() as scratch:
+        provider.auth.update(source.sign_in_settings())  # as a person entered them
         env = {**CLEAN, target.TARGET_ENV: REF, target.EXPECTED_ENV: REF, target.FORBIDDEN_ENV: LIVE,
                target.API_ENV: provider.base, people.PASSWORD_ENV: PASSWORD}
 

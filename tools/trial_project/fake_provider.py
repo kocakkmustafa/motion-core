@@ -101,8 +101,8 @@ class FakeProvider:
                     self.secrets.pop(item, None)
             return (201 if method == "POST" else 200), None
         if tail == "/config/auth":
-            if method == "PATCH":
-                self.auth.update(json.loads(body))
+            if method != "GET":  # the token of the guide may not write them
+                return 403, {"message": "no", "missing_permissions": ["project_admin_write"]}
             return 200, self.auth
         return 404, {"message": "not found"}
 

@@ -5,8 +5,8 @@
   trial_project.py check                   target and present state (reads only)
   trial_project.py list --out FILE         writes the list of tables, functions and
                                            rights of a LOCAL database
-  trial_project.py install --list FILE     migrations, functions, sign-in settings;
-                                           every switch off; then the read-back
+  trial_project.py install --list FILE     migrations and functions, every switch
+                                           off; then the read-back
   trial_project.py readback --list FILE    compares the project with the list
   trial_project.py seed ROW... [--load-people N]    made-up accounts
   trial_project.py unseed                  removes the made-up accounts
@@ -158,6 +158,16 @@ def read_list(path: str, files: list[source.Migration]) -> list[str]:
     return lines[1:]
 
 
+def sign_in_open(api: Api) -> list[str]:
+    """Sign-in settings that differ from supabase/config.toml. Only read: writing
+    them needs a permission that can also pause and delete the project, so a
+    person enters them in the provider's panel."""
+    def same(value: Any) -> Any:  # a list of addresses has no order
+        return sorted(value.replace(",", " ").split()) if isinstance(value, str) else value
+    now = api.read("/config/auth")
+    return [name for name, value in source.sign_in_settings().items() if same(now.get(name)) != same(value)]
+
+
 def difference(title: str, want: set, have: set) -> list[str]:
     return ([f"{title}: missing: {x}" for x in sorted(want - have)]
             + [f"{title}: not expected: {x}" for x in sorted(have - want)])
@@ -187,6 +197,8 @@ def check(api: Api) -> None:
     say(f"migrations applied: {len(applied(api, now))}, public tables: {now['relations']}, "
         f"public functions: {now['functions']}, made-up accounts: {now['made_up_accounts']}, "
         f"other accounts: {now['other_accounts']}, deployed functions: {len(api.read('/functions'))}")
+    for name in sign_in_open(api):
+        say(f"open, a person enters it in the panel: {name} = {source.sign_in_settings()[name]}")
 
 
 def make_list(api: Api, out: str) -> None:
@@ -228,8 +240,6 @@ def install(api: Api, list_path: str) -> int:
     for f in functions:
         api.deploy(f.slug, f.metadata, f.files)
         say(f"deployed {f.slug}")
-    api.write("PATCH", "/config/auth", source.sign_in_settings())
-    say("sign-in settings written")
     return readback(api, list_path)
 
 
@@ -256,9 +266,8 @@ def readback(api: Api, list_path: str) -> int:
     if state(api)["has_cron"]:
         jobs = api.rows("select jobname from cron.job where active order by jobname")
         found += [f"schedule: is running: {j['jobname']}" for j in jobs]
-    auth = api.read("/config/auth")
-    found += [f"sign-in setting differs: {name}" for name, value in source.sign_in_settings().items()
-              if auth.get(name) != value]
+    found += [f"sign-in setting differs: {name} (a person enters it in the panel)"
+              for name in sign_in_open(api)]
     for line in found:
         say(f"DIFFERENT  {line}")
     say(f"compared: {len(files)} migrations, {len(expected)} schema lines, "
@@ -334,14 +343,13 @@ def empty(api: Api, yes: bool, other_accounts: int) -> None:
     if names:
         api.write("DELETE", "/secrets", names)
     api.execute(HISTORY + DROP_OBJECTS)
-    api.write("PATCH", "/config/auth", {"uri_allow_list": ""})
     now = state(api)
     left = [now[k] for k in ("relations", "functions", "made_up_accounts", "other_accounts")]
     left += [len(applied(api, now)), len(api.read("/functions")),
              sum(s["name"].startswith("MOTION_") for s in api.read("/secrets"))]
     if any(left):
         raise Failure(f"something is left: {left}")
-    say("OK: the project is empty; it can be installed again")
+    say("OK: the project is empty; it can be installed again. The sign-in settings stay")
 
 
 def main(argv: list[str] | None = None) -> int:

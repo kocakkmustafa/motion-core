@@ -149,7 +149,10 @@ class Api:
     def _reason(self, error: urllib.error.HTTPError) -> str:
         """The provider's own message, short, one line, without token and ref."""
         try:
-            message = json.loads(error.read(4000)).get("message", "")
+            answer = json.loads(error.read(4000))
+            message = answer.get("message", "")
+            if answer.get("missing_permissions"):  # names, on status 403
+                message = f"{message} (missing: {json.dumps(answer['missing_permissions'])})"
         except (ValueError, AttributeError, OSError):
             return ""
         if not isinstance(message, str) or not message:

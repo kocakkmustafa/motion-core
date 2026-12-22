@@ -3,6 +3,7 @@
   "settings": {
     "MOTION_PLUS_TRIAL_OFFER": { "kind": "switch", "on": ["on"], "rows": ["O2-049"] },
     "MOTION_PURCHASE_AGE_RULE": { "kind": "switch", "on": ["on"], "rows": ["O2-049"] },
+    "MOTION_CONSENT_REFUSAL": { "kind": "switch", "on": ["keep"], "rows": ["O2-045"] },
     "MOTION_OSTINATO_PROGRESS_MODE": { "kind": "switch", "on": ["read", "on"], "rows": ["O2-090", "O2-102", "O2-106"] },
     "MOTION_OBSERVE_MODE": { "kind": "switch", "on": ["crash", "all"], "rows": ["O2-106"] },
     "MOTION_RECOMMENDED_MIN_VERSIONS": { "kind": "plain", "rows": [] },

@@ -128,7 +128,8 @@ def unlisted_settings(all_functions: list[Function]) -> list[str]:
 
 
 def sign_in_settings(root: Path = ROOT) -> dict[str, object]:
-    """The sign-in settings that the apps need, from supabase/config.toml. Only
+    """The sign-in settings that the apps need, from supabase/config.toml, to
+    compare with; the kit does not write them. Only
     the return addresses of the apps, not the ones of a local web server."""
     auth = config(root)["auth"]
     addresses = [a for a in auth["additional_redirect_urls"] if not a.startswith("http")]

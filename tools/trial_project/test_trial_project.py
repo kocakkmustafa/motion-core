@@ -63,6 +63,8 @@ class KitTest(unittest.TestCase):
     def setUp(self) -> None:
         self.db = Database()
         self.provider = FakeProvider(TRIAL, self.db)
+        # A person enters the sign-in settings in the panel before the installation.
+        self.provider.auth.update(source.sign_in_settings())
         self.provider.__enter__()
         self.addCleanup(self.provider.__exit__)
         self.env = {target.TARGET_ENV: TRIAL, target.EXPECTED_ENV: TRIAL,
@@ -131,6 +133,11 @@ class KitTest(unittest.TestCase):
                     self.assertEqual(self.provider.writes(), [])
                     self.assertNotIn(LIVE, out)
 
+    def test_a_missing_permission_is_named(self) -> None:
+        api = target.Api.from_environment(self.env)
+        with self.assertRaisesRegex(target.Failure, "missing.*project_admin_write"):
+            api.write("PATCH", "/config/auth", {})
+
     def test_a_list_that_cannot_be_read_is_refused(self) -> None:
         for status in (302, 401, 403, 500):
             with self.subTest(status):
@@ -148,9 +155,30 @@ class KitTest(unittest.TestCase):
         questions = [n for n in writes if n not in proven]
         # What is not proven directly before is a question of the kit (SELECT).
         self.assertTrue(all(log[n][1].endswith("/database/query") for n in questions))
-        # Default rights, migrations, functions, sign-in settings; and the first
-        # question of the installation and of the read-back.
-        self.assertEqual(len(proven), 1 + len(source.migrations()) + len(source.functions()) + 1 + 2)
+        # Default rights, migrations, functions; and the first question of the
+        # installation and of the read-back.
+        self.assertEqual(len(proven), 1 + len(source.migrations()) + len(source.functions()) + 2)
+
+    def test_the_sign_in_settings_are_only_read(self) -> None:
+        # Writing them needs a permission that can also delete the project.
+        self.provider.auth["uri_allow_list"] = ""
+        code, out = self.run_kit("check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("open, a person enters it in the panel: uri_allow_list", out)
+        code, out = self.run_kit("install", "--list", self.list)
+        self.assertEqual(code, 1, out)
+        self.assertIn("sign-in setting differs: uri_allow_list", out)
+        self.provider.auth.update(source.sign_in_settings())
+        typed = ", ".join(reversed(source.sign_in_settings()["uri_allow_list"].split(",")))
+        self.provider.auth["uri_allow_list"] = typed  # another order is the same list
+        self.assertEqual(self.run_kit("readback", "--list", self.list)[0], 0)
+        self.provider.auth["uri_allow_list"] = typed + ",https://example.com"
+        self.assertEqual(self.run_kit("readback", "--list", self.list)[0], 1)
+        self.provider.auth["uri_allow_list"] = typed
+        code, out = self.run_kit("empty", "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertEqual({m for m, path in self.provider.log if path.endswith("/config/auth")}, {"GET"})
+        self.assertEqual(self.provider.auth["uri_allow_list"], typed)
 
     def test_a_token_that_grows_during_the_run_stops_it(self) -> None:
         def grow(method: str, path: str) -> None:
@@ -276,9 +304,13 @@ class KitTest(unittest.TestCase):
     # ------------------------------------------------------------ settings
     def test_settings(self) -> None:
         for args, code in ((("MOTION_SMTP_PASSWORD", "x"), 2), (("MOTION_NEW_THING", "x"), 2),
-                           (("MOTION_OBSERVE_MODE", "maybe"), 2), (("MOTION_OBSERVE_MODE", "all"), 0)):
+                           (("MOTION_CONSENT_REFUSAL", "delete"), 2),
+                           (("MOTION_OBSERVE_MODE", "maybe"), 2), (("MOTION_OBSERVE_MODE", "all"), 0),
+                           (("MOTION_CONSENT_REFUSAL", "keep"), 0)):
             self.assertEqual(self.run_kit("setting", *args)[0], code, args)
-        self.assertEqual(self.provider.secrets, {"MOTION_OBSERVE_MODE": "all"})
+        self.assertEqual(self.provider.secrets,
+                         {"MOTION_OBSERVE_MODE": "all", "MOTION_CONSENT_REFUSAL": "keep"})
+        self.run_kit("setting", "MOTION_CONSENT_REFUSAL", "off")
         self.run_kit("setting", "MOTION_OBSERVE_MODE", "off")
         self.assertEqual(self.provider.secrets, {})
 
