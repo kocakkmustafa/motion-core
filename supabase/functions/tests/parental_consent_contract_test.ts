@@ -9,6 +9,7 @@ import {
   deviceConsentEmail,
   deviceConsentLocales,
 } from "../_shared/motion_device_consent_copy.ts";
+import { deviceConsentDrafts } from "../_shared/motion_device_consent_drafts.ts";
 import { FakeSmtp } from "./fake_smtp.ts";
 
 const teen = "00000000-0000-4000-8000-000000000003";
@@ -39,6 +40,16 @@ let unclaimFault = 0;
 // Runs right after the claim mirror wrote the row: lets a test play "someone
 // else changed the row while the mail was being sent".
 let onClaim: (() => void) | undefined;
+// O2-041: runs once, right before a guarded update of the account row; the
+// other two make the Auth delete or the reads of the device table fail.
+let onAccountPatch: (() => void) | undefined;
+let accountDeleteFault = false;
+// Runs once, while the Auth delete is under way.
+let onAccountDelete: (() => void) | undefined;
+let deviceReadFault = false;
+// Number of coming account row updates that fail, after `patchFaultAfter`.
+let patchFaults = 0;
+let patchFaultAfter = 0;
 
 // PostgREST filters of the fixture: eq.<v> and gte.<v> on any column.
 function matches(row: Record<string, unknown>, url: string): boolean {
@@ -151,7 +162,24 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes("/auth/v1/admin/users/" + teen)) {
     if (method === "DELETE") {
+      const during = onAccountDelete;
+      onAccountDelete = undefined;
+      during?.();
+      if (accountDeleteFault) {
+        return Response.json({ message: "delete fault" }, { status: 500 });
+      }
+      if (deleted.includes(teen)) {
+        return Response.json(
+          {
+            code: 404,
+            error_code: "user_not_found",
+            msg: "User not found",
+          },
+          { status: 404 },
+        );
+      }
       deleted.push(teen);
+      stored = null; // the Auth delete cascades to the consent row
       return Response.json({ id: teen });
     }
     return Response.json({
@@ -338,6 +366,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes("/rest/v1/motion_device_consents")) {
     if (method === "GET") {
+      if (deviceReadFault) {
+        return Response.json({ message: "read fault" }, { status: 500 });
+      }
       return Response.json(deviceRows.filter((r) => matches(r, url)));
     }
     if (method === "POST") {
@@ -386,6 +417,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       return new Response(null, { status: 201 });
     }
     if (method === "PATCH") {
+      if (patchFaultAfter > 0) patchFaultAfter--;
+      else if (patchFaults > 0) {
+        patchFaults--;
+        return Response.json({ message: "patch fault" }, { status: 500 });
+      }
+      const hook = onAccountPatch;
+      onAccountPatch = undefined;
+      hook?.();
       updates.push(body);
       const hit = stored !== null && matches(stored, url);
       if (hit) stored = { ...stored, ...body };
@@ -429,6 +468,12 @@ function reset() {
   onSlot = undefined;
   onClaim = undefined;
   onDevicePatch = undefined;
+  onAccountPatch = undefined;
+  onAccountDelete = undefined;
+  accountDeleteFault = false;
+  deviceReadFault = false;
+  patchFaults = 0;
+  patchFaultAfter = 0;
   releaseDays = [];
   claimCalls = [];
   unclaimCalls = [];
@@ -492,7 +537,7 @@ Deno.test("request mails one link and stores only digests", async () => {
   assert(response.status === 200, `status ${response.status}`);
   assert(mails.length === 1, "one mail");
   assert(mails[0].to === "<parent@example.invalid>", "normalised recipient");
-  assert(mails[0].subject.includes("Motion"), "localized subject");
+  assert(mails[0].subject.includes("Yula Lab"), "localized subject");
   assert(
     mails[0].text.includes("https://example.invalid/consent#token="),
     "link in fragment",
@@ -693,7 +738,7 @@ Deno.test("deny deletes the teen account; wrong token is rejected", async () => 
     token: "x".repeat(43),
     decision: "deny",
   });
-  assert(bad.status === 404, "invalid link");
+  assert(bad.status === 410, "a wrong link gets the neutral answer");
   assert(deleted.length === 0, "nothing deleted by a wrong token");
   const deny = await post({
     action: "decide",
@@ -762,7 +807,7 @@ Deno.test("every locale says account deletion does not cancel a store subscripti
     const note = paragraphs.at(-2)!;
     assert(
       paragraphs.length === 7 &&
-        paragraphs.at(-1) === "YULAlab · support@yulalab.com",
+        paragraphs.at(-1) === "Yula Lab · support@yulalab.com",
       `${locale} paragraph count and footer`,
     );
     assert(
@@ -1205,6 +1250,75 @@ Deno.test("the device mail is neutral and falls back to English", () => {
       deviceConsentEmail("en", { link: "l", expiresAt: "d" }).subject,
     "fallback",
   );
+});
+
+// O2-095-C1: both consent mails exist in the same fourteen languages with the
+// same placeholders and paragraphs; twelve device texts are drafts, not in use.
+Deno.test("every consent mail has all fourteen languages with the same placeholders", () => {
+  const raw = { link: "{link}", expiresAt: "{expiresAt}" };
+  const account = Object.fromEntries(
+    consentLocales.map((locale) => [locale, consentEmail(locale, raw)]),
+  );
+  const written = Object.fromEntries(
+    deviceConsentLocales.map((locale) => [
+      locale,
+      deviceConsentEmail(locale, raw),
+    ]),
+  );
+  for (const locale of Object.keys(deviceConsentDrafts)) {
+    assert(!(locale in written), `${locale} is either in use or a draft`);
+  }
+  const device = { ...written, ...deviceConsentDrafts };
+  for (const [name, mails] of Object.entries({ account, device })) {
+    assert(
+      Object.keys(mails).length === 14 &&
+        Object.keys(mails).sort().join() === [...consentLocales].sort().join(),
+      `${name}: fourteen languages`,
+    );
+    const paragraphs = mails.en.text.split("\n\n");
+    const thirty = mails.en.text.match(/30/g)!.length;
+    for (const [locale, mail] of Object.entries(mails)) {
+      const label = `${name}/${locale}`;
+      assert(
+        mail.text.match(/\{[^}]*\}/g)?.join() === "{expiresAt},{link}",
+        `${label} placeholders`,
+      );
+      assert(!/[{}]/.test(mail.subject), `${label} subject placeholder`);
+      assert(
+        mail.subject.trim() !== "" &&
+          (locale === "en" || mail.subject !== mails.en.subject),
+        `${label} own subject`,
+      );
+      assert(
+        mail.text.split("\n\n").length === paragraphs.length,
+        `${label} paragraphs`,
+      );
+      assert(
+        mail.text.match(/30/g)?.length === thirty,
+        `${label} names the 30 days as often as English`,
+      );
+      assert(mail.text.endsWith(paragraphs.at(-1)!), `${label} sender line`);
+    }
+  }
+});
+
+Deno.test("the device mail drafts are not switched on", async () => {
+  const values = { link: "l", expiresAt: "d" };
+  const english = deviceConsentEmail("en", values);
+  assert(Object.keys(deviceConsentDrafts).length === 12, "twelve drafts");
+  for (const locale of Object.keys(deviceConsentDrafts)) {
+    const sent = deviceConsentEmail(locale, values);
+    assert(
+      sent.subject === english.subject && sent.text === english.text,
+      `${locale} still gets the English mail`,
+    );
+  }
+  // The same through the function itself, so a direct use of the drafts shows.
+  for (const locale of ["de", "fr"]) {
+    reset();
+    assert((await device({ locale })).status === 200, `${locale} mail sent`);
+    assert(mails[0].subject === english.subject, `${locale} English subject`);
+  }
 });
 
 // VELI-01 review fixes: atomic counters, final withdrawal, device withdraw.
@@ -2617,6 +2731,336 @@ Deno.test("no address header at all: no IP ceiling, the global, parent and devic
       (await deviceN(201)).status === 429,
     "global ceiling without a header",
   );
+});
+
+// ---------------------------------------------------------------------------
+// O2-041: a link that cannot be used gives ONE answer whatever the reason, on
+// both paths, and changes nothing.
+const UNKNOWN_LINK = "x".repeat(43);
+
+async function expectDeadLink(label: string, token: unknown) {
+  const world = () =>
+    JSON.stringify({
+      stored,
+      deviceRows,
+      decisions,
+      deleted,
+      counters: [...counters],
+      mails: mails.length,
+    });
+  const before = world();
+  for (
+    const body of [
+      { action: "view", token },
+      { action: "decide", token, decision: "approve" },
+      { action: "decide", token, decision: "deny" },
+    ]
+  ) {
+    const response = await post(body);
+    const name = `${label}: ${body.action} ${body.decision ?? ""}`;
+    assert(response.status === 410, `${name} status ${response.status}`);
+    const text = await response.text();
+    assert(text === '{"status":"expired"}', `${name} body ${text}`);
+  }
+  assert(world() === before, `${label}: nothing changed`);
+}
+
+async function accountLink(): Promise<string> {
+  assert((await post(REQUEST, "teen-token")).status === 200, "request");
+  return linkToken();
+}
+
+async function deviceLinkToken(): Promise<string> {
+  assert((await device()).status === 200, "request_device");
+  return linkToken();
+}
+
+Deno.test("O2-041: an unknown or malformed link gives the neutral answer beside live links", async () => {
+  reset();
+  await accountLink();
+  await deviceLinkToken();
+  for (const token of [UNKNOWN_LINK, "short", "", undefined, null, 7, {}]) {
+    await expectDeadLink(`token ${JSON.stringify(token)}`, token);
+  }
+});
+
+Deno.test("O2-041: account path, an expired, used or replaced link gives the neutral answer", async () => {
+  reset();
+  let token = await accountLink();
+  stored = { ...stored!, expires_at: "2000-01-01T00:00:00Z" };
+  await expectDeadLink("expired", token);
+
+  reset();
+  token = await accountLink();
+  await post({ action: "decide", token, decision: "approve" });
+  assert(stored!.status === "approved", "approved");
+  await expectDeadLink("approved", token);
+
+  reset();
+  token = await accountLink();
+  await post({ action: "decide", token, decision: "deny" });
+  assert(stored === null && deleted.length === 1, "denied: account deleted");
+  await expectDeadLink("denied", token);
+
+  reset();
+  token = await accountLink();
+  stored = { ...stored!, requested_at: ago(11) };
+  const newer = await accountLink();
+  assert(newer !== token, "a second mail has another link");
+  await expectDeadLink("replaced", token);
+  const view = await post({ action: "view", token: newer });
+  assert(view.status === 200, "the newer link works");
+});
+
+Deno.test("O2-041: device path, an expired, used or replaced link gives the neutral answer", async () => {
+  reset();
+  let token = await deviceLinkToken();
+  deviceRows[0].expires_at = "2000-01-01T00:00:00Z";
+  await expectDeadLink("expired", token);
+
+  for (const decision of ["approve", "deny"]) {
+    reset();
+    token = await deviceLinkToken();
+    const done = await post({ action: "decide", token, decision });
+    assert(done.status === 200, decision);
+    await expectDeadLink(decision, token);
+  }
+
+  reset();
+  token = await deviceLinkToken();
+  deviceRows[0].requested_at = ago(11);
+  const newer = await deviceLinkToken();
+  await expectDeadLink("replaced", token);
+  const view = await post({ action: "view", token: newer });
+  assert(view.status === 200, "the newer link works");
+});
+
+Deno.test("O2-041: a failed lookup is 503, never a dead link", async () => {
+  for (const which of ["account", "device"]) {
+    reset();
+    const token = await deviceLinkToken();
+    if (which === "account") readFault = true;
+    else deviceReadFault = true;
+    for (const action of ["view", "decide"]) {
+      const response = await post({ action, token, decision: "approve" });
+      assert(response.status === 503, `${which} ${action} ${response.status}`);
+      assert(
+        (await response.json()).error === "server_unavailable",
+        `${which} ${action} code`,
+      );
+    }
+    assert(deviceRows[0].status === "pending", "the link stays open");
+  }
+});
+
+Deno.test("O2-041: of parallel decisions on one account link exactly one takes effect", async () => {
+  for (
+    const order of [
+      ["approve", "deny"],
+      ["deny", "approve"],
+      ["approve", "approve"],
+      ["deny", "deny"],
+    ]
+  ) {
+    reset();
+    const token = await accountLink();
+    const answers = await Promise.all(
+      order.map((decision) => post({ action: "decide", token, decision })),
+    );
+    const codes = answers.map((r) => r.status).sort();
+    assert(JSON.stringify(codes) === "[200,410]", `${order}: ${codes}`);
+    const won = await answers.find((r) => r.status === 200)!.json();
+    if (won.status === "approved") {
+      assert(deleted.length === 0, `${order}: an approved account is kept`);
+      assert(stored!.status === "approved", `${order}: approved`);
+    } else {
+      assert(deleted.length === 1, `${order}: deleted once`);
+      assert(stored === null, `${order}: no row`);
+    }
+  }
+});
+
+Deno.test("O2-041: a link replaced between lookup and decision decides nothing", async () => {
+  for (const decision of ["approve", "deny"]) {
+    reset();
+    let token = await accountLink();
+    onAccountPatch = () => {
+      stored = { ...stored!, token_digest: "newer-link" };
+    };
+    const account = await post({ action: "decide", token, decision });
+    assert(account.status === 410, `account ${decision} ${account.status}`);
+    assert(stored!.status === "pending", "the newer request stays open");
+    assert(deleted.length === 0, "no account deleted");
+
+    reset();
+    token = await deviceLinkToken();
+    onDevicePatch = () => {
+      deviceRows[0].link_digest = "newer-link";
+    };
+    const onDevice = await post({ action: "decide", token, decision });
+    assert(onDevice.status === 410, `device ${decision} ${onDevice.status}`);
+    assert(deviceRows[0].status === "pending", "the newer request stays open");
+    assert(decisions.length === 0, "no trace");
+  }
+});
+
+Deno.test("O2-041: an account that cannot be deleted leaves the link open for another try", async () => {
+  reset();
+  const token = await accountLink();
+  const before = JSON.stringify(stored);
+  accountDeleteFault = true;
+  const failed = await post({ action: "decide", token, decision: "deny" });
+  assert(failed.status === 503, `status ${failed.status}`);
+  assert(JSON.stringify(stored) === before, "the row is as before");
+  // The first hand-back fails, the retry succeeds.
+  patchFaultAfter = 1;
+  patchFaults = 1;
+  await post({ action: "decide", token, decision: "deny" });
+  assert(JSON.stringify(stored) === before, "the retry opened it again");
+  // Both fail: one line without any data, and no approval.
+  patchFaultAfter = 1;
+  patchFaults = 2;
+  const { logged: lines } = await capturingErrors(() =>
+    post({ action: "decide", token, decision: "deny" })
+  );
+  assert(
+    JSON.stringify(lines) ===
+      JSON.stringify(['{"event":"motion_consent_reopen_failed"}']),
+    `lines ${lines}`,
+  );
+  assert(stored!.status === "denied", "closed, not approved");
+  // Nothing resets the row here: the same link finishes the denial, and only
+  // the denial.
+  const view = await post({ action: "view", token });
+  assert(view.status === 200, "the parent can come back to the decision");
+  const approve = await post({ action: "decide", token, decision: "approve" });
+  assert(approve.status === 410, "a denial cannot turn into an approval");
+  assert(stored!.status === "denied", "still denied");
+  accountDeleteFault = false;
+  const again = await post({ action: "decide", token, decision: "deny" });
+  assert(again.status === 200 && deleted.length === 1, "the next try works");
+  assert(stored === null, "the account and its row are gone");
+});
+
+Deno.test("O2-041: a denial that failed does not open a row that a later denial took over", async () => {
+  reset();
+  const token = await accountLink();
+  accountDeleteFault = true;
+  const later = "2099-01-01T00:00:00.000Z";
+  onAccountDelete = () => {
+    stored = { ...stored!, decided_at: later };
+  };
+  const { result, logged } = await capturingErrors(() =>
+    post({ action: "decide", token, decision: "deny" })
+  );
+  assert(result.status === 503, `status ${result.status}`);
+  assert(logged.length === 1, "one log line");
+  assert(
+    stored!.status === "denied" && stored!.decided_at === later,
+    "the later denial keeps the row",
+  );
+  // Two denials read the same unfinished one: the second finds it taken.
+  stored = { ...stored!, decided_at: ago(1) };
+  onAccountPatch = () => {
+    stored = { ...stored!, decided_at: later };
+  };
+  const second = await post({ action: "decide", token, decision: "deny" });
+  assert(second.status === 410, `second ${second.status}`);
+  assert(deleted.length === 0, "it did not delete");
+});
+
+Deno.test("O2-041: an unfinished denial takes no new request for ten minutes, and an expired link does not finish it", async () => {
+  reset();
+  const token = await accountLink();
+  stored = { ...stored!, status: "denied", decided_at: ago(1) };
+  const early = await post(REQUEST, "teen-token");
+  assert(early.status === 429, `early ${early.status}`);
+  assert((await early.json()).error === "too_soon", "too_soon");
+  assert(mails.length === 1 && globalCount() === 1, "no mail, no slot");
+
+  const open = stored;
+  stored = { ...open, expires_at: "2000-01-01T00:00:00Z" };
+  await expectDeadLink("denied and expired", token);
+
+  stored = { ...open, decided_at: ago(11) };
+  const later = await post(REQUEST, "teen-token");
+  assert(later.status === 200, `later ${later.status}`);
+  await expectDeadLink("denied, then replaced", token);
+});
+
+Deno.test("O2-041: a link that expires between lookup and decision decides nothing", async () => {
+  for (const decision of ["approve", "deny"]) {
+    reset();
+    let token = await accountLink();
+    onAccountPatch = () => {
+      stored = { ...stored!, expires_at: "2000-01-01T00:00:00Z" };
+    };
+    const account = await post({ action: "decide", token, decision });
+    assert(account.status === 410, `account ${decision} ${account.status}`);
+    assert(stored!.status === "pending" && deleted.length === 0, "unchanged");
+
+    reset();
+    token = await deviceLinkToken();
+    onDevicePatch = () => {
+      deviceRows[0].expires_at = "2000-01-01T00:00:00Z";
+    };
+    const onDevice = await post({ action: "decide", token, decision });
+    assert(onDevice.status === 410, `device ${decision} ${onDevice.status}`);
+    assert(deviceRows[0].status === "pending", "unchanged");
+  }
+});
+
+// O2-041: parallel requests, per path. The database side of the same facts is
+// in tests/local/consent_paths_local_test.ts (real Postgres).
+Deno.test("O2-041: parallel requests of one device send exactly one mail", async () => {
+  reset();
+  smtp.options = { delayMs: 150 };
+  const responses = await Promise.all(
+    Array.from({ length: 5 }, () => device()),
+  );
+  const statuses = responses.map((r) => r.status).sort();
+  assert(
+    JSON.stringify(statuses) === JSON.stringify([200, 429, 429, 429, 429]),
+    `statuses ${statuses}`,
+  );
+  for (const r of responses.filter((x) => x.status === 429)) {
+    assert((await r.json()).error === "too_soon", "the losers get too_soon");
+  }
+  assert(mails.length === 1, `mails ${mails.length}`);
+  assert(deviceRows.length === 1, "one row");
+  assert(globalCount() === 1, "one slot");
+});
+
+Deno.test("O2-041: parallel requests never pass the global ceiling, per path", async () => {
+  reset();
+  smtp.options = { delayMs: 100 };
+  counters.set(`g:${today()}|${today()}`, GLOBAL_CEILING - 3);
+  const devices = await Promise.all(
+    Array.from({ length: 8 }, (_, n) => deviceN(n + 1)),
+  );
+  assert(
+    devices.filter((r) => r.status === 200).length === 3 &&
+      devices.filter((r) => r.status === 429).length === 5,
+    `device ${devices.map((r) => r.status)}`,
+  );
+  assert(mails.length === 3 && globalCount() === GLOBAL_CEILING, "three mails");
+  assert(deviceRows.length === 3, "refused claims left nothing");
+
+  reset();
+  smtp.options = { delayMs: 100 };
+  // The fixture knows one teen, and the row claim alone lets one request of one
+  // teen through; so the ceiling is already full here. Several teens racing for
+  // the last slots are in tests/local/consent_paths_local_test.ts.
+  counters.set(`g:${today()}|${today()}`, GLOBAL_CEILING);
+  const account = await Promise.all(
+    Array.from({ length: 5 }, () => post(REQUEST, "teen-token")),
+  );
+  for (const r of account) {
+    assert(r.status === 429, `account ${r.status}`);
+    assert((await r.json()).error === "daily_limit", "the ceiling refused it");
+  }
+  assert(mails.length === 0 && globalCount() === GLOBAL_CEILING, "no mail");
+  assert(stored === null, "no row");
 });
 
 Deno.test({

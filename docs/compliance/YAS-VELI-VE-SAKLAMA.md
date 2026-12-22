@@ -41,6 +41,21 @@ IN 18 (DPDP); ID 18; SA 18; AE 18; TR 18; AU 16; CH 16; diğer → 16.
 5. Onaylanmayan hesap 30 gün sonra `motion_purge_unconsented_accounts()` ile
    silinir (zamanlama ayrı onaylı operasyon).
 
+**Kullanılamayan bağlantı (O2-041):** bilinmeyen, bozuk, süresi dolmuş, yeni
+postayla değişmiş ya da kullanılmış bağlantı `view` ve `decide` için hep aynı
+nötr yanıtı alır: `410 {"status":"expired"}`; hiçbir kayıt değişmez. (Eskiden
+bazıları `404 invalid_link` alırdı; veli sayfası iki kodu da tanır, uygulamalar
+bu iki eylemi çağırmaz. `withdraw` yanıtları aynıdır.) Sorgu hatası `503`tür:
+kesinti, bağlantıyı geçersiz göstermez. Karar, tam o bağlantıyı taşıyan ve hâlâ
+bekleyen kayda tek korumalı güncellemeyle yazılır; aynı anda gelen kararlardan
+yalnız biri geçer. Ret sırasında hesap silinemezse kayıt yeniden beklemeye
+alınır; bu da olmazsa kayıt `denied` kalır, hesap kısıtlıdır, bağlantı (süresi
+dolmadıysa, yerine yenisi gelmediyse) açılmaya devam eder: yinelenen ret silmeyi
+tamamlar, onay kabul edilmez.
+Kanıt: `parental_consent_contract_test.ts` (CI) ve gerçek yerel yığında
+`tests/local/consent_paths_local_test.ts` (paralel istek, kota ve bağlantı; hesap
+ve cihaz yolu ayrı; CI'da koşmaz).
+
 **Satın alma (0.8.0, app başına `MotionTeenPurchasePolicy`):** varsayılan
 `parentalConsentRequired` — onay bekleyen gence satın alma teklifi gösterilmez
 (geri yükleme açık). `storeFamilyControls` seçen app'te teklifler açık kalır ve
@@ -192,7 +207,7 @@ doğası; kayıt sunucuda tutulur).
 açıktır. **Gerekçe:** beş app'in ortak istemcisi makbuzu oturum taşımayan ayrı
 bir istemciyle okur (`motion_account_runtime.dart`, `receiptClient`): Auth
 süresi dolmuş oturumu atmış olsa bile cihazdaki hesap dosyaları silme
-makbuzuyla temizlenebilsin. Donuk dört app (Core `5b15308`'e pinli) aynı yolu
+makbuzuyla temizlenebilsin. Donuk dört app (Core `5b15308`, Lissom `4145a04`) aynı yolu
 kullanır; `anon` yürütme hakkını kaldırmak onlarda makbuzu "sonuçsuz"
 bırakır ve silinen hesabın yerel dosyaları hiç temizlenmez. Bu yüzden hakkı
 kaldıran bir migration YAZILMADI.
@@ -223,7 +238,21 @@ metni:** geçersiz UUID ya da null girdide hata gövdesi iç ayrıntı (tablo,
 (Orchestration): `anon` erişimi gerekçeli olarak kalır; Supabase güvenlik
 danışmanının bulgusu bu gerekçeyle kabul edilmiştir. **Kapanış koşulu:**
 donuk dört app emekli olunca (OST-190) bu erişim kapatılır ve istemci
-makbuzu oturumlu yoldan okur.
+makbuzu oturumlu yoldan okur. Ostinato 1.0.2 ve 1.0.3 de makbuzu aynı
+oturumsuz yoldan okur (Core `5b15308` ve `aad116d`); kapanış bu iki sürümü de
+beklemelidir.
+
+**Yetkisiz yollar (O2-053):** hesap silme, hesabın kendi canlı oturumunu ister.
+Oturumsuz istek, proje anahtarı, bozulmuş ya da süresi dolmuş jeton, çıkış
+yapılmış oturum ve silinmiş hesabın jetonu `401`; başka bir hesabın (başka
+ürünün üyesi dahil) `expectedUserId` ile adı verilen hesabı silme isteği `409`
+alır ve hiçbir hesap silinmez. Makbuz kayıtlarını ve sunucunun makbuz
+işlevlerini hiçbir istemci rolü okuyamaz, yazamaz, silemez. Yayındaki
+istemcilerin silme isteği ve makbuz okuması bugünkü yanıtını korur. Testler:
+`supabase/functions/tests/deletion_contract_test.ts` (CI) ve
+`supabase/functions/tests/local/deletion_access_local_test.ts` (yerel yığın).
+Süresi dolmuş jeton yalnız ilk dosyada, Auth'un ret yanıtı taklit edilerek
+sınanır.
 
 ## Tek hesap, beş app
 
