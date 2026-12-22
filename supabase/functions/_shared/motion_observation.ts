@@ -5,8 +5,11 @@
 //   crash    an error CLASS name and the application's own stack frames.
 // No free text, no message, no account id, no address. The first gate is this
 // validator; the database CHECK constraints (migration
-// 20261204100000_motion_observations.sql) are the second and use the SAME
-// patterns, so a bug here cannot widen what is stored.
+// 20261204100000_motion_observations.sql) are the second, so a bug here cannot
+// widen what is stored. Since O2-097 this file is the stricter of the two:
+// only a build number behind the version, only the spaces a Dart function name
+// has, nothing that looks like an id or a phone number. The complete field
+// list is motion_observation_fields.v1.json.
 //
 // The device token is a random 128-bit marker the app makes once at install
 // (32 lower-case hex). It is used only to count events per device per UTC day
@@ -56,13 +59,28 @@ export type Observation =
 
 type Platform = "ios" | "android";
 
+// What the sender must state (O2-097): an adult who switched this on. A yes to
+// crash reports is not a yes to counters. The server cannot check it; without
+// it nothing is taken. It is not stored.
+export const PERMISSION = {
+  crash: "adult_crash_v1",
+  counter: "adult_usage_v1",
+} as const;
+
+export type ObservationMode = "off" | "crash" | "all";
+
+/** Unknown values close the channel: a deploy alone never opens it. */
+export function observationMode(value: string | undefined): ObservationMode {
+  return value === "crash" || value === "all" ? value : "off";
+}
+
 export type ParseResult =
   | { ok: true; deviceToken: string; observation: Observation }
   | { ok: false; status: 400; error: "invalid_request" };
 
-// The same patterns are in the migration's CHECK constraints.
+// The migration's CHECK constraints hold the same or a wider form.
 const DEVICE_TOKEN = /^[0-9a-f]{32}$/;
-const APP_VERSION = /^[0-9]{1,3}(\.[0-9]{1,3}){1,3}([+-][0-9A-Za-z.]{1,12})?$/;
+const APP_VERSION = /^[0-9]{1,3}(\.[0-9]{1,3}){1,3}(\+[0-9]{1,5})?$/;
 const ERROR_CLASS = /^[A-Za-z0-9_.]{1,80}$/;
 const FRAME_FILE =
   /^package:ostinato\/[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*\.dart$/;
@@ -71,6 +89,17 @@ const FRAME_FN = /^[A-Za-z0-9_.<>$ ]{1,80}$/;
 const FRAME_LINE_MAX = 9_999_999;
 // A frame is the application's own when its file is under this package.
 const APP_PACKAGE_PREFIX = "package:ostinato/";
+// The only spaces a Dart function name has in a trace.
+const DART_FN_SPACES = /^new |<anonymous closure>/g;
+
+/**
+ * An id, a token or a phone number written into a name. The app must drop the
+ * same runs before it sends, so a real report never has one.
+ */
+function identityLike(text: string): boolean {
+  return /[0-9]{6,}/.test(text) ||
+    (text.match(/[A-Za-z0-9]{16,}/g) ?? []).some((run) => /[0-9]/.test(run));
+}
 
 const REFUSED: ParseResult = {
   ok: false,
@@ -107,8 +136,9 @@ function ownFrames(value: unknown): Frame[] | null {
     if (!file.startsWith(APP_PACKAGE_PREFIX)) continue; // dropped, not stored
     if (
       file.length > FRAME_FILE_MAX || !FRAME_FILE.test(file) ||
-      !FRAME_FN.test(fn) || !Number.isInteger(line) || line < 0 ||
-      line > FRAME_LINE_MAX
+      !FRAME_FN.test(fn) || fn.replaceAll(DART_FN_SPACES, "").includes(" ") ||
+      identityLike(file) || identityLike(fn) ||
+      !Number.isInteger(line) || line < 0 || line > FRAME_LINE_MAX
     ) return null;
     kept.push({ file, line, fn });
   }
@@ -124,8 +154,15 @@ export function parseObservation(raw: string): ParseResult {
     return REFUSED;
   }
   if (!isPlainObject(body)) return REFUSED;
-  const common = ["deviceToken", "appId", "appVersion", "platform", "kind"];
-  const { deviceToken, appId, appVersion, platform, kind } = body;
+  const common = [
+    "deviceToken",
+    "appId",
+    "appVersion",
+    "platform",
+    "kind",
+    "permission",
+  ];
+  const { deviceToken, appId, appVersion, platform, kind, permission } = body;
   if (
     typeof deviceToken !== "string" || !DEVICE_TOKEN.test(deviceToken) ||
     appId !== "ostinato" ||
@@ -134,7 +171,10 @@ export function parseObservation(raw: string): ParseResult {
   ) return REFUSED;
 
   if (kind === "counter") {
-    if (!hasExactKeys(body, [...common, "counterName"])) return REFUSED;
+    if (
+      !hasExactKeys(body, [...common, "counterName"]) ||
+      permission !== PERMISSION.counter
+    ) return REFUSED;
     const { counterName } = body;
     if (
       typeof counterName !== "string" ||
@@ -152,13 +192,15 @@ export function parseObservation(raw: string): ParseResult {
     };
   }
   if (kind === "crash") {
-    if (!hasExactKeys(body, [...common, "errorClass", "frames"])) {
-      return REFUSED;
-    }
+    if (
+      !hasExactKeys(body, [...common, "errorClass", "frames"]) ||
+      permission !== PERMISSION.crash
+    ) return REFUSED;
     const { errorClass } = body;
-    if (typeof errorClass !== "string" || !ERROR_CLASS.test(errorClass)) {
-      return REFUSED;
-    }
+    if (
+      typeof errorClass !== "string" || !ERROR_CLASS.test(errorClass) ||
+      identityLike(errorClass)
+    ) return REFUSED;
     const frames = ownFrames(body.frames);
     if (frames === null) return REFUSED;
     return {
@@ -222,6 +264,7 @@ export function retryAfterSeconds(now: Date): number {
 
 export type Outcome =
   | "ok"
+  | "off"
   | "limit"
   | "unavailable"
   | "too_large"
@@ -232,6 +275,8 @@ export function observationResponse(outcome: Outcome, now: Date): Response {
   switch (outcome) {
     case "ok":
       return new Response(null, { status: 204 });
+    case "off":
+      return Response.json({ error: "observation_off" }, { status: 503 });
     case "limit":
       return Response.json({ error: "rate_limited" }, {
         status: 429,
