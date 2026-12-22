@@ -180,7 +180,7 @@ jobs:
         # supabase/functions/tests/local/ needs a running Supabase stack and is left out on purpose.
         run: |
           grep -E '^        run: deno test --allow-env --allow-net=127\.0\.0\.1( supabase/functions/[^ ]+_test\.ts)+$' .github/workflows/ci.yml | grep -oE 'supabase/functions/[^ ]+_test\.ts' | sort > "$RUNNER_TEMP/listed"
-          git -c core.quotePath=false ls-files supabase/functions | grep -E '(/|_|\.)test\.(ts|tsx|mts|js|jsx|mjs)$' | grep -v '^supabase/functions/tests/local/' | sort > "$RUNNER_TEMP/present"
+          git ls-files -z supabase/functions | tr '\0' '\n' | grep -E '(/__tests__/.*|(/|_|\.)test)\.(ts|tsx|mts|js|jsx|mjs)$' | grep -v '^supabase/functions/tests/local/' | sort > "$RUNNER_TEMP/present"
           [ -s "$RUNNER_TEMP/listed" ] || { echo "FAIL: the deno test line above was not recognised; update this step with it"; exit 1; }
           diff "$RUNNER_TEMP/listed" "$RUNNER_TEMP/present" || { echo "FAIL: '<' is listed but not in the repo, '>' is in the repo but never runs"; exit 1; }
           echo "OK: $(wc -l < "$RUNNER_TEMP/listed") Deno test files listed and present"
@@ -211,6 +211,7 @@ jobs:
   migration-order:
     name: Göç sırası kanıtının testleri
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
