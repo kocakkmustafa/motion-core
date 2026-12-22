@@ -70,15 +70,38 @@ Yerel `supabase/config.toml` içinde `sign_in_sign_ups = 30` (5 dk'da IP başın
 ## Karar: yalnız `FAST` yeşildir
 | Karar | Anlamı | Test |
 |---|---|---|
-| `NOT_A_MEASUREMENT` | En az bir çağrı işi tam yapmadı (429, saklanan satırdan yanıt, hata, eksik mağaza sorgusu), kişiler hesap ya da oturum paylaştı, ya da kontrol yok. Süreye bakılmadan **önce** denetlenir | kırmızı |
+| `NOT_A_MEASUREMENT` | En az bir çağrı işi tam yapmadı (429, saklanan satırdan yanıt, hata, eksik ya da doğrulanamayan satır, mağaza yanıtını beklemeyen yanıt), kişiler hesap ya da oturum paylaştı, ya da kontrol yok. Süreye bakılmadan **önce** denetlenir | kırmızı |
 | `FAST` | p95 ≤ 500 ms. Yük bir çağrıyı yalnız yavaşlatabilir; bu yüzden yoğun bilgisayarda da geçerlidir | yeşil |
 | `SLOW_CODE` | Sınır aşıldı, kontrol bunu açıklamıyor | kırmızı |
 | `BUSY_COMPUTER` | Sınır aşıldı, bilgisayar da yavaştı: kod hakkında lehte ya da aleyhte kanıt yok | kırmızı |
 
 ## Yoğun bilgisayar yavaş koddan nasıl ayrılır
-Ölçüm sürerken ayrı bir iş parçacığı aynı yığına sabit bir tur atar: Auth'a kimlik sorusu, iki küçük tablo okuması, 100 ms bekleme, iki küçük okuma. Bu turda işlevin hiçbir satırı yoktur. Yavaş bir çağrı, ancak aynı anda süren bir kontrol turu kendi ortancasına göre en az çağrının sınırı aştığı süre kadar gecikmişse "açıklanmış" sayılır. Açıklanmayan yavaş çağrılar tek başına p95'i sınırın üstüne taşıyorsa karar `SLOW_CODE`, taşımıyorsa ya da kontrolün kendi p95'i 500 ms'yi aşıyorsa `BUSY_COMPUTER` olur.
+Ölçüm sürerken ayrı bir iş parçacığı aynı yığına sabit bir tur atar: Auth'a kimlik sorusu, iki küçük tablo okuması, 100 ms bekleme, iki küçük okuma. Bu turda işlevin hiçbir satırı yoktur. Turun sakin bilgisayardaki süresi sabit 150 ms alınır (`controlCalmMs`); aynı koşunun ortancası alınmaz, çünkü baştan sona süren yük orada görünmez. Yavaş bir çağrı, ancak aynı anda süren bir kontrol turu 150 ms'nin üstünde en az çağrının sınırı aştığı süre kadar (ve en az 50 ms) kaybetmişse "açıklanmış" sayılır. Açıklanmayan yavaş çağrılar tek başına p95'i sınırın üstüne taşıyorsa karar `SLOW_CODE`, taşımıyorsa ya da kontrolün kendi p95'i 500 ms'yi aşıyorsa `BUSY_COMPUTER` olur.
 
-**Sınırı:** veritabanını kendisi boğan bir işlev kontrolü de yavaşlatır ve `BUSY_COMPUTER` adını alabilir. Bu da kırmızıdır; adı yanlış olabilir, geçemez. Kırmızı bir koşu yeşil olana kadar tekrarlanmaz: her koşu, yükü ile birlikte yazılır.
+**Sınırları:**
+- Veritabanını kendisi boğan bir işlev kontrolü de yavaşlatır ve `BUSY_COMPUTER` adını alabilir. Bu da kırmızıdır: adı yanlış olabilir, geçemez.
+- 150 ms bu Mac'e göredir: ölçülen en düşük kontrol ortancaları 156–167 ms'dir (yük ortalaması yaklaşık 35). Tamamen sakin bir makinede ölçülmedi. Daha yavaş bir makinede kırmızı koşular daha çok `BUSY_COMPUTER` adını alır; yeşil koşu değişmez.
+- Kırmızı bir koşu yeşil olana kadar tekrarlanmaz: her koşu, yükü ile birlikte yazılır.
 
 ## Paylaşılan hesabın sınırı ayrı testtir
 Bir hesabın üç oturumu tek sayacı paylaşır: 90 çağrı geçer, sonra her oturum 429 alır; başka bir kişi etkilenmez. Bu testte süre ölçülmez; süre ölçümünde de tek bir 429 koşuyu geçersiz kılar.
+
+## Eski test neden yoğun Mac'te kırmızı oluyor
+`membership_p95_local_test.ts` 3 kişi × 20 çağrı ile 60 örnek alır; p95 en yavaş 3'üncü çağrıdır. Üç kişi arasız çağırdığı için aynı adımda ilerler ve en yavaş çağrılar hep üçlü gelir (ör. 748 ms'lik koşuda en yavaş üç çağrı üç kişinin de 7 numaralı çağrısıdır). Yani bilgisayarın **tek** duraklaması p95'i belirleyebilir. Aynı kodla art arda iki koşu 325 ms (yeşil) ve 675 ms (kırmızı) verdi. Yeni testin sınırı aşan çağrılarının tümünde kontrol de aynı anda gecikmişti. Eski koşularda kontrol yoktu; onların nedeni bu yüzden güçlü biçimde desteklenir ama tek tek kanıtlanmış değildir.
+
+## Ölçümler (2026-12-22, aynı Mac, colima 4 CPU / 6 GiB; p95 ms, sınır 500)
+Yük: koşunun başındaki ve sonundaki 1 dakikalık ortalama (10 çekirdek). Kontrol: p95 ms.
+
+| Saat | Test | Yük | 1 satır | 5 satır | 10 satır | Kontrol (1 / 5 / 10) | Sonuç |
+|---|---|---|---|---|---|---|---|
+| 05:27 | eski (O2-041) | ≈35 | 241 | 310 | **748** | yok | kırmızı |
+| 06:00 | eski (O2-041) | ≈73 | 371 | **902** | 373 | yok | kırmızı |
+| 07:02 | eski (O2-047) | 39 (başta) | 269 | 173 | 212 | yok | yeşil |
+| 07:52 | eski (O2-041) | 98 → 57 | 302 | 348 | 389 | yok | yeşil |
+| 10:16 | yeni, yığın 3 sn'de bir 0,9 sn **bilerek** durduruldu | 27 → 39 | **1317** | **1675** | **1485** | 1300 / 1390 / 1419 | kırmızı, `BUSY_COMPUTER` ×3 |
+| 10:17 | yeni | 39 → 48 | **732** | 282 | **524** | 627 / 255 / 372 | kırmızı, `BUSY_COMPUTER` / `FAST` / `BUSY_COMPUTER` |
+| 10:19 | eski | 48 → 45 | 337 | 301 | 325 | yok | yeşil |
+| 10:19 | yeni | 45 → 35 | 272 | 310 | 309 | 246 / 264 / 258 | yeşil, `FAST` ×3 |
+| 10:21 | eski | 35 → 38 | 245 | 236 | **675** | yok | kırmızı |
+
+Kötü örnekler, gerçek yığında (10:17 ve 10:19 koşuları; 30'ar çağrı, p95 ms): mağaza kapalı 142 / 114, saklanan satır 248 / 112, sınırı dolmuş hesap 118 / 51: hepsi 500'ün altında ve hepsi `NOT_A_MEASUREMENT`. Çağrı başına 600 ms ek iş: bekleyen 1128 / 800, hesap yapan 2173 / 2013: hepsi `SLOW_CODE`.
