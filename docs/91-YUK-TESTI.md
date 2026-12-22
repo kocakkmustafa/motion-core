@@ -80,7 +80,7 @@ Yerel `supabase/config.toml` içinde `sign_in_sign_ups = 30` (5 dk'da IP başın
 
 **Sınırları:**
 - Veritabanını kendisi boğan bir işlev kontrolü de yavaşlatır ve `BUSY_COMPUTER` adını alabilir. Bu da kırmızıdır: adı yanlış olabilir, geçemez.
-- 150 ms bu Mac'e göredir: ölçülen en düşük kontrol ortancaları 156–167 ms'dir (yük ortalaması yaklaşık 35). Tamamen sakin bir makinede ölçülmedi. Daha yavaş bir makinede kırmızı koşular daha çok `BUSY_COMPUTER` adını alır; yeşil koşu değişmez. Bu Mac'in olağan yükünde de (kontrol ortancası 200 ms dolayı) sınırı az aşan, gerçekten yavaş bir kod (ör. 540 ms) `BUSY_COMPUTER` adını alabilir.
+- 150 ms bu Mac'e göredir: ölçülen en düşük kontrol ortancaları 154–167 ms'dir (yük ortalaması yaklaşık 35–70). Tamamen sakin bir makinede ölçülmedi. Daha yavaş bir makinede kırmızı koşular daha çok `BUSY_COMPUTER` adını alır; yeşil koşu değişmez. Bu Mac'in olağan yükünde de (kontrol ortancası 200 ms dolayı) sınırı az aşan, gerçekten yavaş bir kod (ör. 540 ms) `BUSY_COMPUTER` adını alabilir.
 - Yığın hata vermeye başlayacak kadar yük altındaysa (504, Auth 500) koşu `NOT_A_MEASUREMENT` olur ya da kişi oluşturulurken düşer; ikisi de kırmızıdır ve kod hakkında bir şey söylemez.
 - Kırmızı bir koşu yeşil olana kadar tekrarlanmaz: her koşu, yükü ile birlikte yazılır.
 
@@ -111,5 +111,7 @@ O gün bu Mac'te kaydı bulunan bütün koşular. Yük: koşunun başındaki ve 
 | 12:34–12:47 | eski | 164 → 166 | **4771** | **5194** | **2414** | yok | kırmızı; aynı koşuda 504, 7 test düştü |
 | 12:34–12:47 | yeni | 164 → 166 | **1964** | **1779** | **1469** | 1714 / 1245 / 1189 | kırmızı, `BUSY_COMPUTER` ×3 |
 | 12:47–13:00 | yeni | 166 → 99 | **3259** | **7734** | **4756** | 2855 / 7190 / 4038 | kırmızı, `BUSY_COMPUTER` ×3; "yavaş kod" örneği de düştü (kontrolün ayrı koştuğu denetimi yükü hesaba katmıyordu, sonra düzeltildi) |
+| 13:58–14:01 | yeni | 72 → 50 | 431 | 345 | 262 | 303 / 403 / 260 | yeşil, `FAST` ×3 |
+| 13:58–14:01 | eski | 72 → 50 | **631** | 260 | 352 | yok | kırmızı; en yavaş altı çağrı üç kişinin 13 ve 2 numaralı çağrıları |
 
 Kötü örnekler, gerçek yığında (10:17 ve 10:19 koşuları; 30'ar çağrı, p95 ms): mağaza kapalı 142 / 114, saklanan satır 248 / 112, sınırı dolmuş hesap 118 / 51: hepsi 500'ün altında ve hepsi `NOT_A_MEASUREMENT`. Çağrı başına 600 ms ek iş: bekleyen 1128 / 800, hesap yapan 2173 / 2013: hepsi `SLOW_CODE`. Yük 100–166 iken aynı örnekler yine hiç geçmedi: ret, saklanan satır ve hata `NOT_A_MEASUREMENT`, ek iş `BUSY_COMPUTER` (kontrolün kendi p95'i 723 ms ve üstü).
