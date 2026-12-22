@@ -50,3 +50,35 @@ Yerel `supabase/config.toml` içinde `sign_in_sign_ups = 30` (5 dk'da IP başın
 | 429 oranı (`yanit_429`) ve sayısı (`yanit_429_say`) | ölçülmedi |
 | Setup'ta giriş yapılan hesap sayısı (`K6_TOKEN_MAX`) | ölçülmedi |
 | Notlar (darboğaz) | ölçülmedi |
+
+# Yerel p95 Ölçümü: Üyelik Okuması (O2-101, OST-217)
+
+**Statü:** yalnız tek kullanımlık yerel yığında ölçüldü. Deneme ortamında (O2-022 açık) ve canlıda ölçüm yok. Sınır 500 ms'dir ve değişmedi.
+
+| Dosya (`supabase/functions/tests/local/`) | Görevi |
+|---|---|
+| `membership_p95_sessions_local_test.ts` | Ölçüm, kötü örnekler, paylaşılan hesap sınırı (yığın ister) |
+| `p95_control.ts` | Aynı koşudaki kontrol ölçümü (ayrı iş parçacığı) |
+| `p95_verdict.ts`, `p95_verdict_test.ts` | Karar kuralı ve yığınsız testleri |
+
+## Ne ölçülür
+- 20 kişi; her birinin kendi hesabı ve kendi oturumu vardır (erişim belirtecindeki `sub` ve `session_id` ile denetlenir). Satır sayısı 1, 5 ve 10; her biri için 100 çağrı, aynı anda en çok 3.
+- Her çağrıdan önce rastgele kısa bir ara (0–150 ms) verilir. Ara olmadan üç kişi aynı adıma girer: bilgisayarın tek bir duraklaması üç çağrıyı birden yavaşlatır.
+- p95, 100 değerin 96'ncısıdır; hiçbir çağrı hesaptan çıkarılmaz.
+- Mağaza 100 ms'lik sayaçlı saplamadır; gerçek mağaza süresi ve Google OAuth süresi ölçülmez.
+
+## Karar: yalnız `FAST` yeşildir
+| Karar | Anlamı | Test |
+|---|---|---|
+| `NOT_A_MEASUREMENT` | En az bir çağrı işi tam yapmadı (429, saklanan satırdan yanıt, hata, eksik mağaza sorgusu), kişiler hesap ya da oturum paylaştı, ya da kontrol yok. Süreye bakılmadan **önce** denetlenir | kırmızı |
+| `FAST` | p95 ≤ 500 ms. Yük bir çağrıyı yalnız yavaşlatabilir; bu yüzden yoğun bilgisayarda da geçerlidir | yeşil |
+| `SLOW_CODE` | Sınır aşıldı, kontrol bunu açıklamıyor | kırmızı |
+| `BUSY_COMPUTER` | Sınır aşıldı, bilgisayar da yavaştı: kod hakkında lehte ya da aleyhte kanıt yok | kırmızı |
+
+## Yoğun bilgisayar yavaş koddan nasıl ayrılır
+Ölçüm sürerken ayrı bir iş parçacığı aynı yığına sabit bir tur atar: Auth'a kimlik sorusu, iki küçük tablo okuması, 100 ms bekleme, iki küçük okuma. Bu turda işlevin hiçbir satırı yoktur. Yavaş bir çağrı, ancak aynı anda süren bir kontrol turu kendi ortancasına göre en az çağrının sınırı aştığı süre kadar gecikmişse "açıklanmış" sayılır. Açıklanmayan yavaş çağrılar tek başına p95'i sınırın üstüne taşıyorsa karar `SLOW_CODE`, taşımıyorsa ya da kontrolün kendi p95'i 500 ms'yi aşıyorsa `BUSY_COMPUTER` olur.
+
+**Sınırı:** veritabanını kendisi boğan bir işlev kontrolü de yavaşlatır ve `BUSY_COMPUTER` adını alabilir. Bu da kırmızıdır; adı yanlış olabilir, geçemez. Kırmızı bir koşu yeşil olana kadar tekrarlanmaz: her koşu, yükü ile birlikte yazılır.
+
+## Paylaşılan hesabın sınırı ayrı testtir
+Bir hesabın üç oturumu tek sayacı paylaşır: 90 çağrı geçer, sonra her oturum 429 alır; başka bir kişi etkilenmez. Bu testte süre ölçülmez; süre ölçümünde de tek bir 429 koşuyu geçersiz kılar.
