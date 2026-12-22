@@ -197,8 +197,11 @@ def run(out_dir: Path) -> None:
         gone = f"o2-045-teen-deny@{people.DOMAIN}"  # as a test that deletes its account
         db.psql(f"delete from auth.users where email = '{gone}';")
         command("the made-up accounts go", 0, "unseed")
-        # The parent path makes one random value a day; it names no account.
-        expect("no row of them is left", db.rows_left() == {**rows, "motion_consent_daily_salt": 1},
+        # The refused mail above gave its place back: the counter of the whole
+        # day (g:) stays, at zero. It names no account and no address.
+        counters = db.psql("select left(counter_key, 2) || count from public.motion_consent_mail_counters;")
+        expect("only the day's own counter stays", counters.split() == ["g:0"], counters)
+        expect("no row of them is left", db.rows_left() == {**rows, "motion_consent_mail_counters": 1},
                f"{db.rows_left()}, before the accounts {rows}")
         expect("an account with only one of the two marks stays",
                db.psql("select email from auth.users;").strip() == outsider)
