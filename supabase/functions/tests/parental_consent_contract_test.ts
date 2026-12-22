@@ -162,6 +162,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       if (accountDeleteFault) {
         return Response.json({ message: "delete fault" }, { status: 500 });
       }
+      if (deleted.includes(teen)) {
+        return Response.json(
+          { code: "user_not_found", message: "User not found" },
+          { status: 404 },
+        );
+      }
       deleted.push(teen);
       stored = null; // the Auth delete cascades to the consent row
       return Response.json({ id: teen });
@@ -2843,10 +2849,58 @@ Deno.test("O2-041: an account that cannot be deleted leaves the link open for an
     `lines ${lines}`,
   );
   assert(stored!.status === "denied", "closed, not approved");
+  // Nothing resets the row here: the same link finishes the denial, and only
+  // the denial.
+  const view = await post({ action: "view", token });
+  assert(view.status === 410, "a denied link is not open");
+  const approve = await post({ action: "decide", token, decision: "approve" });
+  assert(approve.status === 410, "a denial cannot turn into an approval");
+  assert(stored!.status === "denied", "still denied");
   accountDeleteFault = false;
-  stored = JSON.parse(before);
   const again = await post({ action: "decide", token, decision: "deny" });
   assert(again.status === 200 && deleted.length === 1, "the next try works");
+  assert(stored === null, "the account and its row are gone");
+});
+
+Deno.test("O2-041: an unfinished denial takes no new request for ten minutes, and an expired link does not finish it", async () => {
+  reset();
+  const token = await accountLink();
+  stored = { ...stored!, status: "denied", decided_at: ago(1) };
+  const early = await post(REQUEST, "teen-token");
+  assert(early.status === 429, `early ${early.status}`);
+  assert((await early.json()).error === "too_soon", "too_soon");
+  assert(mails.length === 1 && globalCount() === 1, "no mail, no slot");
+
+  const open = stored;
+  stored = { ...open, expires_at: "2000-01-01T00:00:00Z" };
+  await expectDeadLink("denied and expired", token);
+
+  stored = { ...open, decided_at: ago(11) };
+  const later = await post(REQUEST, "teen-token");
+  assert(later.status === 200, `later ${later.status}`);
+  await expectDeadLink("denied, then replaced", token);
+});
+
+Deno.test("O2-041: a link that expires between lookup and decision decides nothing", async () => {
+  for (const decision of ["approve", "deny"]) {
+    reset();
+    let token = await accountLink();
+    onAccountPatch = () => {
+      stored = { ...stored!, expires_at: "2000-01-01T00:00:00Z" };
+    };
+    const account = await post({ action: "decide", token, decision });
+    assert(account.status === 410, `account ${decision} ${account.status}`);
+    assert(stored!.status === "pending" && deleted.length === 0, "unchanged");
+
+    reset();
+    token = await deviceLinkToken();
+    onDevicePatch = () => {
+      deviceRows[0].expires_at = "2000-01-01T00:00:00Z";
+    };
+    const onDevice = await post({ action: "decide", token, decision });
+    assert(onDevice.status === 410, `device ${decision} ${onDevice.status}`);
+    assert(deviceRows[0].status === "pending", "unchanged");
+  }
 });
 
 // O2-041: parallel requests, per path. The database side of the same facts is
@@ -2887,16 +2941,19 @@ Deno.test("O2-041: parallel requests never pass the global ceiling, per path", a
 
   reset();
   smtp.options = { delayMs: 100 };
-  counters.set(`g:${today()}|${today()}`, GLOBAL_CEILING - 1);
+  // The fixture knows one teen, and the row claim alone lets one request of one
+  // teen through; so the ceiling is already full here. Several teens racing for
+  // the last slots are in tests/local/consent_paths_local_test.ts.
+  counters.set(`g:${today()}|${today()}`, GLOBAL_CEILING);
   const account = await Promise.all(
     Array.from({ length: 5 }, () => post(REQUEST, "teen-token")),
   );
-  assert(
-    account.filter((r) => r.status === 200).length === 1 &&
-      account.filter((r) => r.status === 429).length === 4,
-    `account ${account.map((r) => r.status)}`,
-  );
-  assert(mails.length === 1 && globalCount() === GLOBAL_CEILING, "one mail");
+  for (const r of account) {
+    assert(r.status === 429, `account ${r.status}`);
+    assert((await r.json()).error === "daily_limit", "the ceiling refused it");
+  }
+  assert(mails.length === 0 && globalCount() === GLOBAL_CEILING, "no mail");
+  assert(stored === null, "no row");
 });
 
 Deno.test({

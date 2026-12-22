@@ -342,6 +342,14 @@ async function handleRequest(
   ) {
     return Response.json({ error: "too_soon" }, { status: 429 });
   }
+  // A row that says `denied` belongs to a denial whose account delete has not
+  // finished. No new mail while it may still be running.
+  if (
+    existing?.status === "denied" && existing.decided_at !== null &&
+    now - Date.parse(existing.decided_at) < RESEND_AFTER_MS
+  ) {
+    return Response.json({ error: "too_soon" }, { status: 429 });
+  }
   if (requestsToday >= MAX_REQUESTS_PER_DAY) {
     return Response.json({ error: "daily_limit" }, { status: 429 });
   }
@@ -571,6 +579,7 @@ async function decideDevice(
     // This very link: a newer mail may have replaced it since the lookup.
     .eq("link_digest", linkDigest)
     .eq("status", "pending")
+    .gte("expires_at", new Date().toISOString())
     .select("device_token_digest");
   if (error) {
     return Response.json({ error: "server_unavailable" }, { status: 503 });
@@ -581,21 +590,25 @@ async function decideDevice(
 }
 
 // The account could not be deleted: the link opens again so that the parent can
-// repeat the decision. One retry; a second failure leaves one data-free log
-// line (the account stays restricted: `denied` is not an approval).
+// repeat the decision. One retry; if the row did not open, one data-free log
+// line. The account then stays restricted (`denied` is not an approval) and the
+// same link can still finish the denial (handleDecide).
 async function reopenLink(
   admin: Admin,
   userId: string,
   linkDigest: string,
 ): Promise<void> {
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { error } = await admin
+    const { data, error } = await admin
       .from("motion_parental_consents")
       .update({ status: "pending", decided_at: null })
       .eq("user_id", userId)
       .eq("token_digest", linkDigest)
-      .eq("status", "denied");
-    if (!error) return;
+      .eq("status", "denied")
+      .select("user_id");
+    if (error) continue;
+    if (data && data.length > 0) return;
+    break; // the row is gone or carries another link: nothing to open
   }
   console.error(JSON.stringify({ event: "motion_consent_reopen_failed" }));
 }
@@ -622,11 +635,18 @@ async function handleDecide(
     }
     return decideDevice(admin, device, hashed, decision);
   }
-  if (row.status !== "pending" || Date.parse(row.expires_at) < Date.now()) {
+  // A finished denial leaves no row. A `denied` row that still carries this link
+  // is a denial whose account delete was cut off: the same decision finishes it.
+  const unfinished = row.status === "denied" && decision === "deny";
+  if (
+    (row.status !== "pending" && !unfinished) ||
+    Date.parse(row.expires_at) < Date.now()
+  ) {
     return deadLink();
   }
-  // Both decisions first take the row with ONE guarded update: this link, still
-  // pending. Of parallel decisions exactly one wins; the others change nothing.
+  // Both decisions first take the row with ONE guarded update: this link, not
+  // expired, in the state just read. Of parallel decisions exactly one takes
+  // effect; the others change nothing.
   if (decision === "approve") {
     const { data: taken, error } = await admin
       .from("motion_parental_consents")
@@ -639,6 +659,7 @@ async function handleDecide(
       .eq("user_id", row.user_id)
       .eq("token_digest", hashed)
       .eq("status", "pending")
+      .gte("expires_at", new Date().toISOString())
       .select("user_id");
     if (error) {
       return Response.json({ error: "server_unavailable" }, { status: 503 });
@@ -653,14 +674,22 @@ async function handleDecide(
     .update({ status: "denied", decided_at: new Date().toISOString() })
     .eq("user_id", row.user_id)
     .eq("token_digest", hashed)
-    .eq("status", "pending")
+    .eq("status", row.status)
+    .gte("expires_at", new Date().toISOString())
     .select("user_id");
   if (takeError) {
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
   if (!taken || taken.length === 0) return deadLink();
-  const { error } = await admin.auth.admin.deleteUser(row.user_id);
-  if (error) {
+  let failure: { status?: number } | null;
+  try {
+    failure = (await admin.auth.admin.deleteUser(row.user_id)).error;
+  } catch {
+    failure = {};
+  }
+  // A parallel denial of the same link deleted the account first.
+  if (failure?.status === 404) return deadLink();
+  if (failure) {
     await reopenLink(admin, row.user_id, hashed);
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
@@ -724,8 +753,7 @@ async function handleRequestDevice(
   // rolls the claim back, a refused claim reserves nothing. Only then the mail
   // goes out; a mail that cannot be sent drops the claim and gives all slots
   // back in one more call (motion_device_consent_mail_failed_v2). A slot is
-  // kept exactly when a mail went out. (The 13+ account path keeps its older
-  // mail-then-write order.)
+  // kept exactly when a mail went out.
   // Slots, per UTC day, in append-only day counters that no decision or purge
   // of a consent row touches: five per parent address, five per device token
   // (a token redirected to other addresses is counted on the token key), and,

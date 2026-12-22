@@ -443,6 +443,40 @@ Deno.test("device path: an unknown, expired, replaced or used link is dead and c
   }
 });
 
+Deno.test("account path: a denial cut off before the delete takes no new request and is finished by the same link", async () => {
+  const teen = await newTeen();
+  const row = `${ACCOUNTS}?user_id=eq.${teen.id}`;
+  try {
+    await clean();
+    const token = await linkOf(requestAccount(teen));
+    await rest(env, "PATCH", row, { status: "denied", decided_at: ago(0) });
+    const request = await requestAccount(teen);
+    assertEquals(
+      [request.status, (await request.json()).error],
+      [429, "too_soon"],
+      "no new request during a denial",
+    );
+    const approve = await post({
+      action: "decide",
+      token,
+      decision: "approve",
+    });
+    assertEquals(approve.status, 410, "no approval after a denial");
+    await approve.body?.cancel();
+    assertEquals(await userExists(teen), true, "not deleted yet");
+    // Twice at once: one finishes it, the other one finds a dead link.
+    const both = await Promise.all(
+      [1, 2].map(() => post({ action: "decide", token, decision: "deny" })),
+    );
+    await Promise.all(both.map((r) => r.body?.cancel()));
+    assertEquals(both.map((r) => r.status).sort(), [200, 410], "one finishes");
+    assertEquals(await userExists(teen), false, "the account is gone");
+    await expectDead("finished", token);
+  } finally {
+    await clean([teen]);
+  }
+});
+
 Deno.test("account path: approve and deny at the same moment, exactly one takes effect", async () => {
   await clean();
   for (let round = 0; round < 8; round++) {

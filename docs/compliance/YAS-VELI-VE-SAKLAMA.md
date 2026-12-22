@@ -48,8 +48,9 @@ bazıları `404 invalid_link` alırdı; veli sayfası iki kodu da tanır, uygula
 bu iki eylemi çağırmaz. `withdraw` yanıtları aynıdır.) Sorgu hatası `503`tür:
 kesinti, bağlantıyı geçersiz göstermez. Karar, tam o bağlantıyı taşıyan ve hâlâ
 bekleyen kayda tek korumalı güncellemeyle yazılır; aynı anda gelen kararlardan
-yalnız biri geçer. Ret sırasında hesap silinemezse kayıt yeniden bekler ve veli
-kararı tekrarlayabilir.
+yalnız biri geçer. Ret sırasında hesap silinemezse kayıt yeniden beklemeye
+alınır; bu da olmazsa kayıt `denied` kalır, hesap kısıtlıdır ve aynı bağlantıyla
+(süresi dolmadıysa, yerine yenisi gelmediyse) yinelenen ret silmeyi tamamlar.
 Kanıt: `parental_consent_contract_test.ts` (CI) ve gerçek yerel yığında
 `tests/local/consent_paths_local_test.ts` (paralel istek, kota ve bağlantı; hesap
 ve cihaz yolu ayrı; CI'da koşmaz).
