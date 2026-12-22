@@ -300,6 +300,9 @@ async function answer(
       : deleteUser(path.split("/").pop()!);
   }
   if (path.endsWith("/rpc/motion_edge_rate_slot")) return Response.json(0);
+  if (path.endsWith("/rpc/motion_note_app_day")) {
+    return new Response(null, { status: 204 });
+  }
   if (path.endsWith("/rpc/motion_marker_account_deleted")) {
     if (body.p_store !== "google") throw new Error("receipt store");
     return Response.json(receipts.has(body.p_marker));

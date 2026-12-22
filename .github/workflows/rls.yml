@@ -1,7 +1,7 @@
 name: rls
 
-# OST-215 + YENİ-50: supabase/tests/*.sql (11 dosya) gerçek bir Postgres yığınında CI'da koşar:
-# motion_rls.sql (OST-215) ve kalan 10 SQL testi (YENİ-50), her biri ayrı adımda.
+# OST-215 + YENİ-50: supabase/tests/*.sql (12 dosya) gerçek bir Postgres yığınında CI'da koşar:
+# motion_rls.sql (OST-215) ve kalan 11 SQL testi (YENİ-50), her biri ayrı adımda.
 # 0 USD: GitHub'ın barındırdığı koşucudaki Docker + Supabase CLI ile YEREL, tek kullanımlık yığın;
 # uzak/canlı projeye hiçbir istek gitmez (tools/local_supabase/run_local_suite.sh bunu zorlar: yalnız 127.0.0.1).
 # Üçüncü taraf EYLEM yok: CLI sürüm sayfasından indirilir ve SHA-256 ile DOĞRULANIR
@@ -75,6 +75,9 @@ jobs:
 
       - name: SQL testi (motion_trial_ledger.sql)
         run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_trial_ledger.sql
+
+      - name: SQL testi (motion_unconsented_accounts.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_unconsented_accounts.sql
 
       - name: Every SQL test file has its own step
         run: |

@@ -2,12 +2,47 @@
 
 OST-133; istemci yarısı OST-007 (Ostinato). **Bu belge hukuki görüş ya da hukuki
 güvence değildir.** Toplamanın hukuka uygunluğu ve gizlilik etiketi ayrıca
-değerlendirilir; rıza ve 13 yaş altı kapısı **istemcidedir** (aşağıda "Sunucunun
-doğrulayamadığı"). Kaynak:
+değerlendirilir; rıza ve yaş kapısı **istemcidedir** (aşağıda "Sunucunun
+doğrulayamadığı"). Alanların, izinlerin, alıcının ve sürelerin tek listesi
+`supabase/functions/_shared/motion_observation_fields.v1.json` dosyasıdır;
+testler kodu, tabloyu ve giden raporu bu listeye bağlar (O2-097). Kaynak:
 `supabase/migrations/20261204100000_motion_observations.sql`,
 `supabase/functions/motion-observe/index.ts`,
 `supabase/functions/_shared/motion_observation.ts`. Canlıya uygulama: H1 /
 OST-CORE-002 sırası (bu depodaki PR canlıya gitmez).
+
+## Kapalı gelir (O2-097)
+
+`MOTION_OBSERVE_MODE` yoksa ya da tanınmayan bir değerse kanal kapalıdır: yanıt
+503 `observation_off`, gövde okunmaz, hiçbir şey yazılmaz ve gönderilmez.
+`crash` yalnız çökme raporunu açar, `all` sayaçları da. Dağıtım tek başına
+kanalı açmaz.
+
+## Kimden
+
+Yalnız uygulamada beyan ettiği yaşa göre **18 yaşında ya da daha büyük** olan ve
+raporu **kendisi açan** kişiden. Yaşı bilinmeyen, 18'den küçük, veli onayı
+bekleyen ya da reddedilen kişiden ve başka bir hesabın verdiği izinle hiçbir şey
+gönderilmez. İstek bunu `permission` alanıyla söyler: çökme için
+`adult_crash_v1`, sayaç için `adult_usage_v1`. Birine verilen izin ötekine
+geçmez. Alan yoksa ya da başka bir değerse istek 400 alır; alan saklanmaz.
+
+## Kime (alıcı)
+
+1. **Kendi tablomuz** (`motion_observations`): her zaman; yalnız sunucu rolü okur.
+2. **Bir hata hizmeti:** varsayılan olarak **yoktur**.
+   `MOTION_OBSERVE_RECIPIENT_DSN` girilince, tabloya yazılmış her çökme raporu
+   Sentry zarf biçimiyle bir kez iletilir; sayaçlar iletilmez.
+   - İletilen alanlar listede tek tek yazılıdır: uygulama sürümü, platform, hata
+     sınıfı, uygulamanın kendi çerçeveleri, saate yuvarlanmış zaman ve yalnız o
+     rapora ait rastgele kimlik.
+   - Kurulum işareti, kullanıcı, IP adresi ya da istek başlığı iletilmez.
+     Bağlantıyı telefon değil sunucu kurar. Hizmet, raporun geldiği anı bilir.
+   - Hizmet yanıt vermezse rapor yinelenmez; satır tabloda kalır.
+   - Adres biçimi yanlışsa çökme raporu 503 alır, saklanmaz ve günlüğe adressiz
+     tek satır yazılır.
+   - Alıcı varken çökme tavanı günde **150**'ye iner (ücretsiz planın aylık 5.000
+     hakkı: 31 gün × 150 = 4.650).
 
 ## Ne saklanır
 
@@ -17,7 +52,7 @@ Her olay tek satır (`motion_observations`), kapalı bir sözlükle:
 | -------------- | ------------------------------------------------------------------------------------------------------- |
 | `received_at`  | gelişin saati, SAATE yuvarlanır (veritabanı; daha ince zaman tutulmaz)                                  |
 | `app_id`       | yalnız `ostinato`                                                                                       |
-| `app_version`  | sürüm metni (`2.0.0`, `2.0.0+14`)                                                                       |
+| `app_version`  | sürüm ve yapı numarası (`2.0.0`, `2.0.0+14`); harf kabul edilmez                                        |
 | `platform`     | `ios` ya da `android`                                                                                   |
 | `kind`         | `counter` ya da `crash`                                                                                 |
 | `counter_name` | dört ad: `first_lesson_done`, `day7_return`, `subscription_started`, `restore` (yalnız `counter`)       |
@@ -25,12 +60,18 @@ Her olay tek satır (`motion_observations`), kapalı bir sözlükle:
 | `frames`       | en çok 20 çerçeve: uygulamanın kendi `package:ostinato/…` dosyası, satır no, işlev adı (yalnız `crash`) |
 
 Doğrulama iki katlıdır: uç fonksiyon (`motion_observation.ts`) ve tablonun CHECK
-kısıtları aynı desenleri kullanır; biri atlansa diğeri satırı reddeder.
+kısıtları. O2-097'den beri uç fonksiyon daha sıkıdır: sürümde yalnız sayı, işlev
+adında yalnız Dart'ın kendi boşlukları (`new X`, `<anonymous closure>`) geçer.
+Sürüm üç parçadır, satır numarası en çok 99.999'dur. Bir adın içinde telefon,
+IP adresi, kimlik ya da jeton biçimi varsa (araya nokta, tire ya da alt çizgi
+girse de altı rakam, dört parçalı adres, UUID, rakam içeren 16 ve daha uzun
+harf-rakam dizisi) istek reddedilir; uygulama böyle adları göndermeden önce
+kendisi atmalıdır.
 
 **Sözlüğün kapsamı (dürüst sınır):** sayaç adları, uygulama kimliği, platform ve
 tür **kapalı listedir**. Çökme olayında `error_class` ve `fn` kapalı liste
 DEĞİL, **şekil denetimidir** (harf/rakam/nokta, uzunluk sınırı): sahte bir
-istemci bu alanlara en çok 80 karakterlik rastgele harf-rakam metni yazabilir.
+istemci bu alanlara en çok 80 karakterlik, boşluksuz bir sözcük yazabilir.
 Satırda yine serbest cümle, boşluklu mesaj (`error_class` için), kimlik ya da
 adres taşıyan alan yoktur; istemci tarafında sabit bir hata sınıfı listesi varsa
 sunucuda da listeye çevrilebilir (OST-007 ile).
@@ -59,7 +100,7 @@ akmaya devam eder. Hepsi satırı yazan işlemle birlikte atomik alınır, tavan
 satır yazılmaz (429, `Retry-After`). Cihaz anahtarı, kurulumda bir kez üretilen rastgele 128 bit
 işaretin **günlük tuzlu özetidir** (OST-075'in tuz tablosu: günlük rastgele tuz,
 2 gün sonra silinir); işaretin kendisi hiçbir yerde saklanmaz, sayaç yalnız özet
-ve sayıdır. Yeni sır ya da ortam değişkeni yoktur. Bu sayılar bir **tahmindir**:
+ve sayıdır; bunun için sır gerekmez. Bu sayılar bir **tahmindir**:
 meşru bir cihaz günde birkaç olay gönderir; üretimde 429 oranına bakılıp
 ayarlanır.
 
@@ -74,13 +115,19 @@ silme işlevi de çalışır, böylece olay geldikçe tablo cron'dan bağımsız
 temizlenir. Hiç olay gelmeyen bir dönemde eski satırlar bir sonraki olaya ya da
 cron'a kadar kalır; kesin 30 gün sözü ancak pg_cron açıldıktan sonra
 verilebilir. Canlıya uygulama sırasında pg_cron adımı yapılmadan kanal
-açılmamalıdır.
+açılmamalıdır. Kanal sonradan kapatılırsa olay gelmediği için (2) çalışmaz:
+satırları yalnız pg_cron siler; o yoksa temizlik elle çağrılır.
+
+Bu süre tablo içindir. Veritabanı yedeği, silinen satırı yedeğin kendi ömrü kadar
+daha tutar. Alıcı hizmette saklama en çok 30 gün olmalıdır; bunu kod sağlayamaz,
+hizmet seçilirken planından okunur. Satırda kişi ya da cihaz bağı olmadığı için
+tek bir kişinin kayıtları seçilip silinemez.
 
 ## Sınırlar (dürüst liste)
 
-- **Sunucunun doğrulayamadığı:** rıza (analitik/çökme gönderimi için) ve "13
-  altında kapalı" kuralı. İstek yaş ya da kimlik taşımaz, sunucu bunu bilemez;
-  yalnız istemci kapısı vardır (OST-007). Hukuk teyidi Denetim Mağaza notundan.
+- **Sunucunun doğrulayamadığı:** rıza (analitik/çökme gönderimi için) ve yaş.
+  İstek kimlik taşımaz; `permission` alanı istemcinin beyanıdır, kapı yalnız
+  istemcidedir (OST-007, O2-098). Hukuk teyidi Denetim Mağaza notundan.
 - **Sahte kurulum işareti:** işareti uyduran biri cihaz tavanını aşabilir;
   tabloyu yalnız genel tavanlar sınırlar. Bir genel tavan dolarsa o türden
   gerçek olaylar da ertesi UTC güne dek 429 alır (sahte çökme seli gerçek
@@ -107,4 +154,6 @@ açılmamalıdır.
 `supabase/tests/motion_observations.sql` (RLS ve izinler, CHECK'ler, atomik
 tavanlar, işaretin saklanmaması, 30 gün sınırı) ·
 `_shared/motion_observation_test.ts` (CI) ·
+`tests/observation_channel_test.ts` (CI: örnek kayıtta kişisel veri 0, kapalı
+başlangıç, bu makinedeki deneme alıcısı, alan listesi) ·
 `tests/local/observation_local_test.ts` (uç, 429, paralel genel tavan, çökme tavanının sayaçtan bağımsız tükenmesi).

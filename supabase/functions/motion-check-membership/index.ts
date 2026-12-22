@@ -19,6 +19,7 @@ import {
   authLookupStatus,
   classifyAuthLookup,
 } from "../_shared/motion_auth_lookup.ts";
+import { noteAppDay } from "../_shared/motion_app_day.ts";
 import { recommendedMinVersion } from "../_shared/motion_recommended_version.ts";
 import { reviewGrantIsActive } from "../_shared/motion_review_access.ts";
 import { motionPlusTrialUsed } from "../_shared/motion_trial_ledger.ts";
@@ -90,6 +91,8 @@ Deno.serve(async (request: Request) => {
     CHECK_MEMBERSHIP_RATE,
   );
   if (refused) return refused;
+  // The app this account is used in (O2-054); a failure changes nothing here.
+  await noteAppDay(admin, data.user.id, appId);
   // Advisory field of the 200 answers (OST-204); null adds nothing.
   const recommended = recommendedMinVersion(
     (name) => Deno.env.get(name),

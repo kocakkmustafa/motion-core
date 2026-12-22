@@ -39,8 +39,8 @@ IN 18 (DPDP); ID 18; SA 18; AE 18; TR 18; AU 16; CH 16; diğer → 16.
    `view` ile maskeli genç e-postasını gösterir, `decide` ile onay/ret gönderir.
 4. Onay → kısıt kalkar. **Ret → hesap silinir** (silme makbuzu yazılır; beş
    app'teki hesap dosyaları çevrimiçi açılışta temizlenir).
-5. Onaylanmayan hesap 30 gün sonra `motion_purge_unconsented_accounts()` ile
-   silinir (zamanlama ayrı onaylı operasyon).
+5. Onaylanmayan hesap **kapalı kalır; kendiliğinden silinmez**. 30 günlük silme
+   tasarlandı ama çalışmıyor: aşağıda "Onaylanmamış hesapların temizliği".
 
 **Kullanılamayan bağlantı (O2-041):** bilinmeyen, bozuk, süresi dolmuş, yeni
 postayla değişmiş ya da kullanılmış bağlantı `view` ve `decide` için hep aynı
@@ -65,8 +65,9 @@ onayı) bırakılır; sayfa 18 yaş altı notunu gösterir. Hesap özellikleri i
 politikada da onaya kadar kapalıdır; 13 yaş altı bandı hiç satın alamaz; sunucu
 doğrulaması değişmez. **Kurucu K-2 (2026-10-27):** beş app de
 `storeFamilyControls` seçer; Core varsayılanı (`parentalConsentRequired`) API
-için aynen kalır, hiçbir app'te kullanılmaz. **Dikkat:** onaylanmayan hesap 30 gün sonra silinir
-(madde 5); mağaza aboneliği bununla iptal olmaz; Ostinato'da yeni hesapta geri
+için aynen kalır, hiçbir app'te kullanılmaz. **Dikkat:** ödeme yapmış ya da
+denemesi olan hesap onaysız da olsa temizliğe girmez (madde 5). Hesap başka yoldan
+silinirse mağaza aboneliği bununla iptal olmaz; Ostinato'da yeni hesapta geri
 yüklenir (aşağıda "Silinen hesabın aboneliği"), diğer app'lerde şimdilik
 geri yüklenmez —
 K-2 ile bu durum beş app'te de oluşabilir (veli onayı almadan mağaza
@@ -163,7 +164,7 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
   başka sayaç adlandırılamaz). Sayaçlar OST-053'ün gün anahtarlı
   tablosundadır; onay yalnız o velinin `p:` satırını siler. Dünden eski günler (her anahtar ailesi: `p:`, `d:`, `i:`, `g:`)
   `request_capped_v2` çağrısında silinir; ayrıca temizlik işi
-  (`motion_purge_unconsented_accounts`, zamanlama ayrı onaylı operasyon) ve 13+
+  (`motion_consent_housekeeping`, zamanlama ayrı onaylı operasyon) ve 13+
   yolunun en iyi çaba temizliği (yalnız `i:`) vardır.
 - Veritabanında iki sürüm yan yanadır (eklemeli): OST-075 işlevleri
   (`motion_device_consent_request_capped`, `…_mail_failed`, `motion_consent_slot_keys`)
@@ -205,19 +206,65 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
 |---|---|---|
 | Hesap + ürün verisi | Silmede hemen | `motion-delete-account` → Auth kullanıcı silme; `motion_profiles`, `motion_entitlements`, `motion_age_declarations`, `motion_parental_consents` FK cascade; anonim makbuz (UUID özeti) |
 | Diğer cihaz/app yerel verisi | Sonraki çevrimiçi açılış | Makbuz okuma → yalnız onaylı UUID dosyaları silinir; çevrimdışı cihaz bağlanana kadar dosyayı tutar (silme kanıtı yoksa silmez) |
-| Uygulama/altyapı logları | ≤ 30 gün | Supabase plan log saklaması (Pro 7 gün); Core istemcisi kimlik/şifre/token loglamaz |
-| Yedekler | 30 gün döngü | PITR/yedek penceresi ≤ 30 gün (proje ayarı, ayrı onay) |
-| Restore sonrası | Restore'dan hemen sonra | `motion_reapply_deleted_accounts(digests)` — veritabanı dışı silme günlüğündeki özetler yeniden uygulanır: makbuz yeniden yazılır, dirilen Auth kullanıcıları silinir |
+| Uygulama/altyapı logları | Hedef: ≤ 30 gün | Süreyi barındırma planı belirler. Core istemcisi kimlik/şifre/token loglamaz |
+| Yedekler | Hedef: ≤ 30 gün | Yedek penceresini barındırma planı belirler |
+| Restore sonrası | Restore'dan hemen sonra | `motion_reapply_deleted_accounts(digests)` — veritabanı dışı silme günlüğündeki özetler yeniden uygulanır: makbuz yeniden yazılır, dirilen Auth kullanıcıları silinir. Sıra: bütün zamanlamalar kapalı; eksik migration'lar; `motion_cleanup_notices` ve `motion_cleanup_lists` boşaltılır, `rule_start` işareti restore gününe alınır (yedekten sonra gelen koruma ve kullanım kayıpken eski bildirim geçerli sayılmasın); araçta `replay-check` (kaç yaşayan hesap silinecek, kaçı ödemeli ya da korumalı); ancak sayı açıklanabiliyorsa `log-digests` ve yeniden uygulama; geri okuma; `log`. Günlük ile veritabanı ayrılıyorsa neden bulunmadan yeniden uygulama yapılmaz; elle onarılmış hesap araçta `void` ile günlükten düşülür |
 | Silme makbuzu (yalnız özet) | Hedef: en çok 3 yıl (aşağıdaki iki istisna dışında) | `motion_purge_old_deletion_receipts()` — sabit 3 yıl, argüman almaz; makbuz zamanı `created_at`. Günlük çalıştırma (03:17 UTC) `motion_schedule_receipt_purge()` ile pg_cron'a kaydedilir; migration bunu çağırmaz. **Durum: yerelde kanıtlandı, canlıya uygulanmadı; canlıda zamanlama kayıtlı değil** (ayrı onaylı operasyon). Migration'dan önce yazılmış makbuzların gerçek silme zamanı bilinmez; hepsi migration anını alır, yani 3 yıldan biraz uzun tutulur (birinci istisna). Restore sonrası `motion_reapply_deleted_accounts` daha önce temizlenmiş bir özeti yeniden yazarsa makbuz `created_at = şimdi` alır ve yeni 3 yıl başlar (ikinci istisna). Oturumu kalmamış ve çevrimdışı kalmış bir cihaz, makbuzu 3 yıl sonra temizlenmiş bir hesabın dosyalarını artık makbuzdan silemez |
-| Onaylanmamış genç hesabı | 30 gün | `motion_purge_unconsented_accounts()` |
+| Onaylanmamış genç hesabı | Onay, ret ya da kullanıcının kendi silmesine kadar | Kendiliğinden silinmez; hesap kapalı kalır. Aşağıda "Onaylanmamış hesapların temizliği" |
+| Kullanılan uygulama ve son gün (`motion_account_app_days`) | Hesapla birlikte (silmede cascade) | Uygulama başına tek satır, yalnız gün; geçmiş tutulmaz. Yalnız sunucu |
+| Temizlik koruması, "veliye soruldu" günü, bildirim zamanı (`motion_account_holds`, `motion_parent_mail_attempts`, `motion_cleanup_notices`) | Hesapla birlikte (silmede cascade) | Adres, ad ya da açıklama yazılmaz. Yalnız sunucu |
+| Aylık sayım, liste özeti (`motion_unconsented_counts`, `motion_cleanup_lists`) | 400 gün; 45 gün | Yalnız sayı ve özet; `motion_consent_housekeeping()` siler |
 | Kapanan destek kaydı | 90 gün | Destek kutusu (`support@yulalab.com`) operasyonu; Core dışında |
 | Fatura/abonelik | Yalnız yasal süre | Apple/Google mağaza kayıtları (abonelik satışı açık: kurucu kararı 23 Eki 2026, `motionSubscriptionSalesAvailable = true`); Core yalnız `motion_entitlements` hak kaydını tutar, hesap silmede cascade ile gider. Mağaza aboneliği silmeyle iptal olmaz |
 | Motion+ deneme defteri (`motion_trial_ledger`) | Hesapla birlikte (silmede cascade) | Hesap başına tek Motion+ ücretsiz denemesi; yalnız uygulama/mağaza/işlem referansı ve başlangıç zamanı, istemci yalnız kendi satırının app/zaman alanlarını okur |
 
+### Onaylanmamış hesapların temizliği (O2-054)
+
+**Çalışan bir silme yok.** Eski ad `motion_purge_unconsented_accounts(interval)`
+artık hesap silmez: verilen süreye bakmaz, yalnız `motion_consent_housekeeping()`
+çağırır ve 0 döner. Bakım süresi geçmiş bağlantıları kapatır, 30 günden eski cihaz
+isteklerini, eski posta sayaçlarını ve tuzları siler; hesaba dokunmaz.
+
+- **Kural tek yerdedir:** `motion_unconsented_classes()`. Her hesap tek sınıfa düşer;
+  tanınmayan hesap korunur. Yalnız şu hesap aday olabilir: ülkesinin rıza yaşının
+  altında, velisine hiç sorulmamış, beyanı 30 günden eski, 30 gündür kullanılmamış,
+  tek uygulamada kullanıldığı **bilinen**, satın alması, denemesi, profili, saklanmış
+  çalışması, mağaza inceleme erişimi ve koruma kaydı olmayan hesap. Ödeme yapmış genç
+  onay olmadan kapalı kalır, silinmez. Son 30 günde kullanılmış hesap bekletilir ve
+  sayımda görünür.
+- **Bugün kimse aday olamaz:** beş uygulamanın her açılışta kullanım bildirmesi ve
+  30 günün başlangıç işareti gerekir (`motion_cleanup_marks`); migration hiçbir işaret
+  yazmaz. Kurallar (yaş tablosu dahil) değişirse 30 gün yeniden başlar.
+- **Sayım** `motion_unconsented_count()`: salt okur, yalnız sınıf adı ve sayı.
+- **Silme** (`motion_cleanup_approve`, `_begin`, `_delete_one`) teslim edilir ama
+  **hiçbir rolün çalıştırma yetkisi yoktur**, sahibin de. Yetki ayrı, onaylı bir canlı
+  adımdır. Koşul: en az 7 gün arayla iki liste, 14 ile 60 gün arası önce ulaşmış bildirim,
+  veritabanı dışındaki silme günlüğü, sayıyı ve listeyi adlandıran 48 saatlik onay; bir
+  koşuda en çok 10 hesap. Durma koşulları bayrakla geçilemez.
+- **Araç** `tools/account_cleanup/`: varsayılanı sayımdır ve hiçbir şey silmez; silen
+  kip yalnız yerel test veritabanının adresini kabul eder. Silme günlüğünün yeri bir
+  ayardır; yer ayarlanmadıysa hiçbir şey silinmez.
+- **Altı aydır kullanılmayan hesaplar (O2-055):** yalnız sayım,
+  `motion_idle_count()`; araçta `idle`. Silen bir işlev, liste ya da zamanlama yoktur
+  ve hiçbir metin altı ay sonra silme sözü vermez. Ödemeli, denemeli, korumalı, birden
+  çok uygulamada kullanılmış ya da uygulaması bilinmeyen hesaplar ayrı sayılır.
+  Çevrimdışı çalışan biri sunucuda kullanılmıyor görünür: sayı üst sınırdır.
+- **Zamanlama** iki işlevle **kapalı** kaydedilir: `motion_schedule_unconsented_count()`
+  (ayın 1'i 04:07 UTC, yalnız sayım) ve `motion_schedule_consent_housekeeping()` (her
+  gün 04:17 UTC). Migration ikisini de çağırmaz. Bakım, 13 yaş altı cihaz yolundan
+  **önce** açılmalıdır; cihaz postasındaki "en fazla 30 gün" sözü ona dayanır.
+- **Sıra:** bu migration, `motion_purge_unconsented_accounts` işlevini değiştiren
+  öncekilerle (`20261117100000`, `20261203100000`) **aynı seferde** uygulanır; arada
+  eski işlevi çağıran bir zamanlama açık olmamalıdır.
+- Hangi metnin hangi süreye söz verdiği ve işin çalışıp çalışmadığı
+  `tools/account_cleanup/promises.v1.json` içinde yazar; metin ile gerçek ayrılırsa
+  testi kırmızı olur.
+
 **Silme günlüğü veritabanı dışında tutulmalıdır**: aksi halde restore, restore
-noktasından sonraki makbuzları da geri alır. Önerilen: her gün yeni makbuz
-özetlerinin (yalnız özet, kişisel veri yok) ayrı, şifreli, ≥ 30 gün saklanan bir
-konuma dışa aktarımı. Konum ve iş zamanlaması ayrı servis kararıdır.
+noktasından sonraki makbuzları da geri alır. Araç (`log`) yeni makbuz özetlerini
+(yalnız özet, kişisel veri yok) veritabanı dışındaki şifreli bir klasöre ekler;
+satırlar zincirlidir, eksilen ya da değişen satır fark edilir. Klasör ve anahtar
+ayardır; ne sıklıkta çalışacağı ayrı servis kararıdır.
 
 ## Silinen hesabın aboneliği: Ostinato'da geri yükleme (OST-056, karar H-2)
 

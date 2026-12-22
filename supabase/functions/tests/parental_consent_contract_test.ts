@@ -872,7 +872,12 @@ Deno.test("every locale says account deletion does not cancel a store subscripti
         note.includes("Apple") && note.includes("Google Play"),
       `${locale} store subscription note`,
     );
-    assert(paragraphs.at(-3)!.includes("30"), `${locale} note follows decline`);
+    // O2-054: no text names a time after which an account would be deleted.
+    assert(
+      !/30/.test(paragraphs.join("").replace("{expiresAt}", "")) &&
+        !paragraphs.at(-3)!.includes("http"),
+      `${locale} note follows decline, no deletion after a time`,
+    );
     if (locale in approved) {
       assert(note === approved[locale], `${locale} approved wording`);
     }
@@ -1333,7 +1338,7 @@ Deno.test("every consent mail has all fourteen languages with the same placehold
       `${name}: fourteen languages`,
     );
     const paragraphs = mails.en.text.split("\n\n");
-    const thirty = mails.en.text.match(/30/g)!.length;
+    const thirty = mails.en.text.match(/30/g)?.length ?? 0;
     for (const [locale, mail] of Object.entries(mails)) {
       const label = `${name}/${locale}`;
       assert(
@@ -1351,7 +1356,7 @@ Deno.test("every consent mail has all fourteen languages with the same placehold
         `${label} paragraphs`,
       );
       assert(
-        mail.text.match(/30/g)?.length === thirty,
+        (mail.text.match(/30/g)?.length ?? 0) === thirty,
         `${label} names the 30 days as often as English`,
       );
       assert(mail.text.endsWith(paragraphs.at(-1)!), `${label} sender line`);

@@ -63,6 +63,25 @@ begin
 end;
 $test$;
 
+-- 1a) The row has exactly the published columns (O2-097: the same list is in
+--     supabase/functions/_shared/motion_observation_fields.v1.json).
+do $test$
+declare
+  found text[];
+begin
+  select array_agg(attname::text order by attname::text collate "C") into found
+    from pg_attribute
+    where attrelid = 'public.motion_observations'::regclass
+      and attnum > 0 and not attisdropped;
+  if found is distinct from array[
+    'app_id', 'app_version', 'counter_name', 'error_class', 'frames', 'id',
+    'kind', 'platform', 'received_at'
+  ] then
+    raise exception 'motion_observations has other columns than published: %', found;
+  end if;
+end;
+$test$;
+
 -- 1b) The client roles really are refused, also across users: a stored row is
 --     not readable by a signed-in account, and neither role can write.
 do $test$
