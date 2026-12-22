@@ -591,7 +591,7 @@ Deno.test("request mails one link and stores only digests", async () => {
   assert(response.status === 200, `status ${response.status}`);
   assert(mails.length === 1, "one mail");
   assert(mails[0].to === "<parent@example.invalid>", "normalised recipient");
-  assert(mails[0].subject.includes("Motion"), "localized subject");
+  assert(mails[0].subject.includes("Yula Lab"), "localized subject");
   assert(
     mails[0].text.includes("https://example.invalid/consent#token="),
     "link in fragment",
@@ -861,7 +861,7 @@ Deno.test("every locale says account deletion does not cancel a store subscripti
     const note = paragraphs.at(-2)!;
     assert(
       paragraphs.length === 7 &&
-        paragraphs.at(-1) === "YULAlab · support@yulalab.com",
+        paragraphs.at(-1) === "Yula Lab · support@yulalab.com",
       `${locale} paragraph count and footer`,
     );
     assert(
