@@ -175,3 +175,54 @@ jobs:
 
       - name: Check account, product and provider boundaries
         run: deno test --allow-env --allow-net=127.0.0.1 supabase/functions/_shared/motion_purchase_claim_test.ts supabase/functions/_shared/motion_entitlement_refresh_test.ts supabase/functions/_shared/motion_smtp_test.ts supabase/functions/_shared/motion_store_provider_test.ts supabase/functions/_shared/motion_review_access_test.ts supabase/functions/tests/deletion_contract_test.ts supabase/functions/tests/parental_consent_contract_test.ts supabase/functions/tests/store_notifications_test.ts supabase/functions/tests/trial_ledger_test.ts supabase/functions/tests/store_rate_limit_test.ts supabase/functions/_shared/motion_membership_ttl_test.ts supabase/functions/_shared/motion_membership_rows_test.ts supabase/functions/_shared/motion_ostinato_restore_test.ts supabase/functions/_shared/motion_observation_test.ts supabase/functions/_shared/motion_auth_lookup_test.ts supabase/functions/tests/membership_auth_failure_test.ts
+
+      - name: Every CI-runnable Deno test is on the list above
+        # supabase/functions/tests/local/ needs a running Supabase stack and is left out on purpose.
+        run: |
+          grep -E '^        run: deno test --allow-env --allow-net=127\.0\.0\.1( supabase/functions/[^ ]+_test\.ts)+$' .github/workflows/ci.yml | grep -oE 'supabase/functions/[^ ]+_test\.ts' | sort > "$RUNNER_TEMP/listed"
+          git ls-files -z supabase/functions | tr '\0' '\n' | grep -E '(/__tests__/.*|(/|_|\.)test)\.(ts|tsx|mts|js|jsx|mjs)$' | grep -v '^supabase/functions/tests/local/' | sort > "$RUNNER_TEMP/present"
+          [ -s "$RUNNER_TEMP/listed" ] || { echo "FAIL: the deno test line above was not recognised; update this step with it"; exit 1; }
+          diff "$RUNNER_TEMP/listed" "$RUNNER_TEMP/present" || { echo "FAIL: '<' is listed but not in the repo, '>' is in the repo but never runs"; exit 1; }
+          echo "OK: $(wc -l < "$RUNNER_TEMP/listed") Deno test files listed and present"
+
+  offline-tool-tests:
+    name: Çevrimdışı araç testleri (hasat kuralları, yerel yığın koşucusu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Harvest rig rules (offline)
+        # test_rig.py is left out: it needs OpenCV and NumPy, which CI does not install.
+        run: |
+          for t in d1_gate eligibility first_person_plural rig_provenance weak_active_tier; do
+            python3 "tools/harvest_rig/tests/test_$t.py"
+          done
+
+      - name: Local Supabase runner guards (recording shims, no stack)
+        run: bash tools/local_supabase/run_local_suite_test.sh
+
+  migration-order:
+    name: Göç sırası kanıtının testleri
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The tests read the frozen apps' pins from the history.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Göç sırası testleri (Docker'sız)
+        # The full proof on a Supabase stack stays local (tools/migration_order/migration_order_proof.sh).
+        run: python3 -I -m unittest discover -s tools/migration_order -p 'test_*.py' -v

@@ -5,6 +5,11 @@ let handler: (request: Request) => Promise<Response>;
 let deleted: string[] = [];
 let denyAuth = false;
 let failDelete = false;
+// O2-053: Auth's own refusal (status and error code), and tokens of other
+// accounts. Every other token still belongs to alice.
+let authRefusal: { status: number; code: string } | null = null;
+const tokenOwners: Record<string, string> = { "Bearer bob-token": bob };
+let lookups = 0;
 const originalServe = Deno.serve;
 const originalFetch = globalThis.fetch;
 Deno.env.set("SUPABASE_URL", "http://127.0.0.1:54321");
@@ -17,10 +22,23 @@ Deno.serve = ((callback: unknown) => {
 globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
   if (url.endsWith("/auth/v1/user")) {
+    lookups++;
+    if (authRefusal) {
+      return Promise.resolve(
+        Response.json(
+          { code: authRefusal.code, message: "fixture refusal" },
+          {
+            status: authRefusal.status,
+            headers: { "x-supabase-api-version": "2024-01-01" },
+          },
+        ),
+      );
+    }
+    const sent = new Headers(init?.headers).get("Authorization") ?? "";
     return Promise.resolve(
       Response.json(
         denyAuth ? { message: "invalid token" } : {
-          id: alice,
+          id: tokenOwners[sent] ?? alice,
           aud: "authenticated",
           created_at: "2026-10-02T00:00:00Z",
           app_metadata: {},
@@ -30,13 +48,14 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       ),
     );
   }
-  if (
-    url.endsWith("/auth/v1/admin/users/" + alice) && init?.method === "DELETE"
-  ) {
-    deleted.push(alice);
+  const target = [alice, bob].find((id) =>
+    url.endsWith("/auth/v1/admin/users/" + id)
+  );
+  if (target && init?.method === "DELETE") {
+    deleted.push(target);
     return Promise.resolve(
       Response.json(
-        failDelete ? { message: "fixture failure" } : { id: alice },
+        failDelete ? { message: "fixture failure" } : { id: target },
         { status: failDelete ? 500 : 200 },
       ),
     );
@@ -130,6 +149,8 @@ function reset() {
   deleted = [];
   denyAuth = false;
   failDelete = false;
+  authRefusal = null;
+  lookups = 0;
 }
 for (
   const confirmation of [
@@ -250,6 +271,85 @@ Deno.test("a refusal and a failure leak no user id", async () => {
   reset();
   const mismatch = await call({ confirmation: "DELETE", expectedUserId: bob });
   assert(!JSON.stringify(await mismatch.json()).includes(alice), "409 body");
+});
+// O2-053: every path without a live session of the account itself is refused,
+// and the released clients keep the answers they get today.
+for (
+  const [name, status, code] of [
+    ["an expired token", 403, "bad_jwt"],
+    ["a signed-out session", 403, "session_not_found"],
+    ["the token of an account that is already gone", 403, "user_not_found"],
+    ["a project key or other token without a user", 403, "bad_jwt"],
+  ] as const
+) {
+  Deno.test(
+    "O2-053: " + name + " is refused and never deletes",
+    async () => {
+      reset();
+      authRefusal = { status, code };
+      try {
+        const r = await call({ confirmation: "DELETE", expectedUserId: alice });
+        assert(r.status === 401, "status");
+        assert(
+          await r.text() === '{"error":"unauthorized"}',
+          "the refusal says nothing else",
+        );
+        assert(lookups === 1, "Auth was asked once");
+        assert(deleted.length === 0, "delete count");
+      } finally {
+        reset();
+      }
+    },
+  );
+}
+Deno.test("O2-053: a request without a session never reaches Auth", async () => {
+  reset();
+  const r = await handler(
+    new Request("http://127.0.0.1/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "apikey": "fixture" },
+      body: JSON.stringify({ confirmation: "DELETE", expectedUserId: alice }),
+    }),
+  );
+  assert(r.status === 401, "status");
+  assert(await r.text() === '{"error":"unauthorized"}', "body");
+  assert(lookups === 0 && deleted.length === 0, "nothing was asked");
+});
+Deno.test("O2-053: another account's session never deletes the named account", async () => {
+  reset();
+  const other = { authorization: "Bearer bob-token" };
+  const refused = await call(
+    { confirmation: "DELETE", expectedUserId: alice },
+    other,
+  );
+  assert(refused.status === 409, "status");
+  assert(await refused.text() === '{"error":"account_changed"}', "body");
+  assert(deleted.length === 0, "delete count");
+  // Names other than expectedUserId are ignored: the session's own account goes.
+  const own = await call(
+    { confirmation: "DELETE", userId: alice, appId: "someapp" },
+    other,
+  );
+  assert(own.status === 200, "own deletion");
+  assert(deleted.length === 1 && deleted[0] === bob, "only bob is deleted");
+});
+// The released clients (Ostinato 1.0.2 and 1.0.3 and the four frozen apps) send
+// exactly this body with the access token they hold, and read `deleted` and
+// `userId` from the answer. A new condition on that request would refuse them:
+// that is a founder's decision, not a side effect of another change.
+Deno.test("O2-053: the released clients' deletion request keeps its exact answer", async () => {
+  reset();
+  const r = await call({ confirmation: "DELETE", expectedUserId: alice });
+  assert(r.status === 200, "status");
+  assert(
+    r.headers.get("content-type") === "application/json",
+    "content type",
+  );
+  assert(
+    await r.text() === '{"deleted":true,"userId":"' + alice + '"}',
+    "exact body",
+  );
+  assert(deleted.length === 1 && deleted[0] === alice, "delete count");
 });
 Deno.test("fixture transport closed", () => {
   globalThis.fetch = originalFetch;
