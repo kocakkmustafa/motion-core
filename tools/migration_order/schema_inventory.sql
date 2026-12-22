@@ -3,6 +3,9 @@
 -- same schema print the same lines. Kinds: schema, relation, column,
 -- constraint, index, policy, function, trigger, acl (table/column/function/
 -- schema/sequence grants), defacl (default privileges), extension.
+-- An ACL of '-' is the built-in default (NULL in the catalog; for a function
+-- that means PUBLIC may execute); an empty one means every grant was revoked.
+-- View definitions and enum labels are covered by the pg_dump diff only.
 -- Run as a superuser (supabase_admin) so no schema is hidden by privileges.
 with ns as (
   select oid, nspname from pg_namespace
@@ -19,7 +22,8 @@ lines as (
   select 'schema|' || nspname || '|owner=' || pg_get_userbyid(n.nspowner) as l
     from pg_namespace n where n.oid in (select oid from ns)
   union all
-  select 'acl|schema ' || nspname || '|' || coalesce(array_to_string(array(select x from unnest(n.nspacl) x order by 1), ','), '-')
+  select 'acl|schema ' || nspname || '|' || case when n.nspacl is null then '-'
+         else array_to_string(array(select x::text from unnest(n.nspacl) x order by 1), ',') end
     from pg_namespace n where n.oid in (select oid from ns)
   union all
   select 'extension|' || e.extname || '|schema=' || e.extnamespace::regnamespace::text || ' version=' || e.extversion
@@ -30,7 +34,8 @@ lines as (
     from rel
   union all
   select 'acl|relation ' || nspname || '.' || relname || '|'
-         || coalesce(array_to_string(array(select x::text from unnest(relacl) x order by 1), ','), '-')
+         || case when relacl is null then '-'
+         else array_to_string(array(select x::text from unnest(relacl) x order by 1), ',') end
     from rel
   union all
   -- Columns keep their order (attnum differs only by dropped columns, which
@@ -71,7 +76,8 @@ lines as (
     from pg_proc p join ns on ns.oid = p.pronamespace join pg_language l on l.oid = p.prolang
   union all
   select 'acl|function ' || ns.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')|'
-         || coalesce(array_to_string(array(select x::text from unnest(p.proacl) x order by 1), ','), '-')
+         || case when p.proacl is null then '-'
+         else array_to_string(array(select x::text from unnest(p.proacl) x order by 1), ',') end
     from pg_proc p join ns on ns.oid = p.pronamespace
   union all
   select 'trigger|' || ns.nspname || '.' || c.relname || '.' || t.tgname || '|' || pg_get_triggerdef(t.oid)

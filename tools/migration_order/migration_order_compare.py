@@ -16,11 +16,13 @@ This module reads that directory and decides:
   2. catalog inventory of A == inventory of B (tables, columns, constraints,
      indexes, policies, functions, triggers, grants, default privileges)
   3. the sample rows survive the remaining migrations (same fingerprint)
-  4. the old contract still holds: every table/column/function in `public`
-     at the previous version exists in the final schema with the same type /
-     signature, and the frozen server contract (tables + RPC) is present
-  5. the comparison is not blind: the negative control (B plus one extra
-     index) differs from A in both the dump and the inventory
+  4. the old contract still holds: every table, column and client-callable
+     function in `public` at the previous version exists in the final schema
+     with the same type / signature / return type, no old column became NOT
+     NULL, and the frozen server contract (tables + RPC) is present
+  5. the comparison is not blind: each negative control (B plus one extra
+     index, then plus one extra grant) changes both the dump and the
+     inventory against the state just before it
   6. applied migration versions: A = all files, B = previous set then all
   7. SQL tests: every supabase/tests/*.sql file passes on A and on B
   8. the consumer contract gate output and its files are unchanged
@@ -134,7 +136,16 @@ def additive_problems(prev: list[str], final: list[str], schema: str = "public")
     for ident in client_callable_functions(prev, schema):
         if ident not in f.get("function", {}):
             problems.append(f"client-callable function {ident} is gone (signature changed or dropped)")
+            continue
+        old, new = (_returns(x["function"].get(ident, "")) for x in (p, f))
+        if old != new:
+            problems.append(f"client-callable function {ident} changed return type {old} -> {new}")
     return problems
+
+
+def _returns(definition: str) -> str:
+    m = re.search(r" returns=(.*?) lang=", definition)
+    return m.group(1) if m else ""
 
 
 # An ACL item that lets a client role (or everyone) execute: "anon=X/...",
@@ -272,7 +283,7 @@ def report(out_dir: Path, root: Path) -> int:
     cleaned = read_lines(out_dir / "b-sample-cleanup.txt")
     ev["sample"]["left_after_cleanup"] = cleaned
     check(len(fp_before) >= 8 and all(l.split("|")[2] != "0" for l in fp_before) and fp_before == fp_after,
-          f"sample survives the remaining migrations: {len(fp_before)} tables, {rows} rows, fingerprint equal")
+          f"sample survives the remaining migrations: {len(fp_before)} tables, {rows} rows, fingerprint {'equal' if fp_before == fp_after else 'DIFFERENT'}")
     check(cleaned == ["left|0"], f"sample removed before the SQL tests (rows left: {cleaned})")
 
     prev_inv = read_lines(out_dir / "b-prev-inventory.txt")
@@ -289,7 +300,7 @@ def report(out_dir: Path, root: Path) -> int:
         check(not probs, f"frozen server contract present at {label} version ({len(contract['tables'])} tables, {len(contract['rpcs'])} rpc)" + (f": {probs}" if probs else ""))
 
     ev["negative_control"] = {}
-    prev_dump, prev_inv = dump_a, inv_a
+    prev_dump, prev_inv = dump_b, inv_b
     for stem, what in (("b-negative", "one extra index"), ("b-negative2", "one extra grant")):
         neg_dump = normalize_dump((out_dir / f"{stem}-dump.sql").read_text(encoding="utf-8"))
         neg_inv = read_lines(out_dir / f"{stem}-inventory.txt")

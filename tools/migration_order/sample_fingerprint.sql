@@ -1,16 +1,18 @@
 -- O2-021: fingerprint of the previous-version sample. Only the columns that
 -- exist at 20261029120000 are read, so the same query runs before and after
 -- the remaining migrations; equal output = no sample row lost or rewritten.
+-- Of auth.users only the columns the sample sets are read; of the public
+-- tables, every column.
 -- One line per table: fp|<table>|<rows>|<md5 of the ordered rows>.
 select 'fp|' || t || '|' || n || '|' || coalesce(h, '-') from (
   select 'auth.users' as t, count(*) as n,
-         md5(string_agg(row(id, aud, role, raw_user_meta_data)::text, ',' order by id)) as h
+         md5(string_agg(row(id, aud, role, raw_user_meta_data, created_at, updated_at)::text, ',' order by id)) as h
     from auth.users where id::text like '0a210000-%'
   union all
   select 'motion_profiles', count(*), md5(string_agg(row(user_id, display_name, created_at, updated_at)::text, ',' order by user_id))
     from public.motion_profiles
   union all
-  select 'motion_age_declarations', count(*), md5(string_agg(row(user_id, birth_year_month, country, policy_version)::text, ',' order by user_id))
+  select 'motion_age_declarations', count(*), md5(string_agg(row(user_id, birth_year_month, country, policy_version, declared_at)::text, ',' order by user_id))
     from public.motion_age_declarations
   union all
   select 'motion_parental_consents', count(*), md5(string_agg(row(user_id, status, parent_email_digest, token_digest, locale,

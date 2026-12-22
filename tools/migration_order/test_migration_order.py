@@ -33,7 +33,7 @@ INV = [
     "function|public.f(p uuid)|kind=f returns=boolean lang=sql secdef=true volatile=s strict=false config=search_path= owner=postgres src_md5=x",
     "acl|relation public.t|postgres=arwdDxtm/postgres",
     "acl|function public.f(p uuid)|authenticated=X/postgres,postgres=X/postgres",
-    "function|public.internal(p uuid)|kind=f returns=void",
+    "function|public.internal(p uuid)|kind=f returns=void lang=sql",
     "acl|function public.internal(p uuid)|postgres=X/postgres,service_role=X/postgres",
     "policy|public.t.own|PERMISSIVE SELECT to authenticated using (id = auth.uid()) check -",
     "relation|auth.users|kind=r rls=true force_rls=false owner=supabase_auth_admin",
@@ -82,6 +82,20 @@ class Inventory(unittest.TestCase):
     def test_server_only_function_may_change_signature(self):
         final = [l.replace("internal(p uuid)", "internal(p uuid, q text)") for l in INV]
         self.assertEqual(moc.additive_problems(INV, final), [])
+
+    def test_client_callable_return_type_change_is_seen(self):
+        final = [l.replace("returns=boolean lang", "returns=text lang") for l in INV]
+        self.assertEqual(moc.additive_problems(INV, final),
+                         ["client-callable function public.f(p uuid) changed return type boolean -> text"])
+
+    def test_inventory_sql_marks_a_null_acl(self):
+        # array_to_string over a NULL acl gives '' and not NULL, so a coalesce
+        # would hide "PUBLIC may execute by default"; raw aclitem has no sort order.
+        sql = (HERE / "schema_inventory.sql").read_text(encoding="utf-8")
+        for col in ("n.nspacl", "relacl", "p.proacl"):
+            self.assertIn(f"when {col} is null then '-'", sql)
+        self.assertNotIn("coalesce(array_to_string(array(select x", sql.replace("p.proconfig", ""))
+        self.assertNotRegex(sql, r"select x from unnest\([a-z.]*acl\)")
 
     def test_client_callable_detection(self):
         self.assertEqual(moc.client_callable_functions(INV), ["public.f(p uuid)"])
@@ -261,6 +275,44 @@ class Report(unittest.TestCase):
         rc, out = self.run_report(lambda d: _write(d, "contract-after.txt", "OK\ndef  file\n"))
         self.assertEqual(rc, 1)
         self.assertIn("FAIL  consumer contract gate", out)
+
+    def test_every_other_check_can_go_red(self):
+        def drop(name, needle):
+            def go(d):
+                _write(d, name, "".join(l + "\n" for l in (d / name).read_text().splitlines() if needle not in l))
+            return go
+
+        def text(name, value):
+            return lambda d: _write(d, name, value)
+
+        def same_as(name, other):
+            return lambda d: _write(d, name, (d / other).read_text())
+
+        last = moc.migration_versions(ROOT)[-1]
+        cases = [
+            (drop("a-versions.txt", last), "applied versions a-versions.txt"),
+            (drop("b-versions.txt", last), "applied versions b-versions.txt"),
+            (drop("b-inventory.txt", "public.t.0002 name"), "previous-version public schema kept"),
+            (drop("b-prev-inventory.txt", "acl|function"), "previous-version public schema kept"),
+            (drop("b-prev-inventory.txt", "relation|public.motion_profiles"), "frozen server contract present at previous"),
+            (drop("b-inventory.txt", "relation|public.motion_profiles"), "frozen server contract present at final"),
+            (text("a-sql-tests.txt", "FAIL  sql x.sql\n"), "sql tests a-sql-tests.txt"),
+            (text("contract-rc.txt", "0 1 "), "consumer contract gate"),
+            (same_as("b-negative-inventory.txt", "b-inventory.txt"), "negative control (one extra index)"),
+            (same_as("b-negative2-inventory.txt", "b-negative-inventory.txt"), "negative control (one extra grant)"),
+        ]
+        for mutate, label in cases:
+            with self.subTest(label):
+                rc, out = self.run_report(mutate)
+                self.assertEqual(rc, 1)
+                self.assertIn("FAIL  " + label, out)
+
+    def test_previous_count_mismatch_is_red(self):
+        from unittest import mock
+        with mock.patch.object(moc, "PREVIOUS_COUNT", moc.PREVIOUS_COUNT + 1):
+            rc, out = self.run_report()
+        self.assertEqual(rc, 1)
+        self.assertIn(f"FAIL  previous version {moc.PREVIOUS_VERSION}", out)
 
     def test_empty_dumps_are_red(self):
         def empty(d):

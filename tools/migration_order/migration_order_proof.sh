@@ -132,7 +132,7 @@ finish() {
   if [ "$STACK_STARTED" = 1 ]; then
     STACK_STARTED=0
     if ! logged down in_root supabase stop; then
-      echo "WARN: supabase stop failed - the local stack may still be running (check: docker ps)" >&2
+      echo "FAIL  supabase stop failed - the local stack may still be running (check: docker ps)"
       [ "$rc" -ne 0 ] || rc=1
     fi
   fi
@@ -152,7 +152,7 @@ inventory() { # <file>
   psql "$DB_ADMIN" -X -A -t -v ON_ERROR_STOP=1 -f "$SELF_DIR/schema_inventory.sql" | sed '/^$/d' >"$1"
 }
 dump() { # <file>: schema-only dump of the whole database, run inside the db container
-  docker exec "$DB_CONTAINER" pg_dump -U supabase_admin -d postgres --schema-only --no-comments >"$1"
+  docker exec -e PGPASSWORD=postgres "$DB_CONTAINER" pg_dump -h 127.0.0.1 -U supabase_admin -d postgres --schema-only --no-comments >"$1"
 }
 sql_tests() { # <file>: PASS/FAIL per supabase/tests/*.sql file
   local f rc=0
@@ -241,4 +241,5 @@ echo "== 7 consumer contract gate (after)"
 contract "$OUT/contract-after.txt"
 
 echo "== 8 report"
-python3 -I "$SELF_DIR/migration_order_compare.py" report --root "$ROOT" --out-dir "$OUT" || exit 1
+python3 -I "$SELF_DIR/migration_order_compare.py" report --root "$ROOT" --out-dir "$OUT" ||
+  fail "report: at least one check is not green (lines above)"
