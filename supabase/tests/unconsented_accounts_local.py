@@ -325,7 +325,7 @@ def whole_run() -> None:
         check("the count names nobody", not re.search(r"@|[0-9a-f]{32}|[0-9a-f]{8}-", out))
         code, out = tool("idle")
         check("the count of six months", code == 0 and re.search(
-            r"^ +i01 +4 .*^ +all +4 ", out, re.M | re.S) is not None, out[-200:] if code else "")
+            r"^ +all +4 .*^ +i01 +4 ", out, re.M | re.S) is not None, out[:90])
         code, out = tool("list")
         check("list", code == 0 and out.startswith("3 "), out.strip())
         check("a first list allows nothing", tool("plan")[0] == 2)
