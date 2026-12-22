@@ -37,10 +37,43 @@ IN 18 (DPDP); ID 18; SA 18; AE 18; TR 18; AU 16; CH 16; diğer → 16.
    yalnız özet olarak saklanır ve URL fragment'inde taşınır (sunucu loguna düşmez).
 3. Veli sayfası (`https://yulalab.com/motion/consent#token=…`, YULALAB sitesi)
    `view` ile maskeli genç e-postasını gösterir, `decide` ile onay/ret gönderir.
-4. Onay → kısıt kalkar. **Ret → hesap silinir** (silme makbuzu yazılır; beş
-   app'teki hesap dosyaları çevrimiçi açılışta temizlenir).
-5. Onaylanmayan hesap **kapalı kalır; kendiliğinden silinmez**. 30 günlük silme
+4. Onay → kısıt kalkar. **Ret:** aşağıda "Ret ve geri çekme". Anahtar kapalıyken
+   (bugünkü varsayılan) ret hesabı siler; açıkken hesap kalır ve kısıtlıdır.
+5. Onaylanmayan hesap **kapalı kalır; kendiliğinden silinmez**. ("Kapalı", hesap
+   özelliklerinin kısıtlı olmasıdır; postadaki söz "kısıtlı kalır"dır.) 30 günlük silme
    tasarlandı ama çalışmıyor: aşağıda "Onaylanmamış hesapların temizliği".
+
+### Ret ve geri çekme (O2-056, karar 18)
+
+Bir Yula Lab hesabı beş uygulamada ortaktır; bir velinin reddi tek başına ortak
+hesabı silmez, önce erişimi kısıtlar. Davranış `MOTION_CONSENT_REFUSAL` ayarına
+bağlıdır: yalnız tam `keep` değeri açar. **Durum: kapalı, canlıya uygulanmadı.**
+
+| | Kapalı (varsayılan) | Açık (`keep`) |
+|---|---|---|
+| Hesap yolunda ret | Hesap silinir, makbuz yazılır | Tek korumalı güncelleme: `denied`; hiçbir şey silinmez |
+| Postadaki ret cümlesi | "hesap silinir" | "hesap kısıtlı kalır; hesap bununla silinmez" |
+| Cihaz yolunda ret kaydı | İlk okumada silinir | 30 günlük temizliğe kadar okunur (kaybolan yanıt reddi kaybetmez) |
+| Reddin ardından yeni istek | Hesap yoktur | `409 already_decided` |
+| Geri çekme (`withdraw`) | `withdrawn`, hesap kalır | Aynı |
+
+- **Kısıtlama anında başlar.** `motion_account_restricted()` onaydan başka her
+  durumu kısıtlı sayar ve her yazmada yeniden sorulur; açık oturum da profil
+  yazamaz, çalışma eşitlemesi `sync_closed` olur. Cihazdaki kısıtlama uygulamanın
+  bir sonraki sormasında görünür.
+- **Satın alma hakları ayrı korunur.** Üyelik okuma ve satın alma doğrulama ret ya
+  da geri çekmeden etkilenmez: `motion_entitlements` ve deneme defteri değişmez,
+  ödenmiş hak beş uygulamada da durur. Mağaza aboneliğini ne ret ne silme iptal eder.
+- **Ret son karardır** (geri çekme gibi). Bağlantısı kalmamış `denied` kaydı ne yeni
+  istek ne başka bir yazma geri çevirebilir (`motion_consent_request_claim` ve
+  `motion_consent_refusal_final` tetikleyicisi). Yanlışlıkla reddeden veli için yol
+  destektir ya da hesabı silip yeniden açmaktır.
+- **Özet kalmaz:** ret, veli adresinin özetini ve bağlantı özetlerini aynı anda siler.
+- Anahtar açılmadan yarım kalmış bir ret, aynı bağlantıyla silme olmadan tamamlanır.
+- **Açıldıktan sonra kapatmak geri dönüş değildir:** "silinmez" diyen postalar 7 gün
+  geçerlidir. Kapatmak gerekirse son postadan 7 gün sonra kapatılır.
+- Cihaz onayı, kayıt sırasında çocuk 13 ya da üstüyse ve ülkesi yine onay istiyorsa
+  da sayılır (eskiden veliye ikinci kez sorulurdu).
 
 **Kullanılamayan bağlantı (O2-041):** bilinmeyen, bozuk, süresi dolmuş, yeni
 postayla değişmiş ya da kullanılmış bağlantı `view` ve `decide` için hep aynı
@@ -49,7 +82,7 @@ bazıları `404 invalid_link` alırdı; veli sayfası iki kodu da tanır, uygula
 bu iki eylemi çağırmaz. `withdraw` yanıtları aynıdır.) Sorgu hatası `503`tür:
 kesinti, bağlantıyı geçersiz göstermez. Karar, tam o bağlantıyı taşıyan ve hâlâ
 bekleyen kayda tek korumalı güncellemeyle yazılır; aynı anda gelen kararlardan
-yalnız biri geçer. Ret sırasında hesap silinemezse kayıt yeniden beklemeye
+yalnız biri geçer. (Ayar kapalıyken) ret sırasında hesap silinemezse kayıt yeniden beklemeye
 alınır; bu da olmazsa kayıt `denied` kalır, hesap kısıtlıdır, bağlantı (süresi
 dolmadıysa, yerine yenisi gelmediyse) açılmaya devam eder: yinelenen ret silmeyi
 tamamlar, onay kabul edilmez.
@@ -99,6 +132,10 @@ geçerli kalır, sayaç eski günlerin temizliğiyle gider. Bedeli: cihaz yolund
 adresin günlük beş posta hakkını yeniden başlatır; onay olmadan başlamaz. **Ret
 sayacı silmez:** yeni postayı durduran odur. Aynı adres için onay bekleyen başka
 bir istek varsa onun kaydı kendi kararına kadar durur.
+
+**Yanıtsız kalan istek (O2-056).** `motion_consent_housekeeping()` süresi geçen ve
+karara bağlanmış her kayıttan (hesap ve cihaz) özeti siler; eski kayıtlar da ilk
+koşuda temizlenir. Söz, bu iş canlıda zamanlanmışsa doğrudur; bugün kapalıdır.
 
 **Anahtar ve değişimi.** `MOTION_CONSENT_DIGEST_KEY` (en az 32 karakter) ve isteğe
 bağlı `MOTION_CONSENT_DIGEST_KEY_PREVIOUS`; değerleri yalnız kurucu girer.
@@ -210,7 +247,7 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
 | Yedekler | Hedef: ≤ 30 gün | Yedek penceresini barındırma planı belirler |
 | Restore sonrası | Restore'dan hemen sonra | `motion_reapply_deleted_accounts(digests)` — veritabanı dışı silme günlüğündeki özetler yeniden uygulanır: makbuz yeniden yazılır, dirilen Auth kullanıcıları silinir. Sıra: bütün zamanlamalar kapalı; eksik migration'lar; `motion_cleanup_notices` ve `motion_cleanup_lists` boşaltılır, `rule_start` işareti restore gününe alınır (yedekten sonra gelen koruma ve kullanım kayıpken eski bildirim geçerli sayılmasın); araçta `replay-check` (kaç yaşayan hesap silinecek, kaçı ödemeli ya da korumalı); ancak sayı açıklanabiliyorsa `log-digests` ve yeniden uygulama; geri okuma; `log`. Günlük ile veritabanı ayrılıyorsa neden bulunmadan yeniden uygulama yapılmaz; elle onarılmış hesap araçta `void` ile günlükten düşülür |
 | Silme makbuzu (yalnız özet) | Hedef: en çok 3 yıl (aşağıdaki iki istisna dışında) | `motion_purge_old_deletion_receipts()` — sabit 3 yıl, argüman almaz; makbuz zamanı `created_at`. Günlük çalıştırma (03:17 UTC) `motion_schedule_receipt_purge()` ile pg_cron'a kaydedilir; migration bunu çağırmaz. **Durum: yerelde kanıtlandı, canlıya uygulanmadı; canlıda zamanlama kayıtlı değil** (ayrı onaylı operasyon). Migration'dan önce yazılmış makbuzların gerçek silme zamanı bilinmez; hepsi migration anını alır, yani 3 yıldan biraz uzun tutulur (birinci istisna). Restore sonrası `motion_reapply_deleted_accounts` daha önce temizlenmiş bir özeti yeniden yazarsa makbuz `created_at = şimdi` alır ve yeni 3 yıl başlar (ikinci istisna). Oturumu kalmamış ve çevrimdışı kalmış bir cihaz, makbuzu 3 yıl sonra temizlenmiş bir hesabın dosyalarını artık makbuzdan silemez |
-| Onaylanmamış genç hesabı | Onay, ret ya da kullanıcının kendi silmesine kadar | Kendiliğinden silinmez; hesap kapalı kalır. Aşağıda "Onaylanmamış hesapların temizliği" |
+| Onaylanmamış genç hesabı | Onay, ret ya da kullanıcının kendi silmesine kadar | Kendiliğinden silinmez; hesap kısıtlı kalır. Ret: "Ret ve geri çekme". Aşağıda "Onaylanmamış hesapların temizliği" |
 | Kullanılan uygulama ve son gün (`motion_account_app_days`) | Hesapla birlikte (silmede cascade) | Uygulama başına tek satır, yalnız gün; geçmiş tutulmaz. Yalnız sunucu |
 | Temizlik koruması, "veliye soruldu" günü, bildirim zamanı (`motion_account_holds`, `motion_parent_mail_attempts`, `motion_cleanup_notices`) | Hesapla birlikte (silmede cascade) | Adres, ad ya da açıklama yazılmaz. Yalnız sunucu |
 | Aylık sayım, liste özeti (`motion_unconsented_counts`, `motion_cleanup_lists`) | 400 gün; 45 gün | Yalnız sayı ve özet; `motion_consent_housekeeping()` siler |
@@ -222,7 +259,8 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
 
 **Çalışan bir silme yok.** Eski ad `motion_purge_unconsented_accounts(interval)`
 artık hesap silmez: verilen süreye bakmaz, yalnız `motion_consent_housekeeping()`
-çağırır ve 0 döner. Bakım süresi geçmiş bağlantıları kapatır, 30 günden eski cihaz
+çağırır ve 0 döner. Bakım süresi geçmiş bağlantıları kapatır, bekleyen istek dışında
+veli özeti bırakmaz, 30 günden eski cihaz
 isteklerini, eski posta sayaçlarını ve tuzları siler; hesaba dokunmaz.
 
 - **Kural tek yerdedir:** `motion_unconsented_classes()`. Her hesap tek sınıfa düşer;
@@ -230,7 +268,7 @@ isteklerini, eski posta sayaçlarını ve tuzları siler; hesaba dokunmaz.
   altında, velisine hiç sorulmamış, beyanı 30 günden eski, 30 gündür kullanılmamış,
   tek uygulamada kullanıldığı **bilinen**, satın alması, denemesi, profili, saklanmış
   çalışması, mağaza inceleme erişimi ve koruma kaydı olmayan hesap. Ödeme yapmış genç
-  onay olmadan kapalı kalır, silinmez. Son 30 günde kullanılmış hesap bekletilir ve
+  onay olmadan kısıtlı kalır, silinmez. Son 30 günde kullanılmış hesap bekletilir ve
   sayımda görünür.
 - **Bugün kimse aday olamaz:** beş uygulamanın her açılışta kullanım bildirmesi ve
   30 günün başlangıç işareti gerekir (`motion_cleanup_marks`); migration hiçbir işaret

@@ -24,14 +24,16 @@ import {
 // digital-consent age. Three actions:
 //   request (teen bearer token): mail one approval link to the parent.
 //   view (token): masked request summary for the consent page.
-//   decide (token): approve opens account features; deny deletes the account.
+//   decide (token): approve opens account features. deny: see
+//   keepsRefusedAccount below; by default it still deletes the account.
 // Under-13 device path (no account, no session; VELI-01 / ADR-008):
 //   request_device {deviceToken, parentEmail, locale}: mail one link.
 //   status {deviceToken}: the device reads none/pending/approved/denied/expired.
 //   withdraw {token}: the parent withdraws an approved account consent.
 // view/decide also accept a device link. Only digests are stored; the parent
 // digest goes when the parent decides. A denial leaves the token digest until
-// the device reads it (or 30 days) and one anonymous decision row.
+// the device reads it (with keepsRefusedAccount: until the 30 day clock) and
+// one anonymous decision row.
 // The parent address is never stored in clear, only as a KEYED digest while the
 // request is pending (_shared/motion_parent_address.ts); an approval removes
 // it, its day counter included. The link token is stored only as digest.
@@ -56,6 +58,16 @@ const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,253}\.[^\s@]{2,63}$/;
 // PER_DAY, platformAddress and addressCounterKey below). The device-only
 // ceilings, MOTION_CONSENT_GLOBAL_LIMIT / MOTION_CONSENT_IP_LIMIT and the /24
 // block helper of OST-075 are gone; the OST-075 SQL functions stay (additive).
+
+// O2-056, decision 18: what a parent's refusal does. Switched OFF by default.
+//   off (unset or any other value): the refusal deletes the account, as before.
+//   "keep": the refusal deletes nothing. The account, which all five apps
+//   share, stays and stays restricted; the refusal is final, like a withdrawal;
+//   the device path keeps its answer until the 30 day clock.
+// The mail says what the switch does. Needs migration 20261222170000.
+function keepsRefusedAccount(): boolean {
+  return Deno.env.get("MOTION_CONSENT_REFUSAL") === "keep";
+}
 
 async function digest(value: string): Promise<string> {
   const bytes = new TextEncoder().encode(value);
@@ -392,8 +404,13 @@ async function handleRequest(
   if (existing?.status === "approved") {
     return Response.json({ error: "already_approved" }, { status: 409 });
   }
-  // A withdrawn consent is final (database trigger too): no new pending.
-  if (existing?.status === "withdrawn") {
+  // A withdrawn consent is final (database trigger too): no new pending. So is
+  // a kept refusal, whose link is gone.
+  if (
+    existing?.status === "withdrawn" ||
+    (existing?.status === "denied" &&
+      (keepsRefusedAccount() || existing.token_digest === null))
+  ) {
     return Response.json({ error: "already_decided" }, { status: 409 });
   }
   if (
@@ -402,7 +419,7 @@ async function handleRequest(
   ) {
     return Response.json({ error: "too_soon" }, { status: 429 });
   }
-  // A row that says `denied` belongs to a denial whose account delete has not
+  // Here a row that says `denied` belongs to a denial whose account delete has not
   // finished. No new mail while it may still be running.
   if (
     existing?.status === "denied" && existing.decided_at !== null &&
@@ -484,7 +501,7 @@ async function handleRequest(
     if (outcome === "approved") {
       return Response.json({ error: "already_approved" }, { status: 409 });
     }
-    if (outcome === "withdrawn") {
+    if (outcome === "withdrawn" || outcome === "denied") {
       return Response.json({ error: "already_decided" }, { status: 409 });
     }
     if (outcome === "too_soon") {
@@ -500,7 +517,7 @@ async function handleRequest(
   const copy = consentEmail(locale, {
     link,
     expiresAt: expiresAt.slice(0, 10),
-  });
+  }, keepsRefusedAccount() ? "kept" : "deleted");
   if (!(await sendMail(env, parentEmail, copy.subject, copy.text))) {
     // Never delivered: the row goes back to what it was before the request
     // (an earlier pending link stays valid) and the slots return. With no
@@ -707,8 +724,9 @@ async function handleDecide(
     }
     return decideDevice(admin, device, hashed, decision);
   }
-  // A finished denial leaves no row. A `denied` row that still carries this link
-  // is a denial whose account delete was cut off: the same decision finishes it.
+  // A finished denial leaves no row, or a row without a link. A `denied` row
+  // that still carries this link is a denial whose account delete was cut off:
+  // the same decision finishes it.
   const unfinished = row.status === "denied" && decision === "deny";
   if (
     (row.status !== "pending" && !unfinished) ||
@@ -739,12 +757,21 @@ async function handleDecide(
     if (!taken || taken.length === 0) return deadLink();
     return Response.json({ status: "approved" });
   }
-  // Denial removes the teen account entirely (data minimisation). The Auth
-  // delete cascades product rows and writes the anonymous deletion receipt.
+  // A kept refusal is this one update: the account stays restricted, because
+  // `denied` is not an approval, and the row keeps no digest of the parent.
+  // Otherwise the denial removes the teen account entirely: the Auth delete
+  // cascades product rows and writes the anonymous deletion receipt.
+  const keep = keepsRefusedAccount();
   const decidedAt = new Date().toISOString();
   const take = admin
     .from("motion_parental_consents")
-    .update({ status: "denied", decided_at: decidedAt })
+    .update({
+      status: "denied",
+      decided_at: decidedAt,
+      ...(keep
+        ? { token_digest: null, manage_digest: null, parent_email_digest: null }
+        : {}),
+    })
     .eq("user_id", row.user_id)
     .eq("token_digest", hashed)
     .eq("status", row.status)
@@ -757,6 +784,7 @@ async function handleDecide(
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
   if (!taken || taken.length === 0) return deadLink();
+  if (keep) return Response.json({ status: "denied" });
   let failure: { code?: string } | null;
   try {
     failure = (await admin.auth.admin.deleteUser(row.user_id)).error;
@@ -930,12 +958,15 @@ async function handleStatus(
   if (!data) return Response.json({ status: "none" });
   const decidedAt = data.decided_at ? { decidedAt: data.decided_at } : {};
   if (data.status === "denied") {
-    // Read once: the device has its answer, drop the token digest now.
-    await admin
-      .from("motion_device_consents")
-      .delete()
-      .eq("device_token_digest", deviceDigest)
-      .eq("status", "denied");
+    // Off: read once, the token digest goes now. A reply lost on the way would
+    // lose the refusal with it, so "keep" leaves the row to the 30 day clock.
+    if (!keepsRefusedAccount()) {
+      await admin
+        .from("motion_device_consents")
+        .delete()
+        .eq("device_token_digest", deviceDigest)
+        .eq("status", "denied");
+    }
     return Response.json({ status: "denied", ...decidedAt });
   }
   if (data.status === "withdrawn") {

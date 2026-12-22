@@ -177,6 +177,14 @@
    "veri_kaybi_riski": "var",
    "veri_kaybi_aciklama": "Migration kendisi satır silmez. Bakım işlevi çağrılınca 30 günden eski cihaz isteklerini, eski sayaç, tuz, liste özeti ve sayımları siler. motion_cleanup_delete_one hesap siler, ama teslimde hiçbir rolün yetkisi yoktur. Koruma tablolarının DROP'u, korunan bir hesabı aday yapabilir.",
    "uygulamalara_etkisi": "Yalnız sunucu; istemci sözleşmesi değişmez. Onaylanmayan hesap artık 30 gün sonra kendiliğinden silinmez."
+  },
+  {
+   "dosya": "20261222170000_motion_consent_refusal.sql",
+   "ne_degisir": "Tamamlanmış veli reddi (denied, bağlantısı kalmamış) son karardır: yeni istek ve başka yazma geri çeviremez (motion_consent_request_claim ve motion_consent_refusal_final tetikleyicisi). motion_consent_housekeeping() bekleyen istek dışındaki kayıtlardan veli özetini siler. motion_store_age_declaration cihaz onayını onay isteyen 13+ yaşta da sayar. İki eski işlevin arama yolu sabitlenir.",
+   "geri_alma": "Yeni migration: hatalı işlevi create or replace ile önceki gövdesine döndür; ret kayıtları yazılamıyorsa yalnız motion_consent_refusal_final tetikleyicisini kaldır. motion-parental-consent ayarı (MOTION_CONSENT_REFUSAL) açıksa önce kararını ver: kapatmak reddin hesabı yeniden silmesi demektir.",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Migration kendisi satır değiştirmez ve hesap silmez. Bakım işlevi çağrılınca süresi geçmiş ve karara bağlanmış kayıtlardaki veli özetini siler (geri gelmez; bilerek), öbür silmeleri öncekiyle aynıdır.",
+   "uygulamalara_etkisi": "Yalnız sunucu. Dört uygulama sürümü denied durumunu tanır; yeni istek yanıtı already_decided eski sürümlerde genel istek hatası olarak görünür."
   }
  ]
 }

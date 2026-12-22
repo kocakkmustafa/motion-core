@@ -120,6 +120,7 @@ async function clean(teens: TestUser[] = []): Promise<void> {
   Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
   Deno.env.delete("MOTION_CONSENT_DIGEST_KEY");
   Deno.env.delete("MOTION_CONSENT_DIGEST_KEY_PREVIOUS");
+  Deno.env.delete("MOTION_CONSENT_REFUSAL");
   await rest(env, "DELETE", `${COUNTERS}?counter_key=neq.none`);
   await rest(env, "DELETE", `${DEVICES}?device_token_digest=neq.none`);
   for (const teen of teens) await deleteTestUser(env, teen);
@@ -485,6 +486,128 @@ Deno.test("account path: a denial cut off before the delete takes no new request
     await expectDead("finished", token);
   } finally {
     await clean([teen]);
+  }
+});
+
+// O2-056, decision 18: MOTION_CONSENT_REFUSAL=keep, from the mail to the
+// open session. Everything above runs with the switch off.
+Deno.test("O2-056: a kept refusal and a withdrawal restrict the open session at once and delete nothing", async () => {
+  const teens = [await newTeen(), await newTeen()];
+  const rights = (teen: TestUser) =>
+    get(`motion_entitlements?user_id=eq.${teen.id}&order=app_id`);
+  try {
+    await clean();
+    Deno.env.set("MOTION_CONSENT_REFUSAL", "keep");
+    for (const [n, teen] of teens.entries()) {
+      const row = `${ACCOUNTS}?user_id=eq.${teen.id}`;
+      await rest(
+        env,
+        "POST",
+        "motion_entitlements",
+        ["ostinato", "lissom"].map((app_id) => ({
+          user_id: teen.id,
+          app_id,
+          store: "apple",
+          product_id: "p",
+          original_transaction_id: `${teen.id}-${app_id}`,
+          state: "active",
+          expires_at: new Date(Date.now() + 1e9).toISOString(),
+          verified_at: ago(1),
+        })),
+      );
+      const paid = await rights(teen);
+      const token = await linkOf(requestAccount(teen));
+      assertEquals(
+        smtp.mails.at(-1)!.text.includes("this does not delete the account"),
+        true,
+        "the mail says what a refusal does",
+      );
+      if (n === 0) {
+        await decide(token, "deny");
+        await expectDead("a kept refusal", token);
+      } else {
+        await decide(token, "approve");
+        const back = await post({ action: "withdraw", token });
+        assertEquals(back.status, 200, "withdrawn");
+        await back.body?.cancel();
+      }
+      const [stored] = await get(row);
+      assertEquals(
+        [stored.status, stored.token_digest, stored.parent_email_digest],
+        [n === 0 ? "denied" : "withdrawn", null, null],
+        "the row",
+      );
+      // The session the teen already had: the next write is refused.
+      const write = await fetch(`${env.apiUrl}/rest/v1/motion_profiles`, {
+        method: "POST",
+        headers: {
+          apikey: env.anonKey,
+          Authorization: `Bearer ${teen.accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ user_id: teen.id, display_name: "Teen" }),
+      });
+      await write.body?.cancel();
+      assertEquals(write.status, 403, "restricted at once");
+      const again = await requestAccount(teen);
+      assertEquals(
+        [again.status, (await again.json()).error],
+        [409, "already_decided"],
+        "final",
+      );
+      assertEquals(await userExists(teen), true, "the account stays");
+      assertEquals(await rights(teen), paid, "the rights of both apps stay");
+    }
+  } finally {
+    await clean(teens);
+  }
+});
+
+Deno.test("O2-056: a kept refusal and a new request at the same moment: the refusal is never lost", async () => {
+  await clean();
+  for (let round = 0; round < 8; round++) {
+    const teen = await newTeen();
+    const row = `${ACCOUNTS}?user_id=eq.${teen.id}`;
+    try {
+      Deno.env.set("MOTION_CONSENT_REFUSAL", "keep");
+      const token = await linkOf(requestAccount(teen));
+      await rest(env, "PATCH", row, { requested_at: ago(11) });
+      const calls = [
+        () => post({ action: "decide", token, decision: "deny" }),
+        () => requestAccount(teen),
+      ];
+      const order = round % 2 === 0 ? [0, 1] : [1, 0];
+      const both = await Promise.all(order.map((n) => calls[n]()));
+      await Promise.all(both.map((r) => r.body?.cancel()));
+      const deny = both[order.indexOf(0)].status;
+      const request = both[order.indexOf(1)].status;
+      const [stored] = await get(row);
+      // Either the refusal took the link, or the new mail had replaced it
+      // first and the parent was told that the link is dead.
+      assertEquals(
+        [deny, request, stored.status],
+        deny === 200 ? [200, 409, "denied"] : [410, 200, "pending"],
+        `round ${round}`,
+      );
+      assertEquals(await userExists(teen), true, `round ${round}: kept`);
+    } finally {
+      await clean([teen]);
+    }
+  }
+});
+
+Deno.test("O2-056: the device reads a kept refusal as often as it asks", async () => {
+  const device = newDevice();
+  try {
+    await clean();
+    Deno.env.set("MOTION_CONSENT_REFUSAL", "keep");
+    await decide(await linkOf(requestDevice(device)), "deny");
+    for (let n = 0; n < 2; n++) {
+      const read = await post({ action: "status", deviceToken: device });
+      assertEquals((await read.json()).status, "denied", `read ${n}`);
+    }
+  } finally {
+    await clean();
   }
 });
 
