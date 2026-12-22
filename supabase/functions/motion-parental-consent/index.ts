@@ -7,6 +7,7 @@ import {
 } from "../_shared/motion_body_limit.ts";
 import { allowedOrigins, preflight, withCors } from "../_shared/motion_cors.ts";
 import {
+  countedAddress,
   hmacHex,
   parentDigest,
   type ParentKeys,
@@ -351,7 +352,10 @@ async function handleRequest(
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
   const teen = data.user;
-  if (teen.email && teen.email.toLowerCase() === parentEmail) {
+  // Compared in the counted form; the mail still goes to the address as typed.
+  if (
+    teen.email && countedAddress(teen.email) === countedAddress(parentEmail)
+  ) {
     return Response.json({ error: "parent_email_is_teen" }, { status: 400 });
   }
   const admin = createClient(env.url, env.serviceKey, {
