@@ -67,6 +67,74 @@ void main() {
     }
   });
 
+  test('deletion text names the account, every app and the store', () {
+    String text(Locale locale) => MotionAccountLocalizations.templateFor(
+      locale,
+      MotionAccountString.deleteExplanation,
+    );
+    expect(
+      text(const Locale('en')),
+      'This deletes your Yula Lab account and your access in every Yula Lab '
+      'app that uses it, then erases local history in this app. Cancel any '
+      'store subscription separately in your Apple or Google account.',
+    );
+    expect(
+      text(const Locale('tr')),
+      'Bu işlem Yula Lab hesabını ve bu hesabı kullanan tüm Yula Lab '
+      'uygulamalarındaki erişimini siler, ardından bu uygulamadaki yerel '
+      'geçmişi temizler. Mağaza aboneliğini Apple veya Google hesabından '
+      'ayrıca iptal etmelisin.',
+    );
+    for (final locale in MotionAccountLocalizations.supportedLocales) {
+      final names = 'Yula Lab'.allMatches(text(locale));
+      expect(names, hasLength(2), reason: '$locale');
+      expect(text(locale), contains('Apple'), reason: '$locale');
+      expect(text(locale), contains('Google'), reason: '$locale');
+    }
+  });
+
+  testWidgets('deletion text stays reachable at large text, small screen', (
+    tester,
+  ) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    for (final locale in MotionAccountLocalizations.supportedLocales) {
+      final strings = MotionAccountLocalizations(locale);
+      await tester.pumpWidget(
+        _app(
+          locale,
+          MotionAccountPage(
+            key: UniqueKey(),
+            account: _CatalogAccount(signedIn: true),
+            clearLocalData: (_) async {},
+          ),
+        ),
+      );
+      await tester.pump();
+      final delete = find.text(
+        strings.text(MotionAccountString.deleteMotionAccount),
+      );
+      await tester.ensureVisible(delete);
+      await tester.pumpAndSettle();
+      await tester.tap(delete);
+      await tester.pumpAndSettle();
+      // No overflow error, and the last paragraph can be scrolled into view.
+      expect(tester.takeException(), isNull, reason: '$locale');
+      final last = find.text(
+        strings.text(MotionAccountString.deleteOtherDevices),
+      );
+      await tester.ensureVisible(last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(strings.text(MotionAccountString.cancel)));
+      await tester.pumpAndSettle();
+      expect(last, findsNothing, reason: '$locale');
+    }
+  });
+
   test('resolver keeps supported variants and English fallback', () {
     expect(
       MotionAccountLocalizations.localeFor(const Locale('es', 'MX')),

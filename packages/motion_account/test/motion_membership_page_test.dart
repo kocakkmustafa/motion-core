@@ -696,6 +696,57 @@ void main() {
     account.supabase.dispose();
   });
 
+  for (final locale in MotionAccountLocalizations.supportedLocales) {
+    testWidgets('app benefit replaces the shared text only if given: $locale', (
+      tester,
+    ) async {
+      const own = 'HOST BENEFIT TEXT';
+      final shared = MotionAccountLocalizations(
+        locale,
+      ).text(MotionAccountString.guidedBenefit);
+      for (final given in <String?>[null, own]) {
+        final account = await _account(false);
+        final store = _Store(const [
+          StoreProductRef(
+            productId: 'ostinato_individual',
+            platform: StorePlatform.android,
+            planId: 'monthly',
+            localizedPrice: r'$11.99',
+          ),
+        ]);
+        // The first page is the call of a host written before the option.
+        final page = given == null
+            ? MotionMembershipPage(
+                key: UniqueKey(),
+                account: account,
+                purchaseAdapter: store,
+                serverAdapter: _Server(),
+              )
+            : MotionMembershipPage(
+                key: UniqueKey(),
+                account: account,
+                purchaseAdapter: store,
+                serverAdapter: _Server(),
+                appBenefit: given,
+              );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(platform: TargetPlatform.android),
+            locale: locale,
+            supportedLocales: MotionAccountLocalizations.supportedLocales,
+            localizationsDelegates: MotionAccountLocalizations.delegates,
+            home: page,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final isOld = given == null;
+        expect(find.text(shared), isOld ? findsOneWidget : findsNothing);
+        expect(find.text(own), isOld ? findsNothing : findsOneWidget);
+        account.supabase.dispose();
+      }
+    });
+  }
+
   testWidgets('an existing membership hides duplicate sale offers', (
     tester,
   ) async {

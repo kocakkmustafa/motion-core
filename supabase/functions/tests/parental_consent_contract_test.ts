@@ -9,6 +9,7 @@ import {
   deviceConsentEmail,
   deviceConsentLocales,
 } from "../_shared/motion_device_consent_copy.ts";
+import { deviceConsentDrafts } from "../_shared/motion_device_consent_drafts.ts";
 import { FakeSmtp } from "./fake_smtp.ts";
 
 const teen = "00000000-0000-4000-8000-000000000003";
@@ -1249,6 +1250,75 @@ Deno.test("the device mail is neutral and falls back to English", () => {
       deviceConsentEmail("en", { link: "l", expiresAt: "d" }).subject,
     "fallback",
   );
+});
+
+// O2-095-C1: both consent mails exist in the same fourteen languages with the
+// same placeholders and paragraphs; twelve device texts are drafts, not in use.
+Deno.test("every consent mail has all fourteen languages with the same placeholders", () => {
+  const raw = { link: "{link}", expiresAt: "{expiresAt}" };
+  const account = Object.fromEntries(
+    consentLocales.map((locale) => [locale, consentEmail(locale, raw)]),
+  );
+  const written = Object.fromEntries(
+    deviceConsentLocales.map((locale) => [
+      locale,
+      deviceConsentEmail(locale, raw),
+    ]),
+  );
+  for (const locale of Object.keys(deviceConsentDrafts)) {
+    assert(!(locale in written), `${locale} is either in use or a draft`);
+  }
+  const device = { ...written, ...deviceConsentDrafts };
+  for (const [name, mails] of Object.entries({ account, device })) {
+    assert(
+      Object.keys(mails).length === 14 &&
+        Object.keys(mails).sort().join() === [...consentLocales].sort().join(),
+      `${name}: fourteen languages`,
+    );
+    const paragraphs = mails.en.text.split("\n\n");
+    const thirty = mails.en.text.match(/30/g)!.length;
+    for (const [locale, mail] of Object.entries(mails)) {
+      const label = `${name}/${locale}`;
+      assert(
+        mail.text.match(/\{[^}]*\}/g)?.join() === "{expiresAt},{link}",
+        `${label} placeholders`,
+      );
+      assert(!/[{}]/.test(mail.subject), `${label} subject placeholder`);
+      assert(
+        mail.subject.trim() !== "" &&
+          (locale === "en" || mail.subject !== mails.en.subject),
+        `${label} own subject`,
+      );
+      assert(
+        mail.text.split("\n\n").length === paragraphs.length,
+        `${label} paragraphs`,
+      );
+      assert(
+        mail.text.match(/30/g)?.length === thirty,
+        `${label} names the 30 days as often as English`,
+      );
+      assert(mail.text.endsWith(paragraphs.at(-1)!), `${label} sender line`);
+    }
+  }
+});
+
+Deno.test("the device mail drafts are not switched on", async () => {
+  const values = { link: "l", expiresAt: "d" };
+  const english = deviceConsentEmail("en", values);
+  assert(Object.keys(deviceConsentDrafts).length === 12, "twelve drafts");
+  for (const locale of Object.keys(deviceConsentDrafts)) {
+    const sent = deviceConsentEmail(locale, values);
+    assert(
+      sent.subject === english.subject && sent.text === english.text,
+      `${locale} still gets the English mail`,
+    );
+  }
+  // The same through the function itself, so a direct use of the drafts shows.
+  for (const locale of ["de", "fr"]) {
+    reset();
+    assert((await device({ locale })).status === 200, `${locale} mail sent`);
+    assert(mails[0].subject === english.subject, `${locale} English subject`);
+  }
 });
 
 // VELI-01 review fixes: atomic counters, final withdrawal, device withdraw.

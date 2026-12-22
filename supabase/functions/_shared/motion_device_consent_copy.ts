@@ -14,7 +14,7 @@ const deviceCopy: Record<string, Copy> = {
   tr: {
     subject: "Çocuğunun Motion kullanımını onayla",
     text:
-      "Merhaba,\n\nBir çocuk, YULAlab uygulamasına e-posta adresini yazdı ve Motion'ı kullanması için senin onayını istedi. Sen onaylamadan hiçbir şey kurulmaz.\n\nSakladıklarımız: e-posta adresini okunabilir biçimde saklamayız; karar verdiğinde adresin parmak izini de sileriz. Onaylarsan, kayıt tamamlanana kadar en fazla 30 gün boyunca çocuğun cihazına bağlı tek kullanımlık bir onay tutarız. Bu istek için çocuğun adını, e-postasını ya da doğum tarihini toplamayız.\n\nBuradan onayla veya reddet (bağlantı {expiresAt} tarihine kadar geçerli):\n{link}\n\nReddedersen istek kapanır ve hiçbir şey oluşturulmaz. Bu e-postayı beklemiyorsan yok sayabilirsin: yanıtlanmayan istek 30 gün sonra silinir.\n\nYULAlab · support@yulalab.com",
+      "Merhaba,\n\nBir çocuk, bir YULAlab uygulamasına senin e-posta adresini yazdı ve Motion'ı kullanması için senin onayını istedi. Sen onaylamadan hiçbir şey kurulmaz.\n\nSakladıklarımız: e-posta adresini okunabilir biçimde saklamayız; karar verdiğinde adresin parmak izini de sileriz. Onaylarsan, kayıt tamamlanana kadar en fazla 30 gün boyunca çocuğun cihazına bağlı tek kullanımlık bir onay tutarız. Bu istek için çocuğun adını, e-postasını ya da doğum tarihini toplamayız.\n\nBuradan onayla veya reddet (bağlantı {expiresAt} tarihine kadar geçerli):\n{link}\n\nReddedersen istek kapanır ve hiçbir şey oluşturulmaz. Bu e-postayı beklemiyorsan yok sayabilirsin: yanıtlanmayan istek 30 gün sonra silinir.\n\nYULAlab · support@yulalab.com",
   },
 };
 
