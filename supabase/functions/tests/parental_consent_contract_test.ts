@@ -43,6 +43,8 @@ let onClaim: (() => void) | undefined;
 // other two make the Auth delete or the reads of the device table fail.
 let onAccountPatch: (() => void) | undefined;
 let accountDeleteFault = false;
+// Runs once, while the Auth delete is under way.
+let onAccountDelete: (() => void) | undefined;
 let deviceReadFault = false;
 // Number of coming account row updates that fail, after `patchFaultAfter`.
 let patchFaults = 0;
@@ -159,12 +161,19 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes("/auth/v1/admin/users/" + teen)) {
     if (method === "DELETE") {
+      const during = onAccountDelete;
+      onAccountDelete = undefined;
+      during?.();
       if (accountDeleteFault) {
         return Response.json({ message: "delete fault" }, { status: 500 });
       }
       if (deleted.includes(teen)) {
         return Response.json(
-          { code: "user_not_found", message: "User not found" },
+          {
+            code: 404,
+            error_code: "user_not_found",
+            msg: "User not found",
+          },
           { status: 404 },
         );
       }
@@ -459,6 +468,7 @@ function reset() {
   onClaim = undefined;
   onDevicePatch = undefined;
   onAccountPatch = undefined;
+  onAccountDelete = undefined;
   accountDeleteFault = false;
   deviceReadFault = false;
   patchFaults = 0;
@@ -2852,7 +2862,7 @@ Deno.test("O2-041: an account that cannot be deleted leaves the link open for an
   // Nothing resets the row here: the same link finishes the denial, and only
   // the denial.
   const view = await post({ action: "view", token });
-  assert(view.status === 410, "a denied link is not open");
+  assert(view.status === 200, "the parent can come back to the decision");
   const approve = await post({ action: "decide", token, decision: "approve" });
   assert(approve.status === 410, "a denial cannot turn into an approval");
   assert(stored!.status === "denied", "still denied");
@@ -2860,6 +2870,33 @@ Deno.test("O2-041: an account that cannot be deleted leaves the link open for an
   const again = await post({ action: "decide", token, decision: "deny" });
   assert(again.status === 200 && deleted.length === 1, "the next try works");
   assert(stored === null, "the account and its row are gone");
+});
+
+Deno.test("O2-041: a denial that failed does not open a row that a later denial took over", async () => {
+  reset();
+  const token = await accountLink();
+  accountDeleteFault = true;
+  const later = "2099-01-01T00:00:00.000Z";
+  onAccountDelete = () => {
+    stored = { ...stored!, decided_at: later };
+  };
+  const { result, logged } = await capturingErrors(() =>
+    post({ action: "decide", token, decision: "deny" })
+  );
+  assert(result.status === 503, `status ${result.status}`);
+  assert(logged.length === 1, "one log line");
+  assert(
+    stored!.status === "denied" && stored!.decided_at === later,
+    "the later denial keeps the row",
+  );
+  // Two denials read the same unfinished one: the second finds it taken.
+  stored = { ...stored!, decided_at: ago(1) };
+  onAccountPatch = () => {
+    stored = { ...stored!, decided_at: later };
+  };
+  const second = await post({ action: "decide", token, decision: "deny" });
+  assert(second.status === 410, `second ${second.status}`);
+  assert(deleted.length === 0, "it did not delete");
 });
 
 Deno.test("O2-041: an unfinished denial takes no new request for ten minutes, and an expired link does not finish it", async () => {

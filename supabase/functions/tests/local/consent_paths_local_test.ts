@@ -464,12 +464,15 @@ Deno.test("account path: a denial cut off before the delete takes no new request
     assertEquals(approve.status, 410, "no approval after a denial");
     await approve.body?.cancel();
     assertEquals(await userExists(teen), true, "not deleted yet");
-    // Twice at once: one finishes it, the other one finds a dead link.
+    const view = await post({ action: "view", token });
+    assertEquals(view.status, 200, "the parent can come back to it");
+    await view.body?.cancel();
+    // Twice at once: whatever Auth tells the slower one, the denial is done.
     const both = await Promise.all(
       [1, 2].map(() => post({ action: "decide", token, decision: "deny" })),
     );
     await Promise.all(both.map((r) => r.body?.cancel()));
-    assertEquals(both.map((r) => r.status).sort(), [200, 410], "one finishes");
+    assertEquals(both.some((r) => r.status === 200), true, "finished");
     assertEquals(await userExists(teen), false, "the account is gone");
     await expectDead("finished", token);
   } finally {
@@ -490,12 +493,19 @@ Deno.test("account path: approve and deny at the same moment, exactly one takes 
         ),
       );
       const bodies = await Promise.all(responses.map((r) => r.json()));
-      assertEquals(
-        responses.map((r) => r.status).sort(),
-        [200, 410, 410, 410],
-        `round ${round}`,
-      );
-      const won = bodies[responses.findIndex((r) => r.status === 200)].status;
+      const effective = bodies.filter((_, n) => responses[n].status === 200)
+        .map((b) => b.status);
+      const won = effective[0];
+      // Never both decisions. An approval is one; a second denial that overlaps
+      // the account delete gets what Auth tells it (denied, dead link or 503).
+      assertEquals(new Set(effective).size, 1, `round ${round}: one outcome`);
+      if (won === "approved") {
+        assertEquals(
+          responses.map((r) => r.status).sort(),
+          [200, 410, 410, 410],
+          `round ${round}`,
+        );
+      }
       const rows = await get(`${ACCOUNTS}?user_id=eq.${teen.id}&select=status`);
       assertEquals(
         [won, await userExists(teen), rows[0]?.status ?? null],

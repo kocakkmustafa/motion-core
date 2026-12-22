@@ -494,7 +494,7 @@ async function findByToken(env: Env, linkToken: unknown) {
   const hashed = await digest(linkToken);
   const { data, error } = await admin
     .from("motion_parental_consents")
-    .select("user_id,status,expires_at,locale")
+    .select("user_id,status,expires_at,locale,decided_at")
     .eq("token_digest", hashed)
     .maybeSingle();
   if (error) return "unavailable";
@@ -531,7 +531,12 @@ async function handleView(
       locale: device.locale,
     });
   }
-  if (row.status !== "pending" || Date.parse(row.expires_at) < Date.now()) {
+  // `denied`: the account still exists, so the denial is not finished; the
+  // parent must be able to come back to it (handleDecide refuses an approval).
+  if (
+    (row.status !== "pending" && row.status !== "denied") ||
+    Date.parse(row.expires_at) < Date.now()
+  ) {
     return deadLink();
   }
   const { data } = await admin.auth.admin.getUserById(row.user_id);
@@ -592,11 +597,13 @@ async function decideDevice(
 // The account could not be deleted: the link opens again so that the parent can
 // repeat the decision. One retry; if the row did not open, one data-free log
 // line. The account then stays restricted (`denied` is not an approval) and the
-// same link can still finish the denial (handleDecide).
+// same link can still finish the denial (handleDecide). `decidedAt` is the mark
+// of this very denial: a row that a later one took over is not opened.
 async function reopenLink(
   admin: Admin,
   userId: string,
   linkDigest: string,
+  decidedAt: string,
 ): Promise<void> {
   for (let attempt = 0; attempt < 2; attempt++) {
     const { data, error } = await admin
@@ -605,10 +612,11 @@ async function reopenLink(
       .eq("user_id", userId)
       .eq("token_digest", linkDigest)
       .eq("status", "denied")
+      .eq("decided_at", decidedAt)
       .select("user_id");
     if (error) continue;
     if (data && data.length > 0) return;
-    break; // the row is gone or carries another link: nothing to open
+    break; // the row is gone or is no longer ours: nothing to open
   }
   console.error(JSON.stringify({ event: "motion_consent_reopen_failed" }));
 }
@@ -669,28 +677,32 @@ async function handleDecide(
   }
   // Denial removes the teen account entirely (data minimisation). The Auth
   // delete cascades product rows and writes the anonymous deletion receipt.
-  const { data: taken, error: takeError } = await admin
+  const decidedAt = new Date().toISOString();
+  const take = admin
     .from("motion_parental_consents")
-    .update({ status: "denied", decided_at: new Date().toISOString() })
+    .update({ status: "denied", decided_at: decidedAt })
     .eq("user_id", row.user_id)
     .eq("token_digest", hashed)
     .eq("status", row.status)
-    .gte("expires_at", new Date().toISOString())
-    .select("user_id");
+    .gte("expires_at", decidedAt);
+  // Taking over an unfinished denial: only the one that was read.
+  const { data: taken, error: takeError } =
+    await (unfinished ? take.eq("decided_at", row.decided_at) : take)
+      .select("user_id");
   if (takeError) {
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
   if (!taken || taken.length === 0) return deadLink();
-  let failure: { status?: number } | null;
+  let failure: { code?: string } | null;
   try {
     failure = (await admin.auth.admin.deleteUser(row.user_id)).error;
   } catch {
     failure = {};
   }
   // A parallel denial of the same link deleted the account first.
-  if (failure?.status === 404) return deadLink();
+  if (failure?.code === "user_not_found") return deadLink();
   if (failure) {
-    await reopenLink(admin, row.user_id, hashed);
+    await reopenLink(admin, row.user_id, hashed, decidedAt);
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
   return Response.json({ status: "denied" });
