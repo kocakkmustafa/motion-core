@@ -14,6 +14,17 @@
 /** How long a store verification (`verified_at`) answers for the store. */
 export const MEMBERSHIP_TTL_SECONDS = 60;
 
+/**
+ * `verified_at` of a row whose verification could not be recorded completely
+ * (O2-047-F: the trial record is missing). An hour back is older than every
+ * window in which a stored row answers for the store (this TTL and
+ * REVOKED_RETRY_SECONDS), so the next check asks the store again and repeats
+ * the missing write.
+ */
+export function incompleteVerificationTime(now: Date): string {
+  return new Date(now.getTime() - 60 * 60 * 1000).toISOString();
+}
+
 /** Another isolate's clock may run a little ahead of this one. */
 const FUTURE_SKEW_MS = 5000;
 

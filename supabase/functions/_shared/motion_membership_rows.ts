@@ -50,7 +50,8 @@ export type MembershipAnswer =
     ok: true;
     active: boolean;
     anyActive: boolean;
-    /** Some row could not be verified (even a revoked retry). */
+    /** Some row could not be verified (even a revoked retry), or its trial
+     * could not be recorded. */
     anyFailed: boolean;
   }
   | {
@@ -67,7 +68,12 @@ export interface MembershipDeps {
 }
 
 type Outcome =
-  | { ok: true; granting: boolean; appId: string | null }
+  | {
+    ok: true;
+    granting: boolean;
+    appId: string | null;
+    trialRecorded: boolean;
+  }
   | { ok: false; error: RefreshError };
 
 function isRelevantApp(row: MembershipRow, appId: string): boolean {
@@ -126,7 +132,12 @@ export async function evaluateMembership(
     const revoked = row.state === "revoked";
     const relevant = !revoked && isRelevantApp(row, appId);
     const stored = (): Promise<Outcome> =>
-      Promise.resolve({ ok: true, granting: false, appId: null });
+      Promise.resolve({
+        ok: true,
+        granting: false,
+        appId: null,
+        trialRecorded: true,
+      });
     let work: Promise<Outcome>;
     if (revoked) {
       if (revokedRetryDue(row, now) && revokedRetries < MAX_REVOKED_RETRIES) {
@@ -140,6 +151,7 @@ export async function evaluateMembership(
           ok: true,
           granting: decision.granting,
           appId: decision.appId,
+          trialRecorded: true,
         });
       } else work = ask(row);
     }
@@ -150,7 +162,12 @@ export async function evaluateMembership(
     return refresh(row).then(
       (result): Outcome =>
         result.ok
-          ? { ok: true, granting: result.granting, appId: result.appId }
+          ? {
+            ok: true,
+            granting: result.granting,
+            appId: result.appId,
+            trialRecorded: result.trialRecorded,
+          }
           : { ok: false, error: result.error },
       (): Outcome => ({ ok: false, error: "membership_unavailable" }),
     );
@@ -179,6 +196,8 @@ export async function evaluateMembership(
     const outcome = outcomes[i];
     if (!entry.revoked) liveRows++;
     if (outcome.ok) {
+      // The membership itself is verified; only no trial is offered.
+      if (!outcome.trialRecorded) anyFailed = true;
       if (!entry.revoked) liveOk++;
       if (outcome.granting) {
         anyActive = true;

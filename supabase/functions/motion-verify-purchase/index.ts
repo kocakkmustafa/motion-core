@@ -13,6 +13,7 @@ import {
   verifyApplePurchase,
   verifyGooglePurchase,
 } from "../_shared/motion_store_provider.ts";
+import { incompleteVerificationTime } from "../_shared/motion_membership_ttl.ts";
 import { recordMotionPlusTrial } from "../_shared/motion_trial_ledger.ts";
 import { resolveOstinatoRestore } from "../_shared/motion_ostinato_restore.ts";
 
@@ -160,6 +161,18 @@ Deno.serve(async (request: Request) => {
       status: 409,
     });
   }
+  // A Motion+ purchase that started a free trial is recorded once per
+  // account, before the entitlement row (O2-047-F): a row with a fresh
+  // `verified_at` always has its trial recorded. When the record fails the row
+  // is stored as due for another check and the verification stays retryable.
+  const trialRecorded = await recordMotionPlusTrial(
+    admin,
+    data.user.id,
+    matching[0],
+  );
+  if (!trialRecorded) {
+    row = { ...row, verified_at: incompleteVerificationTime(new Date()) };
+  }
   const write = existing
     ? admin.from("motion_entitlements")
       .update(row)
@@ -178,12 +191,7 @@ Deno.serve(async (request: Request) => {
       status: 409,
     });
   }
-  // A Motion+ purchase that started a free trial is recorded once per
-  // account; a failed record keeps the verification retryable.
-  if (
-    writeError ||
-    !await recordMotionPlusTrial(admin, data.user.id, matching[0])
-  ) {
+  if (writeError || !trialRecorded) {
     return Response.json({ error: "verification_write_failed" }, {
       status: 503,
     });

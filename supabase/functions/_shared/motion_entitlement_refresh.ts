@@ -11,6 +11,7 @@ import {
   type StoreEvidence,
   type StoreLookup,
 } from "./motion_store_provider.ts";
+import { incompleteVerificationTime } from "./motion_membership_ttl.ts";
 import { recordMotionPlusTrial } from "./motion_trial_ledger.ts";
 import {
   accountMarkerMismatch,
@@ -52,7 +53,8 @@ export type RefreshResult =
     appId: string | null;
     /** The store-verified claim the row was written from, if any. */
     claim: ProviderVerifiedPurchase | null;
-    /** False when a verified Motion+ trial could not be recorded. */
+    /** False when a verified Motion+ trial could not be recorded; the row is
+     * then stored as due for another check. */
     trialRecorded: boolean;
   }
   | { ok: false; error: RefreshError };
@@ -211,7 +213,18 @@ export async function refreshStoredEntitlement(
       trialRecorded: true,
     };
   }
-  if (!await updateRow(admin, row, { ...verified })) {
+  // The trial record comes first (O2-047-F): a row that answers for the store
+  // without asking it (fresh `verified_at`) always has its trial recorded, for
+  // a repeated and for a parallel request too.
+  const trialRecorded = await recordMotionPlusTrial(
+    admin,
+    row.user_id,
+    matching[0],
+  );
+  const values = trialRecorded
+    ? { ...verified }
+    : { ...verified, verified_at: incompleteVerificationTime(now) };
+  if (!await updateRow(admin, row, values)) {
     return fail("membership_unavailable");
   }
   return {
@@ -220,6 +233,6 @@ export async function refreshStoredEntitlement(
       new Date(verified.expires_at) > now,
     appId: verified.app_id,
     claim: matching[0],
-    trialRecorded: await recordMotionPlusTrial(admin, row.user_id, matching[0]),
+    trialRecorded,
   };
 }

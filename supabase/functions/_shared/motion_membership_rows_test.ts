@@ -9,6 +9,7 @@ import {
   REVOKED_RETRY_SECONDS,
 } from "./motion_membership_rows.ts";
 import type { RefreshResult } from "./motion_entitlement_refresh.ts";
+import { incompleteVerificationTime } from "./motion_membership_ttl.ts";
 
 function assert(condition: unknown, message: string) {
   if (!condition) throw new Error(message);
@@ -416,4 +417,50 @@ Deno.test("OST-118: a granting revoked retry and a non-revoked failure never sta
     { touch },
   );
   assert(stamped.length === 0, "only failed revoked retries are stamped");
+});
+
+Deno.test("O2-047-F: a trial that could not be recorded is reported and changes nothing else", async () => {
+  const unrecorded: RefreshResult = {
+    ok: true,
+    granting: true,
+    appId: "motion_plus",
+    claim: null,
+    trialRecorded: false,
+  };
+  for (const state of ["active", "expired", "revoked"]) {
+    const touched: string[] = [];
+    const answer = await evaluateMembership(
+      [row("motion_plus", state)],
+      "ostinato",
+      now,
+      byApp({ [`motion_plus:${state}`]: unrecorded }),
+      {
+        touch: (r) => {
+          touched.push(r.state);
+          return Promise.resolve();
+        },
+      },
+    );
+    assert(
+      answer.ok && answer.active && answer.anyActive,
+      `${state}: the membership answer stays`,
+    );
+    assert(answer.ok && answer.anyFailed, `${state}: visible to the caller`);
+    assert(touched.length === 0, `${state}: no retry stamp`);
+  }
+});
+
+Deno.test("O2-047-F: a row stored as incompletely verified is asked again in every state", async () => {
+  for (const state of ["active", "grace", "expired", "revoked"]) {
+    const seen: string[] = [];
+    await evaluateMembership(
+      [row("ostinato", state, {
+        verified_at: incompleteVerificationTime(now),
+      })],
+      "ostinato",
+      now,
+      byApp({}, seen),
+    );
+    assert(seen.join() === `ostinato:${state}`, `${state} is asked again`);
+  }
 });

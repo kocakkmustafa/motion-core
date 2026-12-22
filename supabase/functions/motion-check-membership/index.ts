@@ -157,7 +157,8 @@ Deno.serve(async (request: Request) => {
   if (!answer.ok) return response(answer.error, 503);
   // One Motion+ free trial per account (read after the refresh above, which
   // records a newly verified trial). Unknown → no trial is offered; a row that
-  // could not be verified also means no trial is offered (OST-118).
+  // could not be verified (OST-118), or whose trial could not be recorded
+  // (O2-047-F), also means no trial is offered.
   const trialUsed = await motionPlusTrialUsed(admin, data.user.id);
   return Response.json({
     active: answer.active,
