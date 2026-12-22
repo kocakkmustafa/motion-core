@@ -22,7 +22,8 @@
     "20261204120000_motion_consent_device_caps_v2.sql": "3e9ef3c3414b2564df2daac3465405b4c4ff032e546002ae9bd4ca188a4bc14d",
     "20261222140000_motion_ostinato_progress.sql": "ec5a9f5eb79f92ddd3f235b4a375ba0782d9793a5d9f2e1bc15d6c5b475b2e41",
     "20261222150000_motion_unconsented_accounts.sql": "c2713dcf8e589219918ee14299d241f1922fdf5ddae06bf944110a7c441beb54",
-    "20261222170000_motion_consent_refusal.sql": "fc188952a4a3b089065ee019009cf523043bc2dcae934a4876e7a8403fdf36e5"
+    "20261222170000_motion_consent_refusal.sql": "fc188952a4a3b089065ee019009cf523043bc2dcae934a4876e7a8403fdf36e5",
+    "20261222200000_motion_counter_retention.sql": "e7a4022a342fcd59b2ea88fe378363b680808e5b425394038695349275482127"
   },
   "frozen": [
     {
@@ -415,7 +416,7 @@
       }
     }
   ],
-  "migration_baseline": "20261222170000",
+  "migration_baseline": "20261222200000",
   "schema": 1,
   "server_contract": {
     "edge_functions": [
