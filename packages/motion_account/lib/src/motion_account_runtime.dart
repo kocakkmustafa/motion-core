@@ -76,6 +76,24 @@ class _OwnedValueNotifier<T> extends ValueNotifier<T> {
   }
 }
 
+/// Package-internal access for the gate. An Expando instead of members: hosts
+/// implement [MotionAccountRuntime] in their tests, and a new member would
+/// reach those doubles. An unknown runtime simply has no answer here.
+final Expando<MotionAccountRuntime> _realRuntimes = Expando();
+
+/// Starts a check when the current Session replaced the checked one unseen.
+void motionCheckReplacedSession(MotionAccountRuntime runtime) =>
+    _realRuntimes[runtime]?._checkReplacedSession();
+
+/// Whether the current Session has its own accepted proof and came in place
+/// without any Auth event (the SDK's own restore at the start does this).
+bool motionReplacedWithoutEvent(MotionAccountRuntime runtime) {
+  final real = _realRuntimes[runtime];
+  return real != null &&
+      real.isCurrentSessionVerified &&
+      !identical(real._client.auth.currentSession, real._announcedSession);
+}
+
 /// One small bootstrap for every Motion app. Hosts only need this package;
 /// the publishable key is public configuration, never a service-role secret.
 class MotionAccountRuntime with WidgetsBindingObserver {
@@ -92,6 +110,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     this._receiptReadTimeout,
     this._reconcileTimeout,
     this._guestTimeout,
+    Duration? replacementWatch,
   ) : _userId = _OwnedValueNotifier<String?>(null),
       _phase = _OwnedValueNotifier<MotionIdentityPhase>(
         _client.auth.currentUser == null
@@ -99,10 +118,13 @@ class MotionAccountRuntime with WidgetsBindingObserver {
             : MotionIdentityPhase.verifying,
       ),
       _passwordRecovery = _OwnedValueNotifier<bool>(false) {
+    _realRuntimes[this] = this;
     _observedSession = _client.auth.currentSession;
+    _announcedSession = _observedSession;
     _subscription = _client.auth.onAuthStateChange.listen(
       (state) {
         if (_disposed) return;
+        if (state.session != null) _announcedSession = state.session;
         _observeCurrentSession();
         if (_disposed) return;
         if (state.event == AuthChangeEvent.signedOut) {
@@ -146,6 +168,9 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       },
     );
     WidgetsBinding.instance.addObserver(this);
+    if (replacementWatch != null && _observedSession != null) {
+      _watchForReplacement(replacementWatch);
+    }
     unawaited(_reconcileWithoutUnhandledError());
   }
 
@@ -180,6 +205,18 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   String? _acceptedAccessToken;
   // Observation only: this reference is neither proof nor a host storage epoch.
   Session? _observedSession;
+  // The last Session an Auth event carried, and the one last sent for a check.
+  Session? _announcedSession;
+  Session? _checkedSession;
+  // Generation of the check that is still waiting for its answer, if any.
+  int? _runningGeneration;
+  // A replaced Session is checked after this short pause. A check started in
+  // the meantime (event, retry, host) takes over.
+  static const _recheckPause = Duration(milliseconds: 100);
+  Timer? _recheckTimer;
+  int _recheckCount = 0;
+  static const _maxRechecks = 3;
+  Timer? _replacementWatch;
   late final StreamSubscription<AuthState> _subscription;
   int _verificationGeneration = 0;
   String? _recoveryUserId;
@@ -205,6 +242,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     Duration reconcileTimeout = const Duration(seconds: 20),
     Duration guestTimeout = const Duration(seconds: 20),
     Duration operationTimeout = const Duration(seconds: 20),
+    Duration? replacementWatch,
   }) {
     final receipt = wasAccountDeleted ?? (_) async => false;
     return MotionAccountRuntime._(
@@ -227,6 +265,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       receiptReadTimeout,
       reconcileTimeout,
       guestTimeout,
+      replacementWatch,
     );
   }
 
@@ -324,6 +363,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _checkReplacedSession();
       unawaited(_reconcileWithoutUnhandledError());
     }
   }
@@ -464,9 +504,9 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _verifyWithoutUnhandledError() async {
+  Future<void> _verifyWithoutUnhandledError({bool explicit = true}) async {
     try {
-      await refreshIdentity();
+      await (explicit ? refreshIdentity() : _verifyCurrentSession());
     } catch (_) {
       // The gate stays closed. The account page can trigger an explicit retry.
     }
@@ -484,13 +524,71 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       identical(_client.auth.currentSession, session) &&
       _client.auth.currentSession?.accessToken == token;
 
+  /// The SDK can put a new Session object in place without an event. Nothing
+  /// else would notice it, so the start looks for it a limited number of times.
+  void _watchForReplacement(Duration total) {
+    const step = Duration(milliseconds: 250);
+    // Counted, not timed: a paused app must not use up the watch.
+    var left = total.inMilliseconds ~/ step.inMilliseconds;
+    _replacementWatch = Timer.periodic(step, (timer) {
+      if (_disposed || left-- <= 0) {
+        timer.cancel();
+        return;
+      }
+      _checkReplacedSession();
+    });
+  }
+
+  /// Checks the current Session when it replaced the checked one unseen. A
+  /// running check notices a replacement itself when its answer arrives.
+  void _checkReplacedSession() {
+    if (_disposed || _runningGeneration == _verificationGeneration) return;
+    if (_phase.value == MotionIdentityPhase.signedOut) return;
+    if (_checkedSession == null) return; // The first check is still to come.
+    _recheckIfReplaced(_verificationGeneration);
+  }
+
+  /// A replaced Session inherits no proof: it gets a check with its own token.
+  /// Only the newest check may continue this way, never one that a sign-out,
+  /// a guest choice or a later check has overtaken.
+  void _recheckIfReplaced(int generation) {
+    if (_disposed || generation != _verificationGeneration) return;
+    final current = _client.auth.currentSession;
+    if (current == null || identical(current, _checkedSession)) return;
+    if (_recheckCount >= _maxRechecks) {
+      // Replaced again and again: end closed, with retry and guest on screen.
+      _checkedSession = current;
+      _clearIdentityProof();
+      _userId.value = null;
+      _phase.value = MotionIdentityPhase.unavailable;
+      _notifyIdentityVerification();
+      return;
+    }
+    if (_recheckTimer?.isActive ?? false) return;
+    _recheckTimer = Timer(_recheckPause, () {
+      // Signed out, a guest choice or overtaken since: nothing to check.
+      if (_disposed || generation != _verificationGeneration) return;
+      _recheckCount++;
+      unawaited(_verifyWithoutUnhandledError(explicit: false));
+    });
+  }
+
   /// Refreshes Auth proof for the captured current Session.
   ///
   /// Completion can also mean this request was superseded. Hosts query
   /// isCurrentSessionVerified and recheck their captured Session/storage ticket.
   /// An unchanged, already verified Session keeps its previous proof pending
   /// refresh; a latest matching error or timeout invalidates it.
-  Future<void> refreshIdentity() async {
+  ///
+  /// When the Session was replaced during the check, its answer is dropped and
+  /// the current Session is checked by itself, with a limit on repeats. This
+  /// call does not wait for that check.
+  Future<void> refreshIdentity() {
+    _recheckCount = 0;
+    return _verifyCurrentSession();
+  }
+
+  Future<void> _verifyCurrentSession() async {
     if (_disposed) return;
     _observeCurrentSession();
     if (_disposed) return;
@@ -498,6 +596,8 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     final claimedId = claimedSession?.user.id;
     final claimedToken = claimedSession?.accessToken;
     final generation = ++_verificationGeneration;
+    _checkedSession = claimedSession;
+    _recheckTimer?.cancel();
     if (claimedId == null) {
       _clearIdentityProof();
       _userId.value = null;
@@ -511,6 +611,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     }
 
     if (_disposed) return;
+    _runningGeneration = generation;
     // One total budget for getUser and any cleanup/logout it admits.
     final deadline = MotionDeadline(_identityTotalTimeout);
     try {
@@ -527,6 +628,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         claimedToken,
         claimedSession,
       )) {
+        _recheckIfReplaced(generation);
         return;
       }
       if (verified.user?.id != claimedId) {
@@ -537,6 +639,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       _acceptedUserId = claimedId;
       _acceptedAccessToken = claimedToken;
       _observedSession = claimedSession;
+      _recheckCount = 0;
       _userId.value = claimedId;
       _phase.value = MotionIdentityPhase.verified;
       _notifyIdentityVerification();
@@ -548,6 +651,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         claimedToken,
         claimedSession,
       )) {
+        _recheckIfReplaced(generation);
         return;
       }
       _clearIdentityProof();
@@ -578,9 +682,12 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         _userId.value = null;
         _phase.value = MotionIdentityPhase.unavailable;
         _notifyIdentityVerification();
+      } else {
+        _recheckIfReplaced(generation);
       }
       rethrow;
     } finally {
+      if (_runningGeneration == generation) _runningGeneration = null;
       deadline.close();
     }
   }
@@ -662,6 +769,9 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       receiptReadTimeout,
       const Duration(seconds: 20),
       const Duration(seconds: 20),
+      // The SDK's second restore is not awaited and reads the host's store,
+      // which can be slow (Keychain, Keystore).
+      const Duration(minutes: 1),
     );
   }
 
@@ -674,6 +784,8 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     _identityVerification.pulse();
     _identityVerification.close();
     _receiptRetry?.cancel();
+    _replacementWatch?.cancel();
+    _recheckTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _subscription.cancel();
     _receiptClient?.dispose();
