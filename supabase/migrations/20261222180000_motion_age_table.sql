@@ -141,19 +141,38 @@ begin
     raise exception 'motion_restriction_not_own_account'
       using errcode = '42501';
   end if;
-  return coalesce((
+  return public.motion_account_needs_parent(p_user_id)
+    and not exists (
+      select 1 from public.motion_parental_consents c
+      where c.user_id = p_user_id and c.status = 'approved'
+    );
+end;
+$$;
+
+-- Is this account of an age that needs a parent, whatever the parent said? The
+-- restriction asks it, and the link that takes an approval back: once nobody
+-- has to approve any more, there is nothing left to take back and the link
+-- ends. No stated age: false.
+create or replace function public.motion_account_needs_parent(p_user_id uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select coalesce((
     select public.motion_age_band(d.birth_year_month, d.country,
              current_date, d.policy_version)
              in ('blocked', 'parental_consent_required')
-           and not exists (
-             select 1 from public.motion_parental_consents c
-             where c.user_id = d.user_id and c.status = 'approved'
-           )
     from public.motion_age_declarations d
     where d.user_id = p_user_id
   ), false);
-end;
 $$;
+
+revoke all on function public.motion_account_needs_parent(uuid)
+  from public, anon, authenticated;
+grant execute on function public.motion_account_needs_parent(uuid)
+  to service_role;
 
 -- 4) The declaration: as in 20261222170000, by version.
 create or replace function public.motion_store_age_declaration(

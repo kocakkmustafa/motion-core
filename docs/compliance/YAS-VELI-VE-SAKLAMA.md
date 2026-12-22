@@ -36,6 +36,13 @@ silinmez, kısıtlanmaz ya da açılmaz, üyelik kaydı değişmez. Yeni tablo y
 sorulan beyanlara uygulanır. Bilinmeyen sürüm yeni tabloyu alır. Yaş değişikliği her
 zaman yeni bir sürüm ve yeni bir migration'dır.
 
+**Tersi, bilinen sınır:** eski çekirdeğe bağlı bir uygulama `policy_version` alanına
+bakmaz ve yeni tabloyla verilmiş beyanı eski yaşla gösterir. Örnek: Danimarka'da 13
+yaşındaki genç yaşını yeni Ostinato'da yazar, sonra eski Choreia'yı açar. Sunucu yine
+doğru karar verir (hesap kısıtlıdır), ama o uygulama hesabı açık gösterir, veli
+bölümünü çıkarmaz ve profil kaydı genel bir hatayla kapanır. Bu yüzden beş uygulamanın
+çekirdek pini, yeni tabloyu soran ilk sürüm yayımlanmadan önce bu sürüme taşınır.
+
 Yaşını hiç beyan etmemiş hesap: sunucu onu kısıtlı saymaz (eski sürümler çalışmaya
 devam eder), ama çalışma eşitlemesi yaşı ister ve yeni satın alma, ayarı açıkken,
 yaşsız yapılamaz. `MotionAccountPage` için `limitUndeclaredAge` profil kaydını da yanıta
@@ -130,8 +137,11 @@ bağlıdır: yalnız tam `keep` değeri açar; varsayılan kapalıdır.
   vardır. Bekleyen bağlantının yanıtı aynıdır, öbür bütün bağlantılar `410` alır.
   Sayfa `approved` görünce "onayı geri al" düğmesini gösterir ve
   `{"action":"withdraw","token"}` gönderir (`withdrawn` · `409` · `404` · `503`).
-  Bu bağlantının süresi yoktur: hesap durduğu sürece geri alabilir. `decide` onunla
-  hiçbir şey yapamaz.
+  Bağlantı, hesap veli onayı gerektiren yaşta olduğu sürece çalışır
+  (`motion_account_needs_parent`, migration `20261222180000`). Genç o yaşı geçince
+  `view` `410`, `withdraw` `404` verir: artık kısıtlanacak bir şey yoktur ve büyümüş
+  birinin adresi gösterilmez. Yaş okunamazsa `503`. `decide` bu bağlantıyla hiçbir şey
+  yapamaz.
 - **Geri alınca** hesap yeniden kısıtlanır. Hesap, yaş beyanı ve satın alma kaydı
   durur; onayın günü `approved_at`, geri almanın günü `decided_at` sütunundadır
   (migration `20261222190000`). Geri alma son karardır.

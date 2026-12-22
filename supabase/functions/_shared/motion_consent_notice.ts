@@ -32,7 +32,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "You can take your approval back at any time: write to support@yulalab.com. We do it within 30 days.",
     effect:
-      "The account then becomes limited again. It is not deleted, and a subscription bought in the store is not cancelled.",
+      "The account then becomes limited again, until the age at which it no longer needs your approval. It is not deleted, and a subscription bought in the store is not cancelled.",
   },
   tr: {
     who:
@@ -45,7 +45,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "Onayını istediğin zaman geri alabilirsin: support@yulalab.com adresine yaz. En geç 30 gün içinde işleriz.",
     effect:
-      "Hesap o zaman yeniden kısıtlanır. Hesap silinmez, mağazadan alınmış abonelik de iptal olmaz.",
+      "Hesap o zaman, senin onayına artık gerek kalmayan yaşa kadar yeniden kısıtlanır. Hesap silinmez, mağazadan alınmış abonelik de iptal olmaz.",
   },
   "es-419": {
     who:
@@ -58,7 +58,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "Puedes retirar tu aprobación en cualquier momento: escribe a support@yulalab.com. Lo haremos en un máximo de 30 días.",
     effect:
-      "La cuenta vuelve a quedar limitada. No se elimina, y una suscripción comprada en la tienda no se cancela.",
+      "La cuenta vuelve a quedar limitada hasta la edad en la que ya no necesite tu aprobación. No se elimina, y una suscripción comprada en la tienda no se cancela.",
   },
   "pt-BR": {
     who:
@@ -71,7 +71,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "Você pode retirar sua aprovação a qualquer momento: escreva para support@yulalab.com. Fazemos isso em até 30 dias.",
     effect:
-      "A conta volta a ficar limitada. Ela não é excluída, e uma assinatura comprada na loja não é cancelada.",
+      "A conta volta a ficar limitada até a idade em que não precisar mais da sua aprovação. Ela não é excluída, e uma assinatura comprada na loja não é cancelada.",
   },
   de: {
     who:
@@ -84,7 +84,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "Du kannst deine Zustimmung jederzeit zurücknehmen: Schreib an support@yulalab.com. Wir erledigen das innerhalb von 30 Tagen.",
     effect:
-      "Das Konto wird dann wieder eingeschränkt. Es wird nicht gelöscht, und ein im Store gekauftes Abo wird dadurch nicht gekündigt.",
+      "Das Konto wird dann wieder eingeschränkt, bis zu dem Alter, ab dem deine Zustimmung nicht mehr nötig ist. Es wird nicht gelöscht, und ein im Store gekauftes Abo wird dadurch nicht gekündigt.",
   },
   fr: {
     who:
@@ -97,7 +97,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "Tu peux retirer ton accord à tout moment : écris à support@yulalab.com. Nous le faisons sous 30 jours.",
     effect:
-      "Le compte redevient alors limité. Il n’est pas supprimé, et un abonnement acheté dans le store n’est pas annulé.",
+      "Le compte redevient alors limité, jusqu’à l’âge où ton accord n’est plus nécessaire. Il n’est pas supprimé, et un abonnement acheté dans le store n’est pas annulé.",
   },
   ja: {
     who:
@@ -110,7 +110,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "承認はいつでも取り消せます。support@yulalab.com までご連絡ください。30日以内に対応します。",
     effect:
-      "取り消すと、アカウントは再び制限されます。アカウントは削除されず、ストアで購入したサブスクリプションも解約されません。",
+      "取り消すと、あなたの承認が不要になる年齢まで、アカウントは再び制限されます。アカウントは削除されず、ストアで購入したサブスクリプションも解約されません。",
   },
   ar: {
     who:
@@ -122,7 +122,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "يمكنك سحب موافقتك في أي وقت: اكتب إلى support@yulalab.com. ننفّذ ذلك خلال 30 يومًا.",
     effect:
-      "عندها يصبح الحساب مقيّدًا من جديد. لا يُحذف الحساب، ولا يُلغى اشتراك تم شراؤه من المتجر.",
+      "عندها يصبح الحساب مقيّدًا من جديد، إلى السن التي لا تلزم فيها موافقتك. لا يُحذف الحساب، ولا يُلغى اشتراك تم شراؤه من المتجر.",
   },
   it: {
     who:
@@ -135,7 +135,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "Puoi revocare la tua approvazione in qualsiasi momento: scrivi a support@yulalab.com. Lo facciamo entro 30 giorni.",
     effect:
-      "L'account torna quindi limitato. Non viene eliminato e un abbonamento acquistato nello store non viene annullato.",
+      "L'account torna quindi limitato, fino all'età in cui la tua approvazione non è più necessaria. Non viene eliminato e un abbonamento acquistato nello store non viene annullato.",
   },
   ko: {
     who:
@@ -148,7 +148,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "승인은 언제든지 철회할 수 있습니다. support@yulalab.com으로 메일을 보내 주세요. 30일 이내에 처리합니다.",
     effect:
-      "그러면 계정이 다시 제한됩니다. 계정은 삭제되지 않으며, 스토어에서 구매한 구독도 취소되지 않습니다.",
+      "그러면 승인이 더 이상 필요하지 않은 나이가 될 때까지 계정이 다시 제한됩니다. 계정은 삭제되지 않으며, 스토어에서 구매한 구독도 취소되지 않습니다.",
   },
   id: {
     who:
@@ -161,7 +161,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "Anda dapat menarik persetujuan kapan saja: tulis ke support@yulalab.com. Kami memprosesnya dalam 30 hari.",
     effect:
-      "Akun kemudian dibatasi lagi. Akun tidak dihapus, dan langganan yang dibeli di toko aplikasi tidak dibatalkan.",
+      "Akun kemudian dibatasi lagi, sampai usia ketika persetujuan Anda tidak diperlukan lagi. Akun tidak dihapus, dan langganan yang dibeli di toko aplikasi tidak dibatalkan.",
   },
   pl: {
     who:
@@ -174,7 +174,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "Zgodę możesz wycofać w każdej chwili: napisz na support@yulalab.com. Zrobimy to w ciągu 30 dni.",
     effect:
-      "Konto zostanie wtedy ponownie ograniczone. Nie zostanie usunięte, a subskrypcja kupiona w sklepie nie zostanie anulowana.",
+      "Konto zostanie wtedy ponownie ograniczone, do wieku, w którym Twoja zgoda nie jest już potrzebna. Nie zostanie usunięte, a subskrypcja kupiona w sklepie nie zostanie anulowana.",
   },
   hi: {
     who:
@@ -186,7 +186,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "आप अपनी स्वीकृति कभी भी वापस ले सकते हैं: support@yulalab.com पर लिखें। हम इसे 30 दिन के अंदर पूरा करते हैं।",
     effect:
-      "इसके बाद खाता फिर से सीमित हो जाता है। खाता मिटाया नहीं जाता, और स्टोर से खरीदी गई सदस्यता रद्द नहीं होती।",
+      "इसके बाद खाता फिर से सीमित हो जाता है, उस उम्र तक जब आपकी स्वीकृति की ज़रूरत नहीं रहती। खाता मिटाया नहीं जाता, और स्टोर से खरीदी गई सदस्यता रद्द नहीं होती।",
   },
   "zh-Hans": {
     who:
@@ -198,7 +198,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
     takeBackSupport:
       "你可以随时撤回同意：请写信至 support@yulalab.com，我们会在30天内处理。",
     effect:
-      "撤回后账户将再次受限。账户不会被删除，在商店购买的订阅也不会被取消。",
+      "撤回后账户将再次受限，直到达到不再需要你同意的年龄。账户不会被删除，在商店购买的订阅也不会被取消。",
   },
 };
 

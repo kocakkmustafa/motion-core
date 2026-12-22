@@ -892,7 +892,23 @@ begin
           pg_temp.o57(x.id))) is not distinct from x.closed then
       raise exception 'class of case %', x;
     end if;
+    -- Nobody has a parent's answer yet: needing one and being closed agree.
+    if public.motion_account_needs_parent(pg_temp.o57(x.id)) <> x.closed then
+      raise exception 'need of a parent of case %', x;
+    end if;
   end loop;
+  if public.motion_account_needs_parent(gen_random_uuid())
+     or public.motion_account_needs_parent(null) then
+    raise exception 'an account without a stated age needs a parent';
+  end if;
+  if has_function_privilege('anon',
+       'public.motion_account_needs_parent(uuid)', 'execute')
+     or has_function_privilege('authenticated',
+       'public.motion_account_needs_parent(uuid)', 'execute')
+     or not has_function_privilege('service_role',
+       'public.motion_account_needs_parent(uuid)', 'execute') then
+    raise exception 'who may ask whether an account needs a parent';
+  end if;
 
   -- An account that never stated an age is not restricted by the server: old
   -- app versions keep their result. It states its age once and gets the band
@@ -983,6 +999,20 @@ begin
   if public.motion_account_restricted(who) then
     raise exception 'the approval did not open the account';
   end if;
+  -- The link of the mail lives on the need, not on the answer: it stays while
+  -- the account is of that age and ends with it (here: 14, then 15, in DK).
+  if not public.motion_account_needs_parent(who) then
+    raise exception 'an approved child needs no parent';
+  end if;
+  update public.motion_age_declarations set birth_year_month =
+    to_char(current_date - interval '15 years 2 months', 'YYYY-MM')
+    where user_id = who;
+  if public.motion_account_needs_parent(who) then
+    raise exception 'the link outlives the need of a parent';
+  end if;
+  update public.motion_age_declarations set birth_year_month =
+    to_char(current_date - interval '14 years 2 months', 'YYYY-MM')
+    where user_id = who;
   select string_agg(e::text, '|') into paid from public.motion_entitlements e
     where e.user_id = who;
   update public.motion_parental_consents set status = 'withdrawn',

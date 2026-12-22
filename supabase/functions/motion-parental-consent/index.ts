@@ -678,9 +678,23 @@ async function handleView(
   });
 }
 
+// O2-057: true while the account is of an age that needs a parent. After that
+// the link of the mail ends: it must neither show an address of a grown-up nor
+// say "withdrawn" where nothing becomes limited. null: could not be read.
+async function needsParent(
+  admin: Admin,
+  userId: string,
+): Promise<boolean | null> {
+  const { data, error } = await admin.rpc("motion_account_needs_parent", {
+    p_user_id: userId,
+  });
+  return error || typeof data !== "boolean" ? null : data;
+}
+
 // O2-057: an approval removes the link digest, but the same link still manages
-// the account (`manage_digest`), without an end date: the parent can come back
-// and take the approval back. Off: the neutral answer, as for every used link.
+// the account (`manage_digest`) as long as the account needs a parent: the
+// parent can come back and take the approval back. Off: the neutral answer, as
+// for every used link.
 async function viewDecided(env: Env, linkToken: unknown): Promise<Response> {
   if (
     !noticeMode().takeBackByLink || typeof linkToken !== "string" ||
@@ -698,6 +712,11 @@ async function viewDecided(env: Env, linkToken: unknown): Promise<Response> {
   if (!data || (data.status !== "approved" && data.status !== "withdrawn")) {
     return deadLink();
   }
+  const needed = await needsParent(admin, data.user_id);
+  if (needed === null) {
+    return Response.json({ error: "server_unavailable" }, { status: 503 });
+  }
+  if (!needed) return deadLink();
   const { data: account } = await admin.auth.admin.getUserById(data.user_id);
   return Response.json({
     status: data.status,
@@ -1107,6 +1126,15 @@ async function withdrawAccount(
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
   if (!data) return null;
+  if (noticeMode().takeBackByLink) {
+    const needed = await needsParent(admin, data.user_id);
+    if (needed === null) {
+      return Response.json({ error: "server_unavailable" }, { status: 503 });
+    }
+    if (!needed) {
+      return Response.json({ error: "invalid_link" }, { status: 404 });
+    }
+  }
   if (data.status === "withdrawn") {
     return Response.json({ status: "withdrawn" });
   }

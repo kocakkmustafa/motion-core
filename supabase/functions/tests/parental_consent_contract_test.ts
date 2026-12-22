@@ -26,6 +26,8 @@ const TEEN_EMAIL = "teen@example.invalid";
 let teenEmail = TEEN_EMAIL;
 let handler: (request: Request) => Promise<Response>;
 let restricted = true;
+// O2-057: what motion_account_needs_parent answers; "fault" is an outage.
+let needsParent: boolean | "fault" = true;
 const smtp = new FakeSmtp();
 const mails = smtp.mails;
 let upserts: Record<string, unknown>[] = [];
@@ -404,6 +406,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     }
     return new Response(null, { status: 204 });
   }
+  if (url.includes("/rest/v1/rpc/motion_account_needs_parent")) {
+    return needsParent === "fault"
+      ? Response.json({ message: "fault" }, { status: 500 })
+      : Response.json(needsParent);
+  }
   if (url.includes("/rest/v1/rpc/motion_account_restricted")) {
     return Response.json(restricted);
   }
@@ -537,6 +544,7 @@ function reset() {
   Deno.env.delete("MOTION_CONSENT_REFUSAL");
   Deno.env.delete("MOTION_CONSENT_NOTICE");
   Deno.env.delete("MOTION_CONSENT_WITHDRAW");
+  needsParent = true;
   counterFaults = 0;
   authCalls = 0;
 }
@@ -3997,6 +4005,38 @@ Deno.test("O2-057: on, the device link too, until the approval is used or 30 day
   await post({ action: "decide", token: old, decision: "approve" });
   deviceRows[0].created_at = ago(31 * 24 * 60);
   await expectDeadLink("an approval nobody used", old);
+});
+
+Deno.test("O2-057: on, the link ends when the account needs no parent any more", async () => {
+  for (const withdrawnFirst of [false, true]) {
+    reset();
+    Deno.env.set("MOTION_CONSENT_WITHDRAW", "link");
+    const token = await accountLink();
+    await post({ action: "decide", token, decision: "approve" });
+    if (withdrawnFirst) await post({ action: "withdraw", token });
+    const before = JSON.stringify([stored, decisions]);
+    // An unreadable age is an outage, not an end.
+    needsParent = "fault";
+    for (const action of ["view", "withdraw"]) {
+      const answer = await post({ action, token });
+      assert(answer.status === 503, `${action} outage ${answer.status}`);
+    }
+    needsParent = false;
+    await expectDeadLink("grown up", token);
+    const late = await post({ action: "withdraw", token });
+    assert(
+      late.status === 404 && (await late.json()).error === "invalid_link",
+      "never says that something became limited",
+    );
+    assert(JSON.stringify([stored, decisions]) === before, "nothing changed");
+  }
+  // Switch off: `withdraw` answers as before and does not ask for the age.
+  reset();
+  const token = await accountLink();
+  await post({ action: "decide", token, decision: "approve" });
+  needsParent = "fault";
+  const off = await post({ action: "withdraw", token });
+  assert((await off.json()).status === "withdrawn", "as before");
 });
 
 Deno.test("O2-057: on, no other link answers", async () => {

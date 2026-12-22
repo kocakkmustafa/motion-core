@@ -561,7 +561,7 @@ begin
   select string_agg(proname, ', ' order by proname collate "C") into names
     from pg_proc where pronamespace = 'public'::regnamespace
       and prosrc like '%parental_consent_required%';
-  if names is distinct from 'motion_account_restricted, motion_age_band, '
+  if names is distinct from 'motion_account_needs_parent, motion_age_band, '
      || 'motion_unconsented_classes' then
     raise exception 'the rule stands in: %', names;
   end if;
