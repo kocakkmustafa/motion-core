@@ -100,6 +100,42 @@
       "deviceId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
       "baseTag": null,
       "payload": null
+    },
+    {
+      "operationId": "00000000-0000-4000-8000-000000000005",
+      "courseId": "gtr",
+      "lessonId": "gtr-s1-m02-03",
+      "generation": 0,
+      "deleted": false,
+      "format": 2,
+      "deviceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "baseTag": null,
+      "payload": {
+        "updatedAt": 1798000000000,
+        "runsBase": 0,
+        "runsByDevice": {},
+        "bests": [],
+        "check": { "evidence": "drill_pass", "at": 1798000000000 },
+        "parts": []
+      }
+    },
+    {
+      "operationId": "00000000-0000-4000-8000-000000000006",
+      "courseId": "gtr",
+      "lessonId": "gtr-s1-m01-01",
+      "generation": 0,
+      "deleted": false,
+      "format": 2,
+      "deviceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "baseTag": null,
+      "payload": {
+        "updatedAt": 1798000000000,
+        "runsBase": 0,
+        "runsByDevice": {},
+        "bests": [],
+        "check": { "evidence": "tuner_check", "at": 1798000000000 },
+        "parts": []
+      }
     }
   ]
 }

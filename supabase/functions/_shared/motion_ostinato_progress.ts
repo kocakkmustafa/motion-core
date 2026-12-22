@@ -341,8 +341,14 @@ type Outcome = Result extends infer R
   ? R extends unknown ? Omit<R, "operationId"> : never
   : never;
 
-export async function pull(table: ProgressTable, after: LessonKey | null) {
+export async function pull(
+  table: ProgressTable,
+  after: LessonKey | null,
+  confirmAccount: () => Promise<void>,
+) {
   const { rows, more } = await table.page(after, PULL_PAGE);
+  // "Nothing stored" must not be said about a deleted account.
+  if (!rows.length) await confirmAccount();
   const last = rows.at(-1);
   return {
     records: rows.map(recordOf),

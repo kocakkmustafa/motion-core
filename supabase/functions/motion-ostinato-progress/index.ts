@@ -75,7 +75,8 @@ async function sessionUser(
 
 /**
  * Whether this account may sync (section 3.7; founder, 2026-12-22): not before
- * an age is stated, and not when it needs or once needed a parent's approval.
+ * an age is stated, not while it needs a parent's approval, and not when a
+ * parent was ever asked for one.
  *
  * The reads go one after the other and the age comes first. The restriction is
  * computed from the age and the approval, so read this way a statement or an
@@ -139,8 +140,9 @@ async function handle(request: Request): Promise<Response> {
   try {
     raw = await readBoundedText(request, MAX_BODY_BYTES);
   } catch {
-    // A broken stream (dropped connection) answers as an unreadable body.
-    throw fail("invalid_request", 400);
+    // Only a broken stream ends here. It says nothing about the operations, so
+    // the phone sends the same request again (503) instead of splitting it.
+    throw fail("server_unavailable", 503);
   }
   if (raw === null) return payloadTooLarge();
   const body = parseEnvelope(raw);
@@ -163,7 +165,7 @@ async function handle(request: Request): Promise<Response> {
   const table = progressTable(userId, admin);
   return Response.json(
     body.action === "pull"
-      ? await pull(table, body.after)
+      ? await pull(table, body.after, confirmAccount)
       : await push(table, body.operations, confirmAccount),
   );
 }

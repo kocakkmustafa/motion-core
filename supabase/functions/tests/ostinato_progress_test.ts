@@ -237,12 +237,15 @@ const ben = person(handler, "tok-b", BEN);
 function check(name: string, run: () => Promise<void>) {
   Deno.test(`O2-083 ${name}`, async () => {
     reset();
-    const original = console.error;
-    console.error = (...line: unknown[]) => logs.push(line.join(" "));
+    const kinds = ["log", "info", "warn", "error", "debug"] as const;
+    const original = kinds.map((kind) => console[kind]);
+    for (const kind of kinds) {
+      console[kind] = (...line: unknown[]) => logs.push(line.join(" "));
+    }
     try {
       await run();
     } finally {
-      console.error = original;
+      kinds.forEach((kind, n) => console[kind] = original[n]);
     }
   });
 }
@@ -351,6 +354,69 @@ check(
   },
 );
 
+check("2c: two people at the same time stay apart", async () => {
+  // One person's request is held at each kind of call while the other's runs.
+  const steps = ["auth", "slot", "age", "restricted", "consent", "GET"];
+  const cases = [
+    ...[...steps, "POST", "PATCH"].map((name) => ["push", name]),
+    ...steps.map((name) => ["pull", name]),
+  ];
+  for (const [action, name] of cases) {
+    for (const [first, second] of [[anna, ben], [ben, anna]]) {
+      reset();
+      const label = `${action} held at ${name}`;
+      const runs = (who: typeof anna) => ({ [PHONE]: who === anna ? 3 : 8 });
+      const act = new Map<typeof anna, () => ReturnType<typeof anna.push>>();
+      for (const who of [first, second]) {
+        const mine = { payload: payload(who === anna ? 3 : 8) };
+        const { versionTag } = await store(who, mine);
+        const change = operation({ ...mine, baseTag: versionTag });
+        const added = operation({ ...mine, lessonId: "ear-s1-m01-01" });
+        act.set(
+          who,
+          () => action === "pull" ? who.pull() : who.push(change, added),
+        );
+      }
+      const held = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let waiting = true;
+      before = (call) => {
+        if (call.name !== name || !waiting) return;
+        waiting = false;
+        held.resolve();
+        return release.promise;
+      };
+      const slow = act.get(first)!();
+      await held.promise;
+      const quick = await act.get(second)!();
+      release.resolve();
+      const answers = new Map([[first, await slow], [second, quick]]);
+      for (const [who, { status, body }] of answers) {
+        assertEquals(status, 200, label);
+        if (action === "pull") {
+          assertEquals(
+            body.records.map((one: Json) => (one.payload as Json).runsByDevice),
+            [runs(who)],
+            label,
+          );
+          continue;
+        }
+        assertEquals(
+          body.results.map((one: Json) => one.outcome),
+          ["applied", "applied"],
+          label,
+        );
+        assertEquals(
+          rows.filter((row) => row.user_id === who.id)
+            .map((row) => JSON.parse(String(row.payload)).runsByDevice),
+          [runs(who), runs(who)],
+          label,
+        );
+      }
+    }
+  }
+});
+
 check("3: the body never chooses the owner", async () => {
   await store(ben);
   const kept = copy();
@@ -388,7 +454,9 @@ check("3: the body never chooses the owner", async () => {
 });
 
 check("4: another person's version tag opens nothing", async () => {
-  const theirs = await store(ben, { payload: payload(77) });
+  const whole = operation({ payload: payload(77) });
+  const theirs = (await ben.push(whole)).body.results[0];
+  const kept = JSON.stringify(rows[0]);
   const change = { baseTag: theirs.versionTag };
   const none = await anna.push(operation(change));
   assertEquals(none.body.results[0].outcome, "conflict", "no own row");
@@ -397,7 +465,9 @@ check("4: another person's version tag opens nothing", async () => {
   const got = await anna.push(operation(change));
   assertEquals(got.body.results[0].record.versionTag, mine.versionTag, "own");
   // Ben's whole operation, sent under Anna's session.
-  assertEquals(rows.find((row) => row.user_id === BEN)!.seq, 1, "Ben's row");
+  const same = await anna.push(whole);
+  assertEquals(same.body.results[0].record.versionTag, mine.versionTag, "own");
+  assertEquals(JSON.stringify(rows[0]), kept, "Ben's row");
 });
 
 check(
@@ -614,6 +684,58 @@ check(
   },
 );
 
+check(
+  "11c: a pull never says 'nothing stored' for a deleted account",
+  async () => {
+    assertEquals(
+      (await anna.pull()).body,
+      { records: [], next: null },
+      "empty",
+    );
+    await store(anna);
+    before = (call) => {
+      if (call.name === "GET") removeAccount(ANNA);
+    };
+    const got = await anna.pull();
+    assertEquals([got.status, got.body.error], [401, "unauthorized"], "gone");
+  },
+);
+
+check("11d: the second Auth answer must name the same person", async () => {
+  let asked = 0;
+  before = (call) => {
+    if (call.name === "auth" && ++asked > 1) accounts.set("tok-a", BEN);
+  };
+  const got = await anna.push(operation({ baseTag: "d".repeat(64) }));
+  assertEquals([got.status, got.body.error], [401, "unauthorized"], "401");
+});
+
+check("11e: a lost race reads the account again", async () => {
+  // Another device writes in between; the order of the writes stays right.
+  const first = await store(anna);
+  before = (call) => {
+    if (call.name !== "PATCH") return;
+    before = () => {};
+    seed({ lesson_id: lessonNumber(1), seq: 50 });
+    return Response.json([]);
+  };
+  const next = await store(anna, { baseTag: first.versionTag });
+  assertEquals(next.seq, 51, "after a lost race");
+  // The total was read before the other device's write.
+  before = (call) => {
+    if (call.name === "POST") rows[1].seq = 90;
+  };
+  const { body } = await anna.push(
+    operation({ lessonId: "ear-s1-m01-01" }),
+    operation({ lessonId: lessonNumber(1), baseTag: "a".repeat(64) }),
+  );
+  assertEquals(
+    body.results.map((one: Json) => one.seq),
+    [52, 91],
+    "never back",
+  );
+});
+
 // ----------------------------------------------------------- deletion period
 
 check("12: deletion, late progress and restart", async () => {
@@ -649,8 +771,18 @@ check("12: deletion, late progress and restart", async () => {
   );
   assertEquals(lower, ["conflict"], "an older deletion");
   assertEquals(copy(), kept, "nothing was written");
-  await store(anna, { generation: 4, baseTag: mark.versionTag });
+  const next = await store(anna, { generation: 4, baseTag: mark.versionTag });
   assertEquals([rows[0].generation, rows[0].deleted], [4, false], "restarted");
+  // A lower period with the current tag: nothing goes back.
+  for (const deleted of [false, true]) {
+    const older = operation({
+      generation: 3,
+      deleted,
+      baseTag: next.versionTag,
+    });
+    assertEquals(await outcomes(anna.push(older)), ["conflict"], "older");
+  }
+  assertEquals(rows[0].version_tag, next.versionTag, "kept");
 });
 
 check(
@@ -715,6 +847,15 @@ check("14: a full account can still write, delete and repeat", async () => {
     "row 1,001",
   );
   assertEquals(rows.length, 1000, "rows");
+  rows.pop();
+  assertEquals(
+    await outcomes(anna.push(
+      operation({ lessonId: "ear-s1-m01-04" }),
+      operation({ lessonId: "ear-s1-m01-05" }),
+    )),
+    ["applied", "account_full"],
+    "two new rows, room for one",
+  );
 });
 
 check("14b: the total limit stops growth only", async () => {
@@ -1045,25 +1186,47 @@ check("18: limits of one request", async () => {
   ) {
     assertEquals((await send(handler, "tok-a", bad)).status, 400, "unreadable");
   }
+  // A connection that breaks says nothing about the request: 503, send again.
+  const cut = await handler(
+    new Request("http://127.0.0.1/", {
+      method: "POST",
+      headers: { Authorization: "Bearer tok-a" },
+      body: new ReadableStream({
+        start: (stream) => stream.error(new Error("cut")),
+      }),
+    }),
+  );
+  assertEquals(cut.status, 503, "a broken stream");
+  await cut.body?.cancel();
 });
 
 check(
   "18b: a size or range refusal by the database concerns one operation",
   async () => {
     for (const code of ["22001", "23514"]) {
-      reset();
-      before = (call) =>
-        call.body?.lesson_id === "gtr-s1-m0001"
-          ? databaseError(400, code)
-          : undefined;
-      const three = [0, 1, 2].map((n) =>
-        operation({ lessonId: lessonNumber(n) })
-      );
-      assertEquals(
-        await outcomes(anna.push(...three)),
-        ["applied", "invalid", "applied"],
-        code,
-      );
+      for (const name of ["POST", "PATCH"]) {
+        reset();
+        const lessons = [0, 1, 2].map(lessonNumber);
+        if (name === "PATCH") {
+          for (const lesson_id of lessons) seed({ lesson_id });
+        }
+        before = (call) => {
+          const lesson = call.body?.lesson_id ??
+            call.url.searchParams.get("lesson_id")?.slice(3);
+          return call.name === name && lesson === lessons[1]
+            ? databaseError(400, code)
+            : undefined;
+        };
+        const baseTag = name === "PATCH" ? "a".repeat(64) : null;
+        const three = lessons.map((lessonId) =>
+          operation({ lessonId, baseTag })
+        );
+        assertEquals(
+          await outcomes(anna.push(...three)),
+          ["applied", "invalid", "applied"],
+          `${name} ${code}`,
+        );
+      }
     }
   },
 );
@@ -1217,6 +1380,14 @@ check("23: the switch", async () => {
     }
     assertEquals(rows.length, push === 200 ? 1 : 0, "stored");
   }
+  // On `read` another person's session is still told first.
+  Deno.env.set(MODE, "read");
+  const body = {
+    action: "push",
+    expectedUserId: BEN,
+    operations: [operation()],
+  };
+  assertEquals((await send(handler, "tok-a", body)).status, 409, "the account");
 });
 
 check("24: the rate limit is per account", async () => {
@@ -1259,6 +1430,34 @@ check("25: no id and no payload in logs and errors", async () => {
     if (got.status !== 200) seen.push(got.text);
   }
   assertEquals(logs.length >= 7, true, "every fault leaves a line");
+
+  // The other ways to fail: a change, a pull, lost races, an unreadable row.
+  const leak = () =>
+    Response.json({ code: "XX000", message: `${ANNA} ${LESSON} 424242` }, {
+      status: 500,
+    });
+  const change = operation({
+    baseTag: "a".repeat(64),
+    payload: payload(424_242),
+  });
+  const faults: [string, string, () => Response | void, typeof anna.pull][] = [
+    ["update", "PATCH", leak, () => anna.push(change)],
+    ["page", "GET", leak, () => anna.pull()],
+    ["write_race", "PATCH", () => Response.json([]), () => anna.push(change)],
+    ["unexpected", "none", () => {}, () => anna.pull()],
+  ];
+  for (const [step, name, fault, act] of faults) {
+    rows = [];
+    seed(step === "unexpected" ? { payload: "x 424242" } : {});
+    before = (call) => call.name === name ? fault() : undefined;
+    const got = await act();
+    assertEquals(got.status, 503, step);
+    assertEquals(logs.at(-1)!.includes(`"step":"${step}"`), true, step);
+    seen.push(got.text);
+  }
+  before = () => {};
+  rows = [];
+  assertEquals(await outcomes(anna.push(one)), ["applied"], "without a fault");
   const said = [...logs, ...seen].join("\n");
   for (
     const secret of [

@@ -32,6 +32,8 @@ The function is `supabase/functions/motion-ostinato-progress/index.ts`. `_shared
 - **More than 256 device ids is `too_large`.**
 - **Order of the reads in 3.7.** The age is read first, then the restriction, then the approval, one after the other; the order of the answers is unchanged. The restriction is computed from the age and the approval. Read the other way round, a child's age stated between two reads could pass once.
 - **Error codes.** The switch answers 503 `sync_off`, also for `push` on `read`. Other 503 answers are `server_unavailable`. An unreadable request is 400 `invalid_request`, a large one 413 `payload_too_large`.
+- **An empty page asks Auth again.** Without that, a `pull` during the deletion of the account could answer "nothing stored" with 200. It is 401 now, as for operations.
+- **A body whose connection breaks is 503,** not 400: the phone must send the same request again and not set an operation aside.
 - **`operationId` in an answer** is `null` when the one sent was not a UUID. Answers come in the order of the request in any case.
 - **Account totals are read once per request** and carried along, and read again after a lost race. Pages hold 500 rows, below `max_rows`.
 - **Every returned row is checked against the session's user** in the table module as well; a foreign one is 503.
@@ -226,7 +228,7 @@ The service reads three facts and answers 403 for `pull` and `push` if one of th
 
 - The second line matters: after an approval the first one no longer applies. The parent's mail says "Practice history stays on their device" (`supabase/functions/_shared/motion_consent_copy.ts:10`). Approvals given on that text do not cover sync. Question 2 in section 8.
 - The two lines together cover every child under 13, for whom sync starts closed: such an account is restricted until there is an approval, and has a consent row after it. If question 2 is answered with yes one day, under 13 needs its own check from the birth month, because the approval alone would then let it through.
-- An account that once needed approval stays closed after the person has grown older. That errs on the closed side and is part of question 2.
+- An account for which a parent was once asked (it has a consent row) stays closed after the person has grown older. That errs on the closed side and is part of question 2. An account that needed approval but never asked for it opens when the restriction ends; no parent was sent the text.
 - Single lessons cannot be deleted on the server while the account is closed in this way. Deleting the whole account always works.
 - An account deleted at this point has no age row either. Before `age_required` the service asks Auth again, so a deleted account gets 401.
 - If a lookup fails, the answer is 503 and never "allowed".

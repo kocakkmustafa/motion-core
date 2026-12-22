@@ -263,7 +263,13 @@ Deno.test("O2-083 local 10: two writes at once, one winner", async () => {
 
 Deno.test("O2-083 local 11: the account is deleted during the request", async () => {
   for (
-    const [at, exists] of [["GET", true], ["POST", false], ["PATCH", true]]
+    const [at, exists] of [
+      ["GET", false],
+      ["GET", true],
+      ["POST", false],
+      ["PATCH", true],
+      ["pull", true],
+    ]
   ) {
     await withTwo(async (anna, ben, users) => {
       const baseTag = exists ? (await store(anna)).versionTag : null;
@@ -271,11 +277,13 @@ Deno.test("O2-083 local 11: the account is deleted during the request", async ()
       const kept = await stored(ben.id);
       let gone = false;
       before = async (kind) => {
-        if (kind !== at || gone) return;
+        if (kind !== (at === "pull" ? "GET" : at) || gone) return;
         gone = true;
         await deleteTestUser(env, users[0]);
       };
-      const got = await anna.push(operation({ baseTag }));
+      const got = at === "pull"
+        ? await anna.pull()
+        : await anna.push(operation({ baseTag }));
       assertEquals(gone, true, "the deletion happened in between");
       assertEquals(
         [got.status, got.body.error],
