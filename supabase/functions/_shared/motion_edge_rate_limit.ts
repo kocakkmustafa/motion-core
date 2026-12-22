@@ -52,6 +52,13 @@ export const DELETE_ACCOUNT_RATE: RateLimit = {
   windowSeconds: 600,
 };
 
+/**
+ * How long the slot call may take (O2-047-F). A slot answer is one short
+ * transaction; a limiter that has not answered by then counts as failed, like
+ * one that answers with an error.
+ */
+export const RATE_SLOT_TIMEOUT_MS = 3000;
+
 /** The minimal admin-client surface used here. */
 export interface RateSlotClient {
   // deno-lint-ignore no-explicit-any
@@ -61,10 +68,10 @@ export interface RateSlotClient {
 /**
  * Takes one call for the account. Returns null when the request may go on and
  * the finished 429 response (error "rate_limited" and a whole-second
- * Retry-After) when it may not. When the limiter itself fails, the request
- * goes on (fail-open: both endpoints depend on the same database anyway, and
- * a broken limiter must not lock paying customers out) and one log line
- * without any data is written.
+ * Retry-After) when it may not. When the limiter itself fails or does not
+ * answer within RATE_SLOT_TIMEOUT_MS, the request goes on (fail-open: both
+ * endpoints depend on the same database anyway, and a broken limiter must not
+ * lock paying customers out) and one log line without any data is written.
  */
 export async function rateLimitRefusal(
   admin: RateSlotClient,
@@ -78,7 +85,7 @@ export async function rateLimitRefusal(
       p_endpoint: rate.endpoint,
       p_limit: rate.limit,
       p_window_seconds: rate.windowSeconds,
-    });
+    }).abortSignal(AbortSignal.timeout(RATE_SLOT_TIMEOUT_MS));
     seconds = error ? undefined : data;
   } catch {
     seconds = undefined;

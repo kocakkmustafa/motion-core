@@ -9,6 +9,7 @@ import {
   REVOKED_RETRY_SECONDS,
 } from "./motion_membership_rows.ts";
 import type { RefreshResult } from "./motion_entitlement_refresh.ts";
+import { INCOMPLETE_VERIFICATION } from "./motion_membership_ttl.ts";
 
 function assert(condition: unknown, message: string) {
   if (!condition) throw new Error(message);
@@ -416,4 +417,107 @@ Deno.test("OST-118: a granting revoked retry and a non-revoked failure never sta
     { touch },
   );
   assert(stamped.length === 0, "only failed revoked retries are stamped");
+});
+
+Deno.test("O2-047-F: a trial that could not be recorded is reported and changes nothing else", async () => {
+  const unrecorded: RefreshResult = {
+    ok: true,
+    granting: true,
+    appId: "motion_plus",
+    claim: null,
+    trialRecorded: false,
+  };
+  for (const state of ["active", "expired", "revoked"]) {
+    const touched: string[] = [];
+    const answer = await evaluateMembership(
+      [row("motion_plus", state)],
+      "ostinato",
+      now,
+      byApp({ [`motion_plus:${state}`]: unrecorded }),
+      {
+        touch: (r) => {
+          touched.push(r.state);
+          return Promise.resolve();
+        },
+      },
+    );
+    assert(
+      answer.ok && answer.active && answer.anyActive,
+      `${state}: the membership answer stays`,
+    );
+    assert(answer.ok && answer.anyFailed, `${state}: visible to the caller`);
+    assert(touched.length === 0, `${state}: no retry stamp`);
+  }
+});
+
+Deno.test("O2-047-F: a row stored as incompletely verified is asked again in every state", async () => {
+  for (const state of ["active", "grace", "expired", "revoked"]) {
+    const seen: string[] = [];
+    await evaluateMembership(
+      [row("ostinato", state, {
+        verified_at: INCOMPLETE_VERIFICATION,
+      })],
+      "ostinato",
+      now,
+      byApp({}, seen),
+    );
+    assert(seen.join() === `ostinato:${state}`, `${state} is asked again`);
+  }
+});
+
+Deno.test("O2-047-F: an incompletely verified revoked row stays reported and due, asked or not", async () => {
+  // As the database returns the mark.
+  const mark = "1970-01-01T00:00:00+00:00";
+  const touched: string[] = [];
+  const touch = (r: MembershipRow) => {
+    touched.push(r.original_transaction_id);
+    return Promise.resolve();
+  };
+  const storeDown = await evaluateMembership(
+    [
+      row("motion_plus", "revoked", { verified_at: mark }),
+      row("gravita", "revoked"),
+    ],
+    "ostinato",
+    now,
+    () => Promise.resolve(failed("store_unavailable")),
+    { touch },
+  );
+  assert(storeDown.ok && storeDown.anyFailed, "store down: reported");
+  assert(
+    touched.join() === "token-gravita-revoked",
+    "only the completely verified row gets the retry stamp",
+  );
+  // More rows than are asked in one call: the marked one is the last.
+  for (const count of [4, MAX_MEMBERSHIP_ROWS + 1]) {
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      const last = `last-of-${count}`;
+      const asked: string[] = [];
+      const answer = await evaluateMembership(
+        Array.from(
+          { length: count },
+          (_, i) =>
+            row(
+              "motion_plus",
+              "revoked",
+              i === count - 1
+                ? { verified_at: mark, original_transaction_id: last }
+                : {},
+            ),
+        ),
+        "ostinato",
+        now,
+        (r) => {
+          asked.push(r.original_transaction_id);
+          return Promise.resolve(denied);
+        },
+      );
+      assert(!asked.includes(last), `${count} rows: the marked row waits`);
+      assert(answer.ok && answer.anyFailed, `${count} rows: still reported`);
+    } finally {
+      console.error = originalError;
+    }
+  }
 });

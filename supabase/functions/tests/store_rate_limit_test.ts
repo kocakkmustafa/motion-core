@@ -13,6 +13,7 @@
 //   * a failing slot call lets the request through (fail-open) and leaves one
 //     log line without any data;
 //   * the 200 answers stay exactly as they were.
+import { RATE_SLOT_TIMEOUT_MS } from "../_shared/motion_edge_rate_limit.ts";
 import { fixtureGoogleServiceAccount, loadHandler } from "./local/support.ts";
 
 const USER_A = "00000000-0000-4000-8000-0000000000a1";
@@ -94,6 +95,9 @@ Deno.env.set(
   "MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT",
   await fixtureGoogleServiceAccount(),
 );
+
+// The real fetch, for the tests that need a real connection to 127.0.0.1.
+const networkFetch = globalThis.fetch;
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const request = input instanceof Request ? input : null;
@@ -1168,7 +1172,8 @@ Deno.test("OST-199: a body stream that breaks answers 400 invalid_request on del
 // ------------------------------------------------------------------- O2-047
 // Storage failure on the four account endpoints. One step (or every table and
 // RPC call, or Auth) fails in three ways: an error answer, an unavailable
-// answer, no connection. A call that never answers is not covered. Pinned here:
+// answer, no connection. A quota call that never answers: O2-047-F below.
+// Pinned here:
 //   * the quota store alone never decides: all four endpoints go on (fail-open)
 //     and give their normal answer;
 //   * the steps after it: the answer each endpoint gives today when that step
@@ -1233,7 +1238,7 @@ const PRIVATE_VALUES = [
 ];
 const SPILL = `Key (user_id, token)=(${PRIVATE_VALUES.join(", ")})`;
 
-type Fault = () => Response;
+type Fault = (init?: RequestInit) => Response | Promise<Response>;
 const databaseError = (status: number, code: string): Fault => () =>
   Response.json({ message: SPILL, details: SPILL, hint: SPILL, code }, {
     status,
@@ -1288,7 +1293,7 @@ async function callWith(
     const step = stepOf(url, init?.method ?? "GET");
     if (step) steps.push(step);
     const answer = step ? answers[step] : undefined;
-    return answer ? answer() : await base(input, init);
+    return answer ? await answer(init) : await base(input, init);
   }) as typeof fetch;
   globalThis.setTimeout = ((work: () => void, ms?: number) => {
     waited += ms ?? 0;
@@ -1607,5 +1612,221 @@ Deno.test("O2-047: a deletion that Auth did not confirm gives no receipt and sti
       { status: 200, body: { deleted: true, userId: USER_A } },
       `${kind}: the next window deletes`,
     );
+  }
+});
+
+// ----------------------------------------------------------------- O2-047-F
+const TRIAL_LINE = {
+  productId: "jablab_motion_plus",
+  offerDetails: { basePlanId: "monthly", offerTags: ["motion-plus-trial"] },
+};
+const buyMotionPlusTrial = () =>
+  verifyPurchase("tok-a", { ...PURCHASE, productId: "jablab_motion_plus" });
+
+/** The entitlement row and the trial ledger as a small store with a memory:
+ * a read returns what the writes before it have left. */
+function rememberedTables(row: Record<string, unknown> | null) {
+  const tables = {
+    row,
+    ledger: null as Record<string, unknown> | null,
+    ledgerWorks: true,
+    /** Runs once, right after the next row write has been stored. */
+    afterRowWrite: null as (() => Promise<void>) | null,
+  };
+  const answers: Partial<Record<Step, Fault>> = {
+    rowRead: () => Response.json(tables.row ? [tables.row] : []),
+    rowWrite: async (init) => {
+      tables.row = { ...tables.row, ...JSON.parse(String(init?.body)) };
+      const next = tables.afterRowWrite;
+      tables.afterRowWrite = null;
+      await next?.();
+      return new Response(null, { status: 201 });
+    },
+    ledgerRead: () => Response.json(tables.ledger ? [tables.ledger] : []),
+    ledgerWrite: (init) => {
+      if (!tables.ledgerWorks) return databaseError(500, "XX000")();
+      tables.ledger ??= JSON.parse(String(init?.body));
+      return new Response(null, { status: 201 });
+    },
+  };
+  return { tables, answers };
+}
+
+const staleTrialRow = () => ({
+  user_id: USER_A,
+  app_id: "motion_plus",
+  store: "google",
+  product_id: "jablab_motion_plus",
+  original_transaction_id: "purchase-token-1",
+  state: "active",
+  expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+  verified_at: new Date(Date.now() - 7_200_000).toISOString(),
+});
+
+const MEMBER_WITHOUT_TRIAL = {
+  status: 200,
+  body: { active: true, anyActive: true, motionPlusTrialAvailable: false },
+};
+
+function sameAnswer(seen: Seen, label: string) {
+  same({ status: seen.status, body: seen.body }, MEMBER_WITHOUT_TRIAL, label);
+}
+
+Deno.test("O2-047-F: check-membership gives the same answer, first and repeated, until the trial is recorded", async () => {
+  reset();
+  playAnswer = playPurchase(TRIAL_LINE);
+  const { tables, answers } = rememberedTables(staleTrialRow());
+  tables.ledgerWorks = false;
+  for (const label of ["first", "repeated"]) {
+    const seen = await callWith(answers, callCheck);
+    sameAnswer(seen, `${label}: trial not recorded`);
+    assert(seen.steps.includes("store"), `${label}: the store is asked`);
+    assert(seen.steps.includes("ledgerWrite"), `${label}: the write is tried`);
+    assert(tables.ledger === null, `${label}: nothing is recorded`);
+  }
+  tables.ledgerWorks = true;
+  sameAnswer(await callWith(answers, callCheck), "recorded now");
+  assert(tables.ledger?.user_id === USER_A, "the trial is recorded");
+  const fresh = await callWith(answers, callCheck);
+  sameAnswer(fresh, "from the stored row");
+  assert(!fresh.steps.includes("store"), "a complete row is not asked again");
+});
+
+Deno.test("O2-047-F: after a purchase whose trial was not recorded, check-membership asks the store and offers no trial", async () => {
+  reset();
+  playAnswer = playPurchase(TRIAL_LINE);
+  const { tables, answers } = rememberedTables(null);
+  tables.ledgerWorks = false;
+  const bought = await callWith(answers, buyMotionPlusTrial);
+  refusedWith(bought, 503, "verification_write_failed", "purchase");
+  assert(tables.row?.state === "active", "the verified purchase is stored");
+  sameAnswer(await callWith(answers, callCheck), "check after the purchase");
+  tables.ledgerWorks = true;
+  const again = await callWith(answers, buyMotionPlusTrial);
+  assert(again.status === 200, `the purchase is repeated: ${again.status}`);
+  assert(
+    again.body.lastVerifiedAt === tables.row?.verified_at,
+    "the answer names the stored verification time",
+  );
+  assert(tables.ledger?.user_id === USER_A, "the trial is recorded");
+  sameAnswer(await callWith(answers, callCheck), "check after the retry");
+});
+
+Deno.test("O2-047-F: a check that runs in parallel sees the trial as soon as it sees the verified row", async () => {
+  for (const ledgerWorks of [true, false]) {
+    for (
+      const [name, stored, first] of [
+        ["check-membership", staleTrialRow(), callCheck],
+        ["verify-purchase", null, buyMotionPlusTrial],
+      ] as const
+    ) {
+      reset();
+      playAnswer = playPurchase(TRIAL_LINE);
+      const { tables, answers } = rememberedTables(stored);
+      tables.ledgerWorks = ledgerWorks;
+      let parallel: { status: number; body: unknown } | null = null;
+      tables.afterRowWrite = async () => {
+        const response = await callCheck();
+        parallel = { status: response.status, body: await response.json() };
+      };
+      await callWith(answers, first);
+      same(
+        parallel,
+        MEMBER_WITHOUT_TRIAL,
+        `during ${name}, ledger ${ledgerWorks ? "works" : "fails"}`,
+      );
+    }
+  }
+});
+
+/** The call's answer, or an error when it is still open after `ms`. */
+async function within<T>(ms: number, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`open after ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+Deno.test("O2-047-F: a quota store that does not answer in time counts as failed on all four endpoints", async () => {
+  // A real connection: a server that stays silent, or stops inside its answer.
+  const release = Promise.withResolvers<void>();
+  const server = Deno.serve(
+    { hostname: "127.0.0.1", port: 0, onListen: () => {} },
+    async (request) => {
+      if (new URL(request.url).pathname === "/silent") {
+        await release.promise;
+        return new Response("0");
+      }
+      return new Response(
+        new ReadableStream({
+          async start(controller) {
+            controller.enqueue(new TextEncoder().encode(" "));
+            await release.promise;
+            try {
+              controller.close();
+            } catch { /* the caller has gone */ }
+          },
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      );
+    },
+  );
+  const stop = new AbortController();
+  const base = globalThis.fetch;
+  const realError = console.error;
+  const logged: string[] = [];
+  try {
+    for (const path of ["silent", "unfinished"]) {
+      reset();
+      playAnswer = playPurchase();
+      globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          String(input instanceof Request ? input.url : input),
+        );
+        if (stepOf(url, init?.method ?? "GET") !== "slot") {
+          return base(input, init);
+        }
+        const signals = [stop.signal, ...(init?.signal ? [init.signal] : [])];
+        return networkFetch(`http://127.0.0.1:${server.addr.port}/${path}`, {
+          signal: AbortSignal.any(signals),
+        });
+      }) as typeof fetch;
+      console.error = (...args: unknown[]) => {
+        logged.push(args.map(String).join(" "));
+      };
+      const started = performance.now();
+      const answers = await within(
+        RATE_SLOT_TIMEOUT_MS + 5000,
+        Promise.all(ENDPOINTS.map(([, call]) => call())),
+      );
+      const took = performance.now() - started;
+      assert(
+        took >= RATE_SLOT_TIMEOUT_MS - 50,
+        `${path}: the quota store gets its time: ${took} ms`,
+      );
+      for (const [i, response] of answers.entries()) {
+        await drain(response);
+        assert(
+          response.status === 200,
+          `${path}: ${ENDPOINTS[i][0]} goes on: ${response.status}`,
+        );
+      }
+      same(
+        logged.splice(0).sort(),
+        ENDPOINTS.map(([endpoint]) => UNAVAILABLE_LINE(endpoint)).sort(),
+        `${path}: one line for each endpoint`,
+      );
+    }
+  } finally {
+    globalThis.fetch = base;
+    console.error = realError;
+    stop.abort();
+    release.resolve();
+    await server.shutdown();
   }
 });

@@ -38,7 +38,7 @@ The function is `supabase/functions/motion-ostinato-progress/index.ts`. `_shared
 - **Account totals are read once per request** and carried along, and read again after a lost race. Pages hold 500 rows, below `max_rows`.
 - **Every returned row is checked against the session's user** in the table module as well; a foreign one is 503.
 - **The pause point of tests 10 and 11** is the test's own `fetch`. The function has no test switch.
-- **The rate limit** (60 in 10 minutes, an estimate) is a constant beside the service. Its row in `docs/92` is still to be added.
+- **The rate limit** (60 in 10 minutes, an estimate) is a constant beside the service, with a row in `docs/92`.
 
 ## 1. The table (O2-082)
 
