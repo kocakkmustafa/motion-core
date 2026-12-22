@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (O2-017)
+
+- Dependencies: `supabase_flutter` is pinned exactly to 2.18.5 (was 2.18.4), together with `motion_account`. A consumer that moves its pin to this revision must set its own `supabase_flutter` line to 2.18.5, or version resolution fails. Consumers on an older pin are not affected.
+
 ## Unreleased (OST-189)
 
 - Additive: new `MotionPurchaseAccountConflict` (exported from `motion_entitlements.dart`), a `FunctionsHttpException` subclass with status 409.

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (O2-017)
+
+- Dependencies: `supabase_flutter` is pinned exactly to 2.18.5 (was 2.18.4), together with `motion_entitlements`; the two pins must always move in one change. A consumer that moves its pin to this revision must set its own `supabase_flutter` line to 2.18.5, or version resolution fails. Consumers on an older pin are not affected. The only library change in 2.18.5 is that pausing the app also cancels the pending reconnect of a dropped Realtime socket; this package does not use Realtime.
+
 ## Unreleased (OST-061)
 
 - Additive: `MotionAccountString.weakPassword` (14 languages). When sign-up or "save new password" is refused with an `AuthException` whose `code` is `weak_password` (too short, too easy to guess, or found in a known leak), the account page shows it instead of the generic "could not complete" text. The server's raw message is never shown. Every other error keeps its text. The recovery form's local 8-character check is unchanged.
