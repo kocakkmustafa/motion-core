@@ -59,7 +59,7 @@ Yerel `supabase/config.toml` içinde `sign_in_sign_ups = 30` (5 dk'da IP başın
 |---|---|
 | `membership_p95_sessions_local_test.ts` | Ölçüm, kötü örnekler, paylaşılan hesap sınırı (yığın ister) |
 | `p95_control.ts` | Aynı koşudaki kontrol ölçümü (ayrı iş parçacığı) |
-| `p95_verdict.ts`, `p95_verdict_test.ts` | Karar kuralı ve yığınsız testleri |
+| `p95_verdict.ts` | Karar kuralı; yığınsız testleri bir üst klasörde: `supabase/functions/tests/p95_verdict_test.ts` |
 
 ## Ne ölçülür
 - 20 kişi; her birinin kendi hesabı ve kendi oturumu vardır (erişim belirtecindeki `sub` ve `session_id` ile denetlenir). Satır sayısı 1, 5 ve 10; her biri için 100 çağrı, aynı anda en çok 3.

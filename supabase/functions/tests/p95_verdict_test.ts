@@ -1,5 +1,5 @@
 // O2-101 (OST-217): the verdict on constructed runs. No stack needed:
-//   deno test supabase/functions/tests/local/p95_verdict_test.ts
+//   deno test supabase/functions/tests/p95_verdict_test.ts
 // Every "false positive" below has times that a bare "p95 <= 500 ms" would
 // accept; the good example is green.
 import {
@@ -10,8 +10,8 @@ import {
   percentile,
   type Rules,
   type Verdict,
-} from "./p95_verdict.ts";
-import { assertEquals } from "./support.ts";
+} from "./local/p95_verdict.ts";
+import { assertEquals } from "./local/support.ts";
 
 const RULES: Rules = {
   limitMs: 500,
