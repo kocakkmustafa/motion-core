@@ -471,22 +471,33 @@ function adminClient(env: Env) {
   });
 }
 
+// O2-041: ONE neutral answer of view and decide for every link that cannot be
+// used (unknown, malformed, expired, replaced by a newer mail, already
+// decided). It names no reason, and nothing changes.
+function deadLink(): Response {
+  return Response.json({ status: "expired" }, { status: 410 });
+}
+
+// null: no row carries this link. "unavailable": the lookup itself failed; a
+// good link must not be called dead because of an outage.
 async function findByToken(env: Env, linkToken: unknown) {
   if (typeof linkToken !== "string" || linkToken.length < 32) return null;
   const admin = adminClient(env);
   const hashed = await digest(linkToken);
-  const { data } = await admin
+  const { data, error } = await admin
     .from("motion_parental_consents")
     .select("user_id,status,expires_at,locale")
     .eq("token_digest", hashed)
     .maybeSingle();
-  if (data) return { admin, row: data, device: null };
-  const { data: device } = await admin
+  if (error) return "unavailable";
+  if (data) return { admin, hashed, row: data, device: null };
+  const { data: device, error: deviceError } = await admin
     .from("motion_device_consents")
     .select("device_token_digest,status,expires_at,locale")
     .eq("link_digest", hashed)
     .maybeSingle();
-  return device ? { admin, row: null, device } : null;
+  if (deviceError) return "unavailable";
+  return device ? { admin, hashed, row: null, device } : null;
 }
 
 async function handleView(
@@ -494,13 +505,16 @@ async function handleView(
   body: Record<string, unknown>,
 ): Promise<Response> {
   const found = await findByToken(env, body.token);
-  if (!found) return Response.json({ error: "invalid_link" }, { status: 404 });
+  if (found === "unavailable") {
+    return Response.json({ error: "server_unavailable" }, { status: 503 });
+  }
+  if (!found) return deadLink();
   const { admin, row, device } = found;
   if (device) {
     if (
       device.status !== "pending" || Date.parse(device.expires_at) < Date.now()
     ) {
-      return Response.json({ status: "expired" }, { status: 410 });
+      return deadLink();
     }
     return Response.json({
       status: "pending",
@@ -510,7 +524,7 @@ async function handleView(
     });
   }
   if (row.status !== "pending" || Date.parse(row.expires_at) < Date.now()) {
-    return Response.json({ status: "expired" }, { status: 410 });
+    return deadLink();
   }
   const { data } = await admin.auth.admin.getUserById(row.user_id);
   return Response.json({
@@ -541,6 +555,7 @@ async function recordDecision(
 async function decideDevice(
   admin: Admin,
   device: { device_token_digest: string },
+  linkDigest: string,
   decision: "approve" | "deny",
 ): Promise<Response> {
   const approved = decision === "approve";
@@ -553,16 +568,36 @@ async function decideDevice(
       decided_at: new Date().toISOString(),
     })
     .eq("device_token_digest", device.device_token_digest)
+    // This very link: a newer mail may have replaced it since the lookup.
+    .eq("link_digest", linkDigest)
     .eq("status", "pending")
     .select("device_token_digest");
   if (error) {
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
-  if (!data || data.length === 0) {
-    return Response.json({ status: "expired" }, { status: 410 });
-  }
+  if (!data || data.length === 0) return deadLink();
   await recordDecision(admin, approved ? "approved" : "denied");
   return Response.json({ status: approved ? "approved" : "denied" });
+}
+
+// The account could not be deleted: the link opens again so that the parent can
+// repeat the decision. One retry; a second failure leaves one data-free log
+// line (the account stays restricted: `denied` is not an approval).
+async function reopenLink(
+  admin: Admin,
+  userId: string,
+  linkDigest: string,
+): Promise<void> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const { error } = await admin
+      .from("motion_parental_consents")
+      .update({ status: "pending", decided_at: null })
+      .eq("user_id", userId)
+      .eq("token_digest", linkDigest)
+      .eq("status", "denied");
+    if (!error) return;
+  }
+  console.error(JSON.stringify({ event: "motion_consent_reopen_failed" }));
 }
 
 async function handleDecide(
@@ -574,21 +609,26 @@ async function handleDecide(
     return Response.json({ error: "invalid_decision" }, { status: 400 });
   }
   const found = await findByToken(env, body.token);
-  if (!found) return Response.json({ error: "invalid_link" }, { status: 404 });
-  const { admin, row, device } = found;
+  if (found === "unavailable") {
+    return Response.json({ error: "server_unavailable" }, { status: 503 });
+  }
+  if (!found) return deadLink();
+  const { admin, hashed, row, device } = found;
   if (device) {
     if (
       device.status !== "pending" || Date.parse(device.expires_at) < Date.now()
     ) {
-      return Response.json({ status: "expired" }, { status: 410 });
+      return deadLink();
     }
-    return decideDevice(admin, device, decision);
+    return decideDevice(admin, device, hashed, decision);
   }
   if (row.status !== "pending" || Date.parse(row.expires_at) < Date.now()) {
-    return Response.json({ status: "expired" }, { status: 410 });
+    return deadLink();
   }
+  // Both decisions first take the row with ONE guarded update: this link, still
+  // pending. Of parallel decisions exactly one wins; the others change nothing.
   if (decision === "approve") {
-    const { error } = await admin
+    const { data: taken, error } = await admin
       .from("motion_parental_consents")
       .update({
         status: "approved",
@@ -597,16 +637,31 @@ async function handleDecide(
         decided_at: new Date().toISOString(),
       })
       .eq("user_id", row.user_id)
-      .eq("status", "pending");
+      .eq("token_digest", hashed)
+      .eq("status", "pending")
+      .select("user_id");
     if (error) {
       return Response.json({ error: "server_unavailable" }, { status: 503 });
     }
+    if (!taken || taken.length === 0) return deadLink();
     return Response.json({ status: "approved" });
   }
   // Denial removes the teen account entirely (data minimisation). The Auth
   // delete cascades product rows and writes the anonymous deletion receipt.
+  const { data: taken, error: takeError } = await admin
+    .from("motion_parental_consents")
+    .update({ status: "denied", decided_at: new Date().toISOString() })
+    .eq("user_id", row.user_id)
+    .eq("token_digest", hashed)
+    .eq("status", "pending")
+    .select("user_id");
+  if (takeError) {
+    return Response.json({ error: "server_unavailable" }, { status: 503 });
+  }
+  if (!taken || taken.length === 0) return deadLink();
   const { error } = await admin.auth.admin.deleteUser(row.user_id);
   if (error) {
+    await reopenLink(admin, row.user_id, hashed);
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
   return Response.json({ status: "denied" });

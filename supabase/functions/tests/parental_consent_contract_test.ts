@@ -39,6 +39,14 @@ let unclaimFault = 0;
 // Runs right after the claim mirror wrote the row: lets a test play "someone
 // else changed the row while the mail was being sent".
 let onClaim: (() => void) | undefined;
+// O2-041: runs once, right before a guarded update of the account row; the
+// other two make the Auth delete or the reads of the device table fail.
+let onAccountPatch: (() => void) | undefined;
+let accountDeleteFault = false;
+let deviceReadFault = false;
+// Number of coming account row updates that fail, after `patchFaultAfter`.
+let patchFaults = 0;
+let patchFaultAfter = 0;
 
 // PostgREST filters of the fixture: eq.<v> and gte.<v> on any column.
 function matches(row: Record<string, unknown>, url: string): boolean {
@@ -151,7 +159,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes("/auth/v1/admin/users/" + teen)) {
     if (method === "DELETE") {
+      if (accountDeleteFault) {
+        return Response.json({ message: "delete fault" }, { status: 500 });
+      }
       deleted.push(teen);
+      stored = null; // the Auth delete cascades to the consent row
       return Response.json({ id: teen });
     }
     return Response.json({
@@ -338,6 +350,9 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (url.includes("/rest/v1/motion_device_consents")) {
     if (method === "GET") {
+      if (deviceReadFault) {
+        return Response.json({ message: "read fault" }, { status: 500 });
+      }
       return Response.json(deviceRows.filter((r) => matches(r, url)));
     }
     if (method === "POST") {
@@ -386,6 +401,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       return new Response(null, { status: 201 });
     }
     if (method === "PATCH") {
+      if (patchFaultAfter > 0) patchFaultAfter--;
+      else if (patchFaults > 0) {
+        patchFaults--;
+        return Response.json({ message: "patch fault" }, { status: 500 });
+      }
+      const hook = onAccountPatch;
+      onAccountPatch = undefined;
+      hook?.();
       updates.push(body);
       const hit = stored !== null && matches(stored, url);
       if (hit) stored = { ...stored, ...body };
@@ -429,6 +452,11 @@ function reset() {
   onSlot = undefined;
   onClaim = undefined;
   onDevicePatch = undefined;
+  onAccountPatch = undefined;
+  accountDeleteFault = false;
+  deviceReadFault = false;
+  patchFaults = 0;
+  patchFaultAfter = 0;
   releaseDays = [];
   claimCalls = [];
   unclaimCalls = [];
@@ -693,7 +721,7 @@ Deno.test("deny deletes the teen account; wrong token is rejected", async () => 
     token: "x".repeat(43),
     decision: "deny",
   });
-  assert(bad.status === 404, "invalid link");
+  assert(bad.status === 410, "a wrong link gets the neutral answer");
   assert(deleted.length === 0, "nothing deleted by a wrong token");
   const deny = await post({
     action: "decide",
@@ -2617,6 +2645,258 @@ Deno.test("no address header at all: no IP ceiling, the global, parent and devic
       (await deviceN(201)).status === 429,
     "global ceiling without a header",
   );
+});
+
+// ---------------------------------------------------------------------------
+// O2-041: a link that cannot be used gives ONE answer whatever the reason, on
+// both paths, and changes nothing.
+const UNKNOWN_LINK = "x".repeat(43);
+
+async function expectDeadLink(label: string, token: unknown) {
+  const world = () =>
+    JSON.stringify({
+      stored,
+      deviceRows,
+      decisions,
+      deleted,
+      counters: [...counters],
+      mails: mails.length,
+    });
+  const before = world();
+  for (
+    const body of [
+      { action: "view", token },
+      { action: "decide", token, decision: "approve" },
+      { action: "decide", token, decision: "deny" },
+    ]
+  ) {
+    const response = await post(body);
+    const name = `${label}: ${body.action} ${body.decision ?? ""}`;
+    assert(response.status === 410, `${name} status ${response.status}`);
+    const text = await response.text();
+    assert(text === '{"status":"expired"}', `${name} body ${text}`);
+  }
+  assert(world() === before, `${label}: nothing changed`);
+}
+
+async function accountLink(): Promise<string> {
+  assert((await post(REQUEST, "teen-token")).status === 200, "request");
+  return linkToken();
+}
+
+async function deviceLinkToken(): Promise<string> {
+  assert((await device()).status === 200, "request_device");
+  return linkToken();
+}
+
+Deno.test("O2-041: an unknown or malformed link gives the neutral answer beside live links", async () => {
+  reset();
+  await accountLink();
+  await deviceLinkToken();
+  for (const token of [UNKNOWN_LINK, "short", "", undefined, null, 7, {}]) {
+    await expectDeadLink(`token ${JSON.stringify(token)}`, token);
+  }
+});
+
+Deno.test("O2-041: account path, an expired, used or replaced link gives the neutral answer", async () => {
+  reset();
+  let token = await accountLink();
+  stored = { ...stored!, expires_at: "2000-01-01T00:00:00Z" };
+  await expectDeadLink("expired", token);
+
+  reset();
+  token = await accountLink();
+  await post({ action: "decide", token, decision: "approve" });
+  assert(stored!.status === "approved", "approved");
+  await expectDeadLink("approved", token);
+
+  reset();
+  token = await accountLink();
+  await post({ action: "decide", token, decision: "deny" });
+  assert(stored === null && deleted.length === 1, "denied: account deleted");
+  await expectDeadLink("denied", token);
+
+  reset();
+  token = await accountLink();
+  stored = { ...stored!, requested_at: ago(11) };
+  const newer = await accountLink();
+  assert(newer !== token, "a second mail has another link");
+  await expectDeadLink("replaced", token);
+  const view = await post({ action: "view", token: newer });
+  assert(view.status === 200, "the newer link works");
+});
+
+Deno.test("O2-041: device path, an expired, used or replaced link gives the neutral answer", async () => {
+  reset();
+  let token = await deviceLinkToken();
+  deviceRows[0].expires_at = "2000-01-01T00:00:00Z";
+  await expectDeadLink("expired", token);
+
+  for (const decision of ["approve", "deny"]) {
+    reset();
+    token = await deviceLinkToken();
+    const done = await post({ action: "decide", token, decision });
+    assert(done.status === 200, decision);
+    await expectDeadLink(decision, token);
+  }
+
+  reset();
+  token = await deviceLinkToken();
+  deviceRows[0].requested_at = ago(11);
+  const newer = await deviceLinkToken();
+  await expectDeadLink("replaced", token);
+  const view = await post({ action: "view", token: newer });
+  assert(view.status === 200, "the newer link works");
+});
+
+Deno.test("O2-041: a failed lookup is 503, never a dead link", async () => {
+  for (const which of ["account", "device"]) {
+    reset();
+    const token = await deviceLinkToken();
+    if (which === "account") readFault = true;
+    else deviceReadFault = true;
+    for (const action of ["view", "decide"]) {
+      const response = await post({ action, token, decision: "approve" });
+      assert(response.status === 503, `${which} ${action} ${response.status}`);
+      assert(
+        (await response.json()).error === "server_unavailable",
+        `${which} ${action} code`,
+      );
+    }
+    assert(deviceRows[0].status === "pending", "the link stays open");
+  }
+});
+
+Deno.test("O2-041: of parallel decisions on one account link exactly one takes effect", async () => {
+  for (
+    const order of [
+      ["approve", "deny"],
+      ["deny", "approve"],
+      ["approve", "approve"],
+      ["deny", "deny"],
+    ]
+  ) {
+    reset();
+    const token = await accountLink();
+    const answers = await Promise.all(
+      order.map((decision) => post({ action: "decide", token, decision })),
+    );
+    const codes = answers.map((r) => r.status).sort();
+    assert(JSON.stringify(codes) === "[200,410]", `${order}: ${codes}`);
+    const won = await answers.find((r) => r.status === 200)!.json();
+    if (won.status === "approved") {
+      assert(deleted.length === 0, `${order}: an approved account is kept`);
+      assert(stored!.status === "approved", `${order}: approved`);
+    } else {
+      assert(deleted.length === 1, `${order}: deleted once`);
+      assert(stored === null, `${order}: no row`);
+    }
+  }
+});
+
+Deno.test("O2-041: a link replaced between lookup and decision decides nothing", async () => {
+  for (const decision of ["approve", "deny"]) {
+    reset();
+    let token = await accountLink();
+    onAccountPatch = () => {
+      stored = { ...stored!, token_digest: "newer-link" };
+    };
+    const account = await post({ action: "decide", token, decision });
+    assert(account.status === 410, `account ${decision} ${account.status}`);
+    assert(stored!.status === "pending", "the newer request stays open");
+    assert(deleted.length === 0, "no account deleted");
+
+    reset();
+    token = await deviceLinkToken();
+    onDevicePatch = () => {
+      deviceRows[0].link_digest = "newer-link";
+    };
+    const onDevice = await post({ action: "decide", token, decision });
+    assert(onDevice.status === 410, `device ${decision} ${onDevice.status}`);
+    assert(deviceRows[0].status === "pending", "the newer request stays open");
+    assert(decisions.length === 0, "no trace");
+  }
+});
+
+Deno.test("O2-041: an account that cannot be deleted leaves the link open for another try", async () => {
+  reset();
+  const token = await accountLink();
+  const before = JSON.stringify(stored);
+  accountDeleteFault = true;
+  const failed = await post({ action: "decide", token, decision: "deny" });
+  assert(failed.status === 503, `status ${failed.status}`);
+  assert(JSON.stringify(stored) === before, "the row is as before");
+  // The first hand-back fails, the retry succeeds.
+  patchFaultAfter = 1;
+  patchFaults = 1;
+  await post({ action: "decide", token, decision: "deny" });
+  assert(JSON.stringify(stored) === before, "the retry opened it again");
+  // Both fail: one line without any data, and no approval.
+  patchFaultAfter = 1;
+  patchFaults = 2;
+  const { logged: lines } = await capturingErrors(() =>
+    post({ action: "decide", token, decision: "deny" })
+  );
+  assert(
+    JSON.stringify(lines) ===
+      JSON.stringify(['{"event":"motion_consent_reopen_failed"}']),
+    `lines ${lines}`,
+  );
+  assert(stored!.status === "denied", "closed, not approved");
+  accountDeleteFault = false;
+  stored = JSON.parse(before);
+  const again = await post({ action: "decide", token, decision: "deny" });
+  assert(again.status === 200 && deleted.length === 1, "the next try works");
+});
+
+// O2-041: parallel requests, per path. The database side of the same facts is
+// in tests/local/consent_paths_local_test.ts (real Postgres).
+Deno.test("O2-041: parallel requests of one device send exactly one mail", async () => {
+  reset();
+  smtp.options = { delayMs: 150 };
+  const responses = await Promise.all(
+    Array.from({ length: 5 }, () => device()),
+  );
+  const statuses = responses.map((r) => r.status).sort();
+  assert(
+    JSON.stringify(statuses) === JSON.stringify([200, 429, 429, 429, 429]),
+    `statuses ${statuses}`,
+  );
+  for (const r of responses.filter((x) => x.status === 429)) {
+    assert((await r.json()).error === "too_soon", "the losers get too_soon");
+  }
+  assert(mails.length === 1, `mails ${mails.length}`);
+  assert(deviceRows.length === 1, "one row");
+  assert(globalCount() === 1, "one slot");
+});
+
+Deno.test("O2-041: parallel requests never pass the global ceiling, per path", async () => {
+  reset();
+  smtp.options = { delayMs: 100 };
+  counters.set(`g:${today()}|${today()}`, GLOBAL_CEILING - 3);
+  const devices = await Promise.all(
+    Array.from({ length: 8 }, (_, n) => deviceN(n + 1)),
+  );
+  assert(
+    devices.filter((r) => r.status === 200).length === 3 &&
+      devices.filter((r) => r.status === 429).length === 5,
+    `device ${devices.map((r) => r.status)}`,
+  );
+  assert(mails.length === 3 && globalCount() === GLOBAL_CEILING, "three mails");
+  assert(deviceRows.length === 3, "refused claims left nothing");
+
+  reset();
+  smtp.options = { delayMs: 100 };
+  counters.set(`g:${today()}|${today()}`, GLOBAL_CEILING - 1);
+  const account = await Promise.all(
+    Array.from({ length: 5 }, () => post(REQUEST, "teen-token")),
+  );
+  assert(
+    account.filter((r) => r.status === 200).length === 1 &&
+      account.filter((r) => r.status === 429).length === 4,
+    `account ${account.map((r) => r.status)}`,
+  );
+  assert(mails.length === 1 && globalCount() === GLOBAL_CEILING, "one mail");
 });
 
 Deno.test({
