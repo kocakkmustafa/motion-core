@@ -32,7 +32,8 @@ IN 18 (DPDP); ID 18; SA 18; AE 18; TR 18; AU 16; CH 16; diğer → 16.
 1. Genç oturum açıkken veli e-postasını girer → `motion-parental-consent`
    (`request`). Sunucu: hesap gerçekten kısıtlı mı, kendi adresi mi, 10 dk
    yeniden gönderim / günde 5 sınırı. Bağlantı 7 gün geçerli.
-2. Veli adresi **açık metin saklanmaz** (yalnız SHA-256 özet); bağlantı jetonu
+2. Veli adresi **açık metin saklanmaz** (anahtarlı özet, onayda silinir; aşağıda
+   "Bekleyen veli adresi"); bağlantı jetonu
    yalnız özet olarak saklanır ve URL fragment'inde taşınır (sunucu loguna düşmez).
 3. Veli sayfası (`https://yulalab.com/motion/consent#token=…`, YULALAB sitesi)
    `view` ile maskeli genç e-postasını gösterir, `decide` ile onay/ret gönderir.
@@ -73,6 +74,50 @@ denetimiyle satın alan genç); etkileşim hukuk/ürün kararına açıktır.
 
 E-posta 14 dilde (`_shared/motion_consent_copy.ts`). Gönderim sağlayıcısı
 yapılandırılmadıysa istek `503 mail_unavailable` döner ve kayıt oluşturulmaz.
+
+## Bekleyen veli adresi: anahtarlı özet (OST-092, OST-187; O2-042)
+
+Sunucu, veli adresini yalnız **HMAC-SHA256** özetiyle yazar
+(`_shared/motion_parent_address.ts`): hesap yolunda kayda, cihaz yolunda kayda
+ve günlük `p:` sayacına.
+
+**Kotada tek adres sayılan yazımlar, tam liste.** Posta yine yazılan adrese gider
+(baştaki ve sondaki boşluk atılır, küçük harfe çevrilir).
+- Baştaki ve sondaki boşluk, büyük/küçük harf. (İçinde boşluk olan adres geçersizdir.)
+- Alan adının sonundaki tek nokta (aynı DNS adı).
+- Yalnız `gmail.com` ve `googlemail.com`: iki alan adı, addaki noktalar ve ilk
+  `+` işaretinden sonrası (Google: [noktalar](https://support.google.com/mail/answer/7436150),
+  [`+` ve googlemail](https://gmail.googleblog.com/2008/03/2-hidden-ways-to-get-more-from-your.html)).
+- Başka hiçbir şey birleştirilmez: öbür sağlayıcılarda (şirket ve okulun
+  Google hesapları dahil) `a.b`, `ab` ve `ab+x` başka kişiler olabilir.
+
+**Onaydan sonra tablolarda 0 artık.** Onay, kayıttaki özeti siler; cihaz yolunda
+o özetin `p:` sayacını da (her gün için) siler. Sayaç silinemezse bir kez daha
+denenir, sonra veri içermeyen `motion_consent_forget_failed` satırı yazılır; onay
+geçerli kalır, sayaç eski günlerin temizliğiyle gider. Bedeli: cihaz yolundaki her onay o
+adresin günlük beş posta hakkını yeniden başlatır; onay olmadan başlamaz. **Ret
+sayacı silmez:** yeni postayı durduran odur. Aynı adres için onay bekleyen başka
+bir istek varsa onun kaydı kendi kararına kadar durur.
+
+**Anahtar ve değişimi.** `MOTION_CONSENT_DIGEST_KEY` (en az 32 karakter) ve isteğe
+bağlı `MOTION_CONSENT_DIGEST_KEY_PREVIOUS`; değerleri yalnız kurucu girer.
+- Gönderilmiş bağlantı bu anahtara bağlı değildir (rastgele jeton, kendi özeti);
+  anahtar değişse de 7 günlük ömrü boyunca açılır, onaylar, reddeder, geri çeker.
+- Değişimde eski değer `…_PREVIOUS` olur ve en az 7 gün (bağlantı ömrü) kalır:
+  aynı adrese gelen ilk cihaz isteğinde eski anahtarın sayacı ve bekleyen cihaz
+  kayıtları yeni anahtara taşınır; adres bir kez sayılır, onay yine hepsini siler.
+  Yazılmazsa bağlantılar yine çalışır, yalnız o günün `p:` sayacı baştan başlar.
+- Anahtar yoksa ya da kısaysa özet sunucu anahtarıyla üretilir (`i:` sayacı gibi;
+  sunucu anahtarı değişirse `p:` sayacı da baştan başlar); kimse geri çevrilmez,
+  kısa değer günlükte yalnız değişken adıyla anılır.
+- **Geçiş anı:** işlev yayına girdiğinde ve ilk anahtar girildiğinde `p:` sayacı
+  bir kez baştan başlar. İki sürüm yan yana sayarsa, taşıma yarıda kesilirse
+  ya da onay taşımayla aynı ana denk gelirse, bir sayaç satırı eski günlerin temizliğine kadar kalabilir.
+
+Migration yok. Yanıt kodları ve adları aynıdır; cihaz yolunda aynı adresin öbür
+yazımları artık aynı beş postadan düşer. Kanıt:
+`parental_consent_contract_test.ts` (CI) ve gerçek yığında
+`tests/local/consent_paths_local_test.ts`.
 
 ## Posta tavanları: iki yol, tek tablo (OST-075, OST-188)
 
@@ -115,8 +160,8 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
 - Adres veritabanına HİÇ gelmez: edge, hizmet anahtarıyla (zaten var; yeni sır ya da
   ortam değişkeni yok) günlük HMAC-SHA256 anahtarı üretir (`i:<64 hex>`); veritabanı
   yalnız anahtarın biçimini denetler (`g:` anahtarı günün kendi anahtarı olmalıdır,
-  başka sayaç adlandırılamaz). Sayaçlar OST-053'ün gün anahtarlı ekleme-yalnız
-  tablosundadır. Dünden eski günler (her anahtar ailesi: `p:`, `d:`, `i:`, `g:`)
+  başka sayaç adlandırılamaz). Sayaçlar OST-053'ün gün anahtarlı
+  tablosundadır; onay yalnız o velinin `p:` satırını siler. Dünden eski günler (her anahtar ailesi: `p:`, `d:`, `i:`, `g:`)
   `request_capped_v2` çağrısında silinir; ayrıca temizlik işi
   (`motion_purge_unconsented_accounts`, zamanlama ayrı onaylı operasyon) ve 13+
   yolunun en iyi çaba temizliği (yalnız `i:`) vardır.
@@ -142,8 +187,9 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
   ayarının adresi tutmadığı H1'de okunur (adres uygulama tablolarına yazılmaz;
   platform günlükleri ayrıdır). `pgcrypto` ön koşulu bu yol için artık gerekmez
   (tuz yalnız OST-133 için).
-- Sınırlar: ebeveyn adresi yalnız küçük harfe çevrilir; `+etiket` ve Gmail nokta
-  varyantları ayrı sayılır (üst sınır adres ve genel tavandır). Ortak ağlarda
+- Sınırlar: ebeveyn adresinin hangi yazımları tek sayılır, yukarıda "Bekleyen veli
+  adresi"; Gmail dışındaki `+etiket` yazımları ayrı sayılır (üst sınır adres ve
+  genel tavandır). Ortak ağlarda
   (operatör CGNAT, okul) paylaşılan genel bir adres birçok kişiyi kapsar; 429 oranı
   izlenmelidir. Genel tavan doldurularak (iki yoldan biriyle) meşru istekler
   engellenebilir; artık bir yolun doldurulması öbür yolu da durdurur (kabul edilen

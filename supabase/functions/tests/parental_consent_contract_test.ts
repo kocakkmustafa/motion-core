@@ -11,6 +11,10 @@ import {
 } from "../_shared/motion_device_consent_copy.ts";
 import { deviceConsentDrafts } from "../_shared/motion_device_consent_drafts.ts";
 import { FakeSmtp } from "./fake_smtp.ts";
+import {
+  countedAddress,
+  readParentKeys,
+} from "../_shared/motion_parent_address.ts";
 
 const teen = "00000000-0000-4000-8000-000000000003";
 let handler: (request: Request) => Promise<Response>;
@@ -37,6 +41,9 @@ let claimAnswer: string | null = null;
 let readFault = false;
 let slotFault: string | null = null;
 let unclaimFault = 0;
+// O2-042: number of coming calls on one parent counter (carry or forget) that
+// fail.
+let counterFaults = 0;
 // Runs right after the claim mirror wrote the row: lets a test play "someone
 // else changed the row while the mail was being sent".
 let onClaim: (() => void) | undefined;
@@ -345,6 +352,30 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   }
   if (
     url.includes("/rest/v1/motion_consent_mail_counters") &&
+    new URL(url).searchParams.get("counter_key")?.startsWith("eq.")
+  ) {
+    // O2-042: one counter key, every day of it. Like the table's primary key,
+    // a rename onto a row that exists is refused as a whole.
+    if (counterFaults > 0) {
+      counterFaults--;
+      return Response.json({ message: "counter fault" }, { status: 500 });
+    }
+    const from = new URL(url).searchParams.get("counter_key")!.slice(3);
+    const hit = [...counters].filter(([at]) => at.split("|")[0] === from);
+    const renamed = (at: string) => `${body.counter_key}|${at.split("|")[1]}`;
+    if (method === "PATCH" && hit.some(([at]) => counters.has(renamed(at)))) {
+      return Response.json({ code: "23505", message: "duplicate" }, {
+        status: 409,
+      });
+    }
+    for (const [at, count] of hit) {
+      counters.delete(at);
+      if (method === "PATCH") counters.set(renamed(at), count);
+    }
+    return new Response(null, { status: 204 });
+  }
+  if (
+    url.includes("/rest/v1/motion_consent_mail_counters") &&
     method === "DELETE"
   ) {
     // Best-effort retention of the IP day counters: only `i:` keys older than
@@ -489,6 +520,9 @@ function reset() {
   Deno.env.delete("MOTION_CONSENT_IP_LIMIT");
   Deno.env.delete("MOTION_CONSENT_GLOBAL_LIMIT");
   Deno.env.delete("MOTION_CONSENT_ADDRESS_CAP");
+  Deno.env.delete("MOTION_CONSENT_DIGEST_KEY");
+  Deno.env.delete("MOTION_CONSENT_DIGEST_KEY_PREVIOUS");
+  counterFaults = 0;
   authCalls = 0;
 }
 
@@ -515,6 +549,26 @@ async function sha256(value: string) {
     new TextEncoder().encode(value),
   );
   return Array.from(new Uint8Array(hash)).map((b) =>
+    b.toString(16).padStart(2, "0")
+  ).join("");
+}
+
+// The digest the server must keep of a parent address, computed here on its
+// own; without a key variable the server key signs.
+async function keyed(address: string, secret = "fixture-server") {
+  const key = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(`consent-parent-v1|${address}`),
+  );
+  return Array.from(new Uint8Array(mac)).map((b) =>
     b.toString(16).padStart(2, "0")
   ).join("");
 }
@@ -548,7 +602,7 @@ Deno.test("request mails one link and stores only digests", async () => {
     "no clear parent email",
   );
   assert(
-    row.parent_email_digest === await sha256("parent@example.invalid"),
+    row.parent_email_digest === await keyed("parent@example.invalid"),
     "email digest",
   );
   assert(row.token_digest === await sha256(linkToken()), "token digest");
@@ -1017,7 +1071,7 @@ Deno.test("request_device mails one link without a session and stores only diges
   assert(!serialized.includes(linkToken()), "no raw link token");
   assert(row.device_token_digest === await sha256(DEVICE), "device digest");
   assert(
-    row.parent_email_digest === await sha256("p@example.invalid"),
+    row.parent_email_digest === await keyed("p@example.invalid"),
     "parent digest",
   );
   assert(row.link_digest === await sha256(linkToken()), "link digest");
@@ -1203,7 +1257,7 @@ Deno.test("OST-092: 13+ onaydan sonra veli özeti silinir", async () => {
     "teen-token",
   );
   assert(
-    stored!.parent_email_digest === await sha256("p@example.invalid"),
+    stored!.parent_email_digest === await keyed("p@example.invalid"),
     "pending row holds the parent digest",
   );
   await post({ action: "decide", token: linkToken(), decision: "approve" });
@@ -1355,7 +1409,7 @@ Deno.test("mail counters are per parent and per device token, and outlive decisi
   );
   assert(free.status === 200, "fresh parent and token");
   assert(
-    counters.get(`p:${await sha256("p@example.invalid")}|${today()}`) === 5,
+    counters.get(`p:${await keyed("p@example.invalid")}|${today()}`) === 5,
     "parent counter stays at five",
   );
 });
@@ -1525,7 +1579,7 @@ Deno.test("a mail that cannot be sent gives its slot back", async () => {
   }
   const day = new Date().toISOString().slice(0, 10);
   assert(
-    (counters.get(`p:${await sha256("p@example.invalid")}|${day}`) ?? 0) === 0,
+    (counters.get(`p:${await keyed("p@example.invalid")}|${day}`) ?? 0) === 0,
     "parent slots returned",
   );
   assert(
@@ -2639,7 +2693,7 @@ Deno.test("a mail failure gives back all four slots in one call", async () => {
   assert(result.status === 503, "mail unavailable");
   for (
     const key of [
-      `p:${await sha256("p@example.invalid")}`,
+      `p:${await keyed("p@example.invalid")}`,
       `d:${await sha256(DEVICE)}`,
       String(capCalls[0].p_address_key),
       `g:${today()}`,
@@ -3067,6 +3121,306 @@ Deno.test("O2-041: parallel requests never pass the global ceiling, per path", a
   }
   assert(mails.length === 0 && globalCount() === GLOBAL_CEILING, "no mail");
   assert(stored === null, "no row");
+});
+
+// ---------------------------------------------------------------------------
+// O2-042: the pending parent address (OST-092, OST-187). Keys are made here.
+const testKey = () => crypto.randomUUID() + crypto.randomUUID();
+const parentCounters = () =>
+  [...counters.keys()].filter((k) => k.startsWith("p:"));
+
+Deno.test("O2-042: one address is one, whatever its letter case or spacing; other people stay apart", () => {
+  const same: [string, string][] = [
+    [" P.One@Example.invalid\t", "p.one@example.invalid"],
+    ["\u00a0p@example.invalid\n", "p@example.invalid"],
+    ["p@example.invalid.", "p@example.invalid"],
+    ["J.Doe+kid@GMAIL.com", "jdoe@gmail.com"],
+    ["jdoe@googlemail.com", "jdoe@gmail.com"],
+    // Nothing would be left of the local part: kept as typed.
+    ["+x@gmail.com", "+x@gmail.com"],
+  ];
+  for (const [typed, counted] of same) {
+    assert(countedAddress(typed) === counted, `${typed} is ${counted}`);
+  }
+  // Outside Gmail dots and tags may name different people.
+  const apart = [
+    "jdoe@example.invalid",
+    "j.doe@example.invalid",
+    "jdoe+kid@example.invalid",
+    "jdoe@mail.example.invalid",
+    "jdoe@outlook.com",
+    "j.doe@outlook.com",
+    "jdoe+kid@outlook.com",
+    "jdoe@icloud.com",
+    "jdoe+kid@icloud.com",
+    "jdoe@gmail.com",
+    "jdoe@gmail.com.example.invalid",
+  ];
+  assert(
+    new Set(apart.map(countedAddress)).size === apart.length,
+    "different addresses are never merged",
+  );
+});
+
+Deno.test("O2-042: spellings of one address share the five mails a day; the mail goes where it was typed", async () => {
+  reset();
+  const spellings = [
+    "Jane.Doe@Gmail.com",
+    " jane.doe@gmail.com ",
+    "JANEDOE@gmail.com",
+    "janedoe+a@gmail.com",
+    "janedoe@googlemail.com",
+  ];
+  for (const [n, parent] of spellings.entries()) {
+    assert((await deviceN(n + 1, parent)).status === 200, parent);
+  }
+  assert(
+    mails.map((m) => m.to).join() ===
+      "<jane.doe@gmail.com>,<jane.doe@gmail.com>,<janedoe@gmail.com>," +
+        "<janedoe+a@gmail.com>,<janedoe@googlemail.com>",
+    "recipients are only trimmed and lower case",
+  );
+  const sixth = await deviceN(6, "jane.d.oe@gmail.com");
+  assert(sixth.status === 429, "the sixth spelling is refused");
+  assert((await sixth.json()).error === "daily_limit", "the known answer");
+  assert(parentCounters().length === 1, "one counter");
+});
+
+Deno.test("O2-042: the stored digest is keyed on both paths and names no address", async () => {
+  reset();
+  const key = testKey();
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY", `${key}\n`);
+  await post(REQUEST, "teen-token");
+  await device();
+  const plain = await sha256("p@example.invalid");
+  const world = JSON.stringify([stored, deviceRows, [...counters]]);
+  assert(!world.includes(plain), "no digest that a list of addresses finds");
+  assert(!world.includes("p@example.invalid"), "no address");
+  assert(!world.includes(key), "no key");
+  assert(
+    deviceRows[0].parent_email_digest === await keyed("p@example.invalid", key),
+    "device row",
+  );
+  assert(
+    stored!.parent_email_digest ===
+      await keyed(countedAddress(String(REQUEST.parentEmail)), key),
+    "account row",
+  );
+});
+
+Deno.test("O2-042: a key that is missing, empty or too short falls back to the server key and is named without its value", async () => {
+  const get = (values: Record<string, string>) => (name: string) =>
+    values[name];
+  const key = testKey();
+  assert(readParentKeys("server", get({})).current === "server", "missing");
+  const empty = readParentKeys(
+    "server",
+    get({ MOTION_CONSENT_DIGEST_KEY: " " }),
+  );
+  assert(empty.current === "server" && !empty.issues.length, "empty");
+  const same = readParentKeys(
+    "server",
+    get({
+      MOTION_CONSENT_DIGEST_KEY: key,
+      MOTION_CONSENT_DIGEST_KEY_PREVIOUS: key,
+    }),
+  );
+  assert(same.current === key && same.previous === null, "one key twice");
+  reset();
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY", "short-value");
+  const { result, logged } = await capturingErrors(() => device());
+  assert(result.status === 200, "nobody is refused");
+  assert(
+    logged.join() ===
+      '{"event":"motion_consent_key_config","issue":"invalid:MOTION_CONSENT_DIGEST_KEY"}',
+    `log ${logged.join()}`,
+  );
+  assert(
+    deviceRows[0].parent_email_digest === await keyed("p@example.invalid"),
+    "the server key signs",
+  );
+});
+
+Deno.test("O2-042: a link sent before a key change opens, decides and is withdrawn after it", async () => {
+  // From: the unkeyed digest of the function before this change, the server
+  // key, and an own key. To: a new key, with and without the previous one.
+  const old = testKey();
+  for (const before of ["unkeyed", "server", "own"]) {
+    for (const keepPrevious of [true, false]) {
+      const label = `${before}, previous ${keepPrevious}`;
+      for (const path of ["account", "device"]) {
+        reset();
+        if (before === "own") Deno.env.set("MOTION_CONSENT_DIGEST_KEY", old);
+        const sent = path === "account"
+          ? await post(REQUEST, "teen-token")
+          : await device();
+        assert(sent.status === 200, `${label}: sent`);
+        const token = linkToken();
+        if (before === "unkeyed") {
+          const plain = await sha256("p@example.invalid");
+          const row = path === "account" ? stored! : deviceRows[0];
+          const was = `p:${row.parent_email_digest}|${today()}`;
+          row.parent_email_digest = plain;
+          if (counters.delete(was)) counters.set(`p:${plain}|${today()}`, 1);
+        }
+        Deno.env.set("MOTION_CONSENT_DIGEST_KEY", testKey());
+        if (keepPrevious && before === "own") {
+          Deno.env.set("MOTION_CONSENT_DIGEST_KEY_PREVIOUS", old);
+        }
+        assert(
+          (await post({ action: "view", token })).status === 200,
+          `${label}, ${path}: view`,
+        );
+        const approve = await post({
+          action: "decide",
+          token,
+          decision: "approve",
+        });
+        assert(approve.status === 200, `${label}, ${path}: approve`);
+        const row = path === "account" ? stored! : deviceRows[0];
+        assert(row.parent_email_digest === null, `${label}, ${path}: row`);
+        assert(parentCounters().length === 0, `${label}, ${path}: counter`);
+        const withdraw = await post({ action: "withdraw", token });
+        assert(withdraw.status === 200, `${label}, ${path}: withdraw`);
+      }
+    }
+  }
+});
+
+Deno.test("O2-042: after a key change the previous key's mails still count, and nothing stays under it", async () => {
+  reset();
+  const old = testKey();
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY", old);
+  for (let n = 1; n <= 3; n++) await deviceN(n, "p@example.invalid");
+  const current = testKey();
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY", current);
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY_PREVIOUS", old);
+  assert((await deviceN(4, "P@example.invalid")).status === 200, "fourth");
+  assert((await deviceN(5, "p@example.invalid")).status === 200, "fifth");
+  assert((await deviceN(6, "p@example.invalid")).status === 429, "sixth");
+  assert(
+    parentCounters().join() ===
+      `p:${await keyed("p@example.invalid", current)}|${today()}`,
+    "one counter, under the current key",
+  );
+  // A link of the previous key whose counter another device's refused request
+  // has moved: its approval still leaves nothing.
+  reset();
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY", old);
+  await deviceN(1, "p@example.invalid");
+  const link = linkToken();
+  counters.set(
+    `p:${await keyed("p@example.invalid", old)}|${today()}`,
+    5,
+  );
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY", current);
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY_PREVIOUS", old);
+  assert((await deviceN(2, "p@example.invalid")).status === 429, "refused");
+  await post({ action: "decide", token: link, decision: "approve" });
+  assert(deviceRows[0].status === "approved", "approved");
+  assert(parentCounters().length === 0, "nothing left under either key");
+  // Both keys counted (two function versions during a deploy): the current
+  // counter goes on.
+  const p = await keyed("q@example.invalid", old);
+  const c = await keyed("q@example.invalid", current);
+  counters.set(`p:${p}|${today()}`, 1);
+  counters.set(`p:${c}|${today()}`, 1);
+  assert(
+    (await deviceN(7, "q@example.invalid")).status === 200,
+    "a counter under both keys refuses nobody",
+  );
+  assert(counters.get(`p:${c}|${today()}`) === 2, "counted under the current");
+  // The database does not answer: 503, no claim, no mail.
+  const sent = mails.length;
+  counterFaults = 1;
+  const down = await deviceN(8, "r@example.invalid");
+  assert(down.status === 503, "an outage is an outage");
+  assert((await down.json()).error === "server_unavailable", "known answer");
+  assert(mails.length === sent, "no mail");
+});
+
+Deno.test("O2-042: approval leaves nothing of the parent address; refusal keeps the counter", async () => {
+  reset();
+  await device();
+  const digest = String(deviceRows[0].parent_email_digest);
+  counters.set(`p:${digest}|2000-01-01`, 1); // an earlier day of the address
+  counters.set(`p:${"0".repeat(64)}|${today()}`, 2); // someone else
+  const world = () => JSON.stringify([deviceRows, [...counters], decisions]);
+  assert(world().includes(digest), "pending: the digest is there");
+  const approve = { action: "decide", token: linkToken(), decision: "approve" };
+  assert((await post(approve)).status === 200, "approved");
+  assert(!world().includes(digest), "approved: nothing of it is left");
+  assert(
+    parentCounters().join() === `p:${"0".repeat(64)}|${today()}`,
+    "the counter of another address stays",
+  );
+  assert(
+    counters.has(`d:${await sha256(DEVICE)}|${today()}`),
+    "device counter",
+  );
+
+  reset();
+  await device();
+  await post({ action: "decide", token: linkToken(), decision: "deny" });
+  assert(deviceRows[0].parent_email_digest === null, "refused: row cleared");
+  assert(parentCounters().length === 1, "a refusal does not open the quota");
+});
+
+Deno.test("O2-042: a refusal works after a key change, on both paths", async () => {
+  for (const path of ["account", "device"]) {
+    reset();
+    Deno.env.set("MOTION_CONSENT_DIGEST_KEY", testKey());
+    await (path === "account" ? post(REQUEST, "teen-token") : device());
+    Deno.env.set("MOTION_CONSENT_DIGEST_KEY", testKey());
+    const deny = await post({
+      action: "decide",
+      token: linkToken(),
+      decision: "deny",
+    });
+    assert((await deny.json()).status === "denied", `${path}: denied`);
+  }
+});
+
+Deno.test("O2-042: request and approval write no address, digest or key to the log", async () => {
+  const names = ["log", "info", "warn", "error", "debug"] as const;
+  const kept = names.map((name) => console[name]);
+  const lines: string[] = [];
+  for (const name of names) {
+    console[name] = (...args: unknown[]) => void lines.push(args.join(" "));
+  }
+  try {
+    for (const path of ["account", "device"]) {
+      reset();
+      const key = testKey();
+      Deno.env.set("MOTION_CONSENT_DIGEST_KEY", key);
+      Deno.env.set("MOTION_CONSENT_DIGEST_KEY_PREVIOUS", testKey());
+      await (path === "account" ? post(REQUEST, "teen-token") : device());
+      const token = linkToken();
+      await post({ action: "decide", token, decision: "approve" });
+    }
+  } finally {
+    names.forEach((name, n) => console[name] = kept[n]);
+  }
+  assert(lines.length === 0, `logged ${lines.length} lines`);
+});
+
+Deno.test("O2-042: a counter that cannot be removed is tried twice, logged without data, and the approval stands", async () => {
+  for (const faults of [1, 2]) {
+    reset();
+    await device();
+    counterFaults = faults;
+    const { result, logged } = await capturingErrors(() =>
+      post({ action: "decide", token: linkToken(), decision: "approve" })
+    );
+    assert(result.status === 200, "approved");
+    assert(deviceRows[0].status === "approved", "row approved");
+    assert(parentCounters().length === faults - 1, `${faults}: counter`);
+    assert(
+      logged.join() ===
+        (faults === 1 ? "" : '{"event":"motion_consent_forget_failed"}'),
+      `log ${logged.join()}`,
+    );
+  }
 });
 
 Deno.test({
