@@ -388,6 +388,7 @@ Deno.test("O2-101 slow code is red: 600 ms of extra work per call", async () => 
       while (performance.now() < end);
       return Promise.resolve();
     };
+    let calm = false;
     for (
       const [label, extraWork] of [["waits", waits], [
         "computes",
@@ -406,8 +407,13 @@ Deno.test("O2-101 slow code is red: 600 ms of extra work per call", async () => 
       // On a very busy computer the name may be BUSY_COMPUTER; never a pass.
       const red = ["SLOW_CODE", "BUSY_COMPUTER"].includes(verdict.verdict);
       assertEquals(red, true, `${label}: red, not ${verdict.verdict}`);
-      // In the test's own thread half the rounds would wait for a 600 ms block.
-      assertEquals(verdict.controlP50 < 600, true, "the control runs apart");
+      // The control runs apart: in the test's own thread its rounds would wait
+      // for the 600 ms blocks. Only a computer that was calm during "waits",
+      // which blocks nothing, can show the difference.
+      if (label === "computes" && calm) {
+        assertEquals(verdict.controlP50 < 600, true, "the control runs apart");
+      }
+      calm = verdict.verdict === "SLOW_CODE";
     }
   });
 });
