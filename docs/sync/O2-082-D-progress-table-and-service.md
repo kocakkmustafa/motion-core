@@ -1,6 +1,6 @@
 # O2-082 and O2-083: progress table and write service (design)
 
-Status: design of 2026-12-22. O2-082 (the table) is built, see section 0; O2-083 (the service) is not. Nothing here is live.
+Status: design of 2026-12-22. O2-082 (the table) and O2-083 (the service) are built, see sections 0 and 0.1. Nothing here is live.
 Base: core `main` at `3ed2312`. O2-082 can start when the `docs/85` rule of O2-081 is merged; O2-083 starts after O2-082.
 Paths without a prefix are in this repo. `app:` means the Ostinato app repo, `main` at `9735e83a`.
 
@@ -12,15 +12,31 @@ Paths without a prefix are in this repo. `app:` means the Ostinato app repo, `ma
 - Every write names the version it is based on. The database compares and writes in one statement.
 - The rows go with the account. A late write leaves nothing behind.
 - No new database function is needed.
-- Two questions are open for the founder (section 8). The build follows the closed answer to both until they are answered.
+- Without a stated age, and with a parent's approval, an account does not sync (founder, 2026-12-22, section 8).
 
 ## 0. As built by O2-082 (2026-12-22)
 
-The table is `supabase/migrations/20261222140000_motion_ostinato_progress.sql`, statement for statement as in section 1. It is not live, and the service (O2-083) is not built. Three points differ from the text below:
+The table is `supabase/migrations/20261222140000_motion_ostinato_progress.sql`, statement for statement as in section 1. It is not live. Three points differ from the text below:
 
 - **Return note: data-loss risk `var`, not `yok` (section 5).** `docs/88` keeps `yok` for functions, rights and throw-away counters. Dropping this table later would erase people's progress, as with the other lasting tables.
 - **`service_role` can hold more than the three granted rights (section 2).** On the local Supabase stack it also has truncate, references, trigger and maintain from the platform's defaults, but no delete. The disposable database of section 2 did not show that. `docs/85` allows no `revoke` from `service_role`, so the migration cannot take them away. PostgREST offers no truncate. The live rights are read back after the migration is applied.
 - **More tests than section 6 asks:** the client roles' rights are also read directly, no column has a default, and the largest allowed values are accepted.
+
+## 0.1 As built by O2-083 (2026-12-22)
+
+The function is `supabase/functions/motion-ostinato-progress/index.ts`. `_shared/motion_ostinato_progress_table.ts` is the only code that names the table; `_shared/motion_ostinato_progress.ts` holds the checks and the decision order. No database function was needed. Section 3 is the contract; this is what it left open or what differs:
+
+- **Field names (3.6, test 26).** O2-085-T1 left no example file for the wire, so it is made here: `supabase/functions/tests/fixtures/ostinato_progress_format2.v1.json`. The names are those of the app's `ProgressRecord` in camel case. Shares are whole millionths (`bestAccuracyMillionths`, `bestHeardMillionths`), instants whole UTC milliseconds, `runsByDevice` is an object keyed by device id. O2-088 uses the same file on the app side.
+- **`updatedAt` is a field of the payload.** The merge needs it and the outer record has no place for it. A deletion mark has none.
+- **Which payload fields may be missing.** `updatedAt`, `runsBase`, `runsByDevice`, `bests` and `parts` are required. The others may be missing or `null` and come back as they were sent. Two entries of `bests` with one `criteria`, or of `parts` with one `index`, are `invalid`.
+- **More than 256 device ids is `too_large`.**
+- **Order of the reads in 3.7.** The age is read first, then the restriction, then the approval, one after the other; the order of the answers is unchanged. The restriction is computed from the age and the approval. Read the other way round, a child's age stated between two reads could pass once.
+- **Error codes.** The switch answers 503 `sync_off`, also for `push` on `read`. Other 503 answers are `server_unavailable`. An unreadable request is 400 `invalid_request`, a large one 413 `payload_too_large`.
+- **`operationId` in an answer** is `null` when the one sent was not a UUID. Answers come in the order of the request in any case.
+- **Account totals are read once per request** and carried along, and read again after a lost race. Pages hold 500 rows, below `max_rows`.
+- **Every returned row is checked against the session's user** in the table module as well; a foreign one is 503.
+- **The pause point of tests 10 and 11** is the test's own `fetch`. The function has no test switch.
+- **The rate limit** (60 in 10 minutes, an estimate) is a constant beside the service. Its row in `docs/92` is still to be added.
 
 ## 1. The table (O2-082)
 
@@ -98,7 +114,7 @@ Tried on a disposable PostgreSQL 18.6 with stand-ins for `auth.users`, `auth.uid
 
 ## 3. The write service (O2-083)
 
-Function `supabase/functions/motion-ostinato-progress/index.ts`. The gateway's session check stays on: the function is not added to the `verify_jwt = false` list in `supabase/config.toml`.
+Function `supabase/functions/motion-ostinato-progress/index.ts`; section 0.1 lists what was settled while building. The gateway's session check stays on: the function is not added to the `verify_jwt = false` list in `supabase/config.toml`.
 
 Order of steps. Each one can only stop the request:
 
@@ -315,7 +331,7 @@ Setting aside a single operation that is too large is the phone's side and is te
 
 Tests 10 and 11 need a pause point that only tests can set. For 2, 5, 10 and 11 the pull request also shows the test going red against a deliberately broken version; a race test that never races would otherwise stay green.
 
-Gate-file change that O2-083 needs, as a request and not made here: `.github/workflows/ci.yml`, job `motion-purchase-server`, names its Deno files one by one. The function and its test files must be added to `deno check` and `deno test`, and the same names to `CI_DENO_CHECK` and `CI_DENO_FILES` in `tools/local_supabase/run_local_suite.sh:43-46`. Without that, the new contract tests never run in CI.
+Gate-file change (the test file is on both test lists since O2-083; the `deno check` entries are still a request): `.github/workflows/ci.yml`, job `motion-purchase-server`, names its Deno files one by one. The function and its test files must be added to `deno check` and `deno test`, and the same names to `CI_DENO_CHECK` and `CI_DENO_FILES` in `tools/local_supabase/run_local_suite.sh:43-46`. Without that, the new contract tests never run in CI.
 
 The L tests do not run in CI today either: `.github/workflows/rls.yml` starts the local runner for SQL only. A fake database cannot prove tests 2, 4, 10 and 11. Until a CI step for them is approved, the full local run (`run_local_suite.sh`) with its result in the pull request is a condition for merging O2-083.
 
@@ -334,6 +350,8 @@ Both items need two independent reviews before merging (decision 10 of the roadm
 Draft #67 stays as history. This design does not build on it.
 
 ## 8. Questions for the founder
+
+Answered on 2026-12-22, both as recommended: 1. no, not until the age is stated; 2. no for now. These are rules, not defaults. A new text for the parent and a new approval step are a separate task.
 
 1. May an account that has never stated its age sync its progress? **Recommendation: no, not until the age is stated.** Nothing is lost: progress stays on the phone and syncs afterwards.
 2. May a teenager whose parent has approved the account sync progress? The approval mail tells the parent that practice history stays on the device. **Recommendation: no for now.** Opening it later needs a new text and a new approval from the parent; under 13 stays closed either way.
