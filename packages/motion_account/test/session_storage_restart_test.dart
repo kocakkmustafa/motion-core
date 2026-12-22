@@ -82,15 +82,20 @@ class _DiskStore extends LocalStorage {
   String? memory;
   String? disk;
 
-  /// The store answers `false`: memory changes, the disk does not, no error.
+  /// The store answers `false`: the change stays in memory.
   bool diskRefuses = false;
+  bool failInitialize = false;
+  bool _initialized = false;
   bool failRead = false;
   bool failPersist = false;
   bool failRemove = false;
 
   void seed(String? value) => memory = disk = value;
   void flush() => disk = memory;
-  void reload() => memory = disk;
+  void reload() {
+    memory = disk;
+    _initialized = false;
+  }
 
   void _set(String? value) {
     memory = value;
@@ -98,7 +103,12 @@ class _DiskStore extends LocalStorage {
   }
 
   @override
-  Future<void> initialize() async {}
+  Future<void> initialize() async {
+    if (failInitialize) throw StateError('initialize');
+    // Like Supabase's own plain store.
+    if (writesThrough && _initialized) throw StateError('initialized twice');
+    _initialized = true;
+  }
 
   @override
   Future<bool> hasAccessToken() async => (await accessToken()) != null;
@@ -343,6 +353,64 @@ void main() {
       expect(p.plain.disk, isNull);
       expect(await storage.accessToken(), _b);
       expect(p.events, contains('legacy_update_failed'));
+
+      // From here on the session is in the secure store only.
+      p.plain.failPersist = false;
+      await storage.persistSession(_b);
+      expect(p.plain.disk, isNull);
+      p.restart(flushed: true);
+      expect(await (await p.launch()).accessToken(), _b);
+    });
+
+    test('a plain copy that could not be removed or read at the second launch '
+        'follows the session', () async {
+      for (final readFails in [true, false]) {
+        final p = _Phone(plain: _a);
+        await p.launch();
+        p.restart(flushed: true);
+        p.plain
+          ..failRead = readFails
+          ..failRemove = !readFails;
+        final second = await p.launch();
+        await second.persistSession(_aRefreshed);
+        p.plain
+          ..failRead = false
+          ..failRemove = false;
+
+        p.restart(flushed: true);
+        p.vault.failRead = true;
+        expect(await (await p.launch()).accessToken(), _aRefreshed);
+      }
+    });
+
+    test('plain store unavailable at the start: sign-out clears it, or '
+        'reports that it could not', () async {
+      for (final comesBack in [true, false]) {
+        final p = _Phone(plain: _a);
+        await p.launch();
+        p.restart(flushed: true);
+        p.plain.failInitialize = true;
+        final second = await p.launch();
+        expect(await second.accessToken(), _a);
+
+        p.plain.failInitialize = !comesBack;
+        if (comesBack) {
+          await second.removePersistedSession();
+          expect(p.plain.disk, isNull);
+        } else {
+          await expectLater(second.removePersistedSession(), throwsStateError);
+        }
+        expect(p.vault.memory, isNull);
+      }
+    });
+
+    test('initialize again, then sign-out: both stores are cleared', () async {
+      final p = _Phone(plain: _a);
+      final storage = await p.launch();
+      await storage.initialize();
+      await storage.removePersistedSession();
+      expect(p.plain.disk, isNull);
+      expect(p.vault.memory, isNull);
     });
 
     test('a sign-out that starts during a write wins', () async {
@@ -402,7 +470,7 @@ void main() {
     });
   });
 
-  group('plain store that answers false', () {
+  group('plain store that answers false: the next launch settles it', () {
     test(
       'to the delete at the second launch: signed in, tried again',
       () async {

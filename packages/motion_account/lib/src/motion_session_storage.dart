@@ -40,7 +40,8 @@ enum MotionSessionMigrationOutcome {
 /// from [primary]: only that proves the copy lasts. Until then every new record
 /// is written to [legacy] too, so an older session never comes back from it; a
 /// sign-out clears both. A session that starts with no old copy present is
-/// written to [primary] only. "Launch" means a new instance in a new process:
+/// written to [primary] only. If [legacy] cannot take a new record its outdated
+/// copy is removed at once: no copy is better than an old one. "Launch" means a new instance in a new process:
 /// create one instance per process.
 ///
 /// Any [primary] failure switches this instance to
@@ -68,12 +69,15 @@ class MotionMigratingSessionStorage extends LocalStorage {
   bool _fallback = false;
 
   /// False only when the legacy store failed to initialize. A single failed
-  /// legacy read does not set it, so sign-out still clears the legacy copy.
+  /// legacy read does not set it.
   bool _legacyUsable = true;
 
-  /// True while [legacy] still holds the copy this instance moved to [primary].
-  /// Deliberately not reset by [initialize]: a second call in the same run is
-  /// not a later launch.
+  /// A store may refuse a second initialize; one success is enough.
+  bool _legacyInitialized = false;
+
+  /// True while [legacy] holds, or may hold, a record: new records then go
+  /// there too. Deliberately not reset by [initialize]: a second call in the
+  /// same run is not a later launch.
   bool _legacyCopyKept = false;
   int _removeGeneration = 0;
   MotionSessionMigrationOutcome? _outcome;
@@ -113,7 +117,7 @@ class MotionMigratingSessionStorage extends LocalStorage {
       _fallBackTo('primary_unavailable');
     }
     try {
-      await legacy.initialize();
+      await _initializeLegacy();
     } catch (_) {
       if (_fallback) rethrow; // both stores down: nothing safe to use.
       _legacyUsable = false;
@@ -124,6 +128,12 @@ class MotionMigratingSessionStorage extends LocalStorage {
       return;
     }
     _outcome = await _migrate();
+  }
+
+  Future<void> _initializeLegacy() async {
+    if (_legacyInitialized) return;
+    await legacy.initialize();
+    _legacyInitialized = true;
   }
 
   Future<MotionSessionMigrationOutcome> _migrate() async {
@@ -153,6 +163,7 @@ class MotionMigratingSessionStorage extends LocalStorage {
           }
         }
       } catch (_) {
+        _legacyCopyKept = true;
         _emit('legacy_read_failed');
       }
     }
@@ -239,6 +250,7 @@ class MotionMigratingSessionStorage extends LocalStorage {
       await legacy.removePersistedSession();
       _legacyCopyKept = false;
     } catch (_) {
+      _legacyCopyKept = true;
       _emit('legacy_cleanup_failed');
     }
   }
@@ -293,7 +305,6 @@ class MotionMigratingSessionStorage extends LocalStorage {
       }
       try {
         await primary.persistSession(persistSessionString);
-        // No kept copy is better than an outdated one.
         if (legacyStale) await _removeLegacyQuietly();
         return;
       } catch (_) {
@@ -313,7 +324,6 @@ class MotionMigratingSessionStorage extends LocalStorage {
     _removeGeneration++;
     // Sign-out must clear both copies. Legacy is always attempted; a primary
     // failure is reported to the caller only after that.
-    final legacyCopyKept = _legacyCopyKept;
     _legacyCopyKept = false; // a sign-in from here on goes to primary only
     Object? primaryError;
     StackTrace? primaryStack;
@@ -324,17 +334,18 @@ class MotionMigratingSessionStorage extends LocalStorage {
       primaryStack = stack;
       _emit('primary_remove_failed');
     }
-    if (_legacyUsable) {
-      try {
-        await legacy.removePersistedSession();
-      } catch (_) {
-        // The old copy is still there: the next sign-in must replace it.
-        _legacyCopyKept = legacyCopyKept;
-        // Reported by the primary error below when there is one; otherwise
-        // the legacy failure itself is the one to surface.
-        if (primaryError == null) rethrow;
-        _emit('legacy_cleanup_failed');
-      }
+    try {
+      // Also when legacy was unavailable at the start: it may hold a copy.
+      await _initializeLegacy();
+      _legacyUsable = true;
+      await legacy.removePersistedSession();
+    } catch (_) {
+      // A copy may still be there: the next sign-in must replace it.
+      _legacyCopyKept = true;
+      // Reported by the primary error below when there is one; otherwise
+      // the legacy failure itself is the one to surface.
+      if (primaryError == null) rethrow;
+      _emit('legacy_cleanup_failed');
     }
     if (primaryError != null) {
       Error.throwWithStackTrace(primaryError, primaryStack!);
