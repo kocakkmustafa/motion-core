@@ -1,6 +1,6 @@
 # Trial project: installing, trying, emptying (O2-022)
 
-Tool: `tools/trial_project/trial_project.py` (Python 3.11 or newer, standard library only). It puts the Motion server into an empty hosted project that holds made-up data only, and empties it again. It is not a way to deploy the live project.
+Tool: `tools/trial_project/trial_project.py` (Python 3.12 or newer, standard library only). It puts the Motion server into an empty hosted project that holds made-up data only, and empties it again. It is not a way to deploy the live project.
 
 ## What it needs
 - `MOTION_TRIAL_REF` (where to), `MOTION_TRIAL_EXPECTED_REF` (the only allowed project), `MOTION_TRIAL_FORBIDDEN_REF` (the live one). No project id stands in this repository.
