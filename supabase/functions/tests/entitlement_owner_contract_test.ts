@@ -7,14 +7,14 @@
 //     (store, original_transaction_id), user reference with delete cascade;
 //   * a deletion leaves a receipt (SHA-256 of the account id) and ends the
 //     account's session;
-//   * an update or read outside this small surface answers 500, so a new query
-//     in a handler makes these tests red instead of silently passing.
+//   * tables are reached with the server key only; an unknown address, column
+//     or filter answers 500 and makes the test red.
 // The real database is covered by local/entitlement_owner_local_test.ts. The
 // single rules (scope, receipt answers, 409 for a second account) are in
 // _shared/motion_ostinato_restore_test.ts and
-// local/restore_after_deletion_local_test.ts and are not repeated here.
-// Only Google purchases: an Apple answer is signed by Apple, so those journeys
-// need the store sandbox.
+// local/restore_after_deletion_local_test.ts; here they are only steps of a
+// journey. Only Google purchases: an Apple answer is signed by Apple, so whole
+// journeys through the handlers need the store sandbox.
 import { fixtureGoogleServiceAccount, loadHandler } from "./local/support.ts";
 
 const DAY = 24 * 3600 * 1000;
@@ -104,11 +104,28 @@ function databaseError(code: string): Response {
 }
 
 const CONTROL_PARAMS = ["select", "order", "limit", "on_conflict", "columns"];
+const COLUMNS = [
+  "user_id",
+  "app_id",
+  "store",
+  "product_id",
+  "original_transaction_id",
+  "state",
+  "expires_at",
+  "verified_at",
+];
+
+function known(columns: string[]) {
+  for (const column of columns) {
+    if (!COLUMNS.includes(column)) throw new Error(`column ${column}`);
+  }
+}
 
 function filterOf(url: URL): (row: Row) => boolean {
   const tests: ((row: Row) => boolean)[] = [];
   for (const [column, raw] of url.searchParams) {
     if (CONTROL_PARAMS.includes(column)) continue;
+    known([column]);
     const dot = raw.indexOf(".");
     const operator = raw.slice(0, dot);
     const value = raw.slice(dot + 1);
@@ -125,7 +142,16 @@ function filterOf(url: URL): (row: Row) => boolean {
 
 function entitlements(url: URL, method: string, body: Row): Response {
   const matches = filterOf(url);
-  if (method === "GET") return Response.json(rows.filter(matches));
+  if (method === "GET") {
+    const wanted = (url.searchParams.get("select") ?? "").split(",");
+    known(wanted);
+    return Response.json(
+      rows.filter(matches).map((row) =>
+        Object.fromEntries(wanted.map((column) => [column, row[column]]))
+      ),
+    );
+  }
+  known(Object.keys(body));
   if (method === "PATCH") {
     for (const row of rows.filter(matches)) Object.assign(row, body);
     return new Response(null, { status: 204 });
@@ -193,6 +219,10 @@ async function answer(
     playLookups++;
     const token = decodeURIComponent(path.split("/").pop()!);
     const purchase = play.get(token);
+    const app = purchase?.productId.split("_")[0];
+    if (app && !path.includes(`/applications/com.yulalab.${app}/`)) {
+      throw new Error("another app's package");
+    }
     // The answer is fixed first: what happens meanwhile makes it an old one.
     const response = purchase
       ? Response.json({
@@ -221,7 +251,11 @@ async function answer(
         status: 403,
       });
   }
+  // Everything below is the server's alone.
+  if (headers.get("apikey") !== "fixture-server") throw new Error("not server");
   if (path.startsWith("/auth/v1/admin/users/") && method === "DELETE") {
+    // A soft deletion would keep the rows and leave no receipt.
+    if (String(body.should_soft_delete) === "true") throw new Error("soft");
     return deletionFault
       ? Response.json({ message: "fault" }, { status: 500 })
       : deleteUser(path.split("/").pop()!);
@@ -391,6 +425,11 @@ function letTimePass() {
   }
 }
 
+async function ownerBuys(account: Account, purchaseToken: string) {
+  same((await sendsPurchase(account, purchaseToken)).status, 200, "bought");
+  same(rights(), [[account.id, purchaseToken, "active"]], "the buyer's right");
+}
+
 const CONFLICT: Answer = {
   status: 409,
   body: { error: "purchase_account_conflict" },
@@ -460,6 +499,52 @@ journey(
       same(rights(), [], `${product}: no right`);
       same(await isMember(fresh, app), false, `${product}: not a member`);
       same(unexpected, [], `${product}: only known calls`);
+    }
+  },
+);
+
+journey(
+  "a pending payment gives a right to nobody; only its buyer gets it once it is paid",
+  async () => {
+    for (const deleted of [false, true]) {
+      reset();
+      const label = deleted ? "buyer deleted" : "buyer living";
+      const buyer = await signUp();
+      const other = await signUp();
+      const token = buys(buyer);
+      play.get(token)!.state = "SUBSCRIPTION_STATE_PENDING";
+      if (deleted) await deletesAccount(buyer);
+      for (const account of deleted ? [other] : [buyer, other]) {
+        same(
+          await sendsPurchase(account, token),
+          NOT_VERIFIED,
+          `${label}: early`,
+        );
+      }
+      same(
+        (await storePush(token)).body.refreshed,
+        0,
+        `${label}: pending push`,
+      );
+
+      play.get(token)!.state = "SUBSCRIPTION_STATE_ACTIVE";
+      same((await storePush(token)).body.refreshed, 0, `${label}: paid push`);
+      same(rights(), [], `${label}: no right by itself`);
+      same(
+        await isMember(other),
+        false,
+        `${label}: the other one is no member`,
+      );
+      if (!deleted) {
+        same(
+          await sendsPurchase(other, token),
+          NOT_VERIFIED,
+          `${label}: other`,
+        );
+        await ownerBuys(buyer, token);
+        same(await isMember(buyer), true, `${label}: the buyer is a member`);
+      }
+      same(unexpected, [], `${label}: only known calls`);
     }
   },
 );
@@ -555,7 +640,7 @@ journey(
       const owner = await signUp();
       const other = await signUp();
       const token = buys(owner);
-      await sendsPurchase(owner, token);
+      await ownerBuys(owner, token);
       play.get(token)!.state = storeState;
       same((await storePush(token)).body.refreshed, 1, `${stored}: push`);
       same(rights(), [[owner.id, token, stored]], `${stored}: stored`);
@@ -565,9 +650,13 @@ journey(
       same(
         await sendsPurchase(other, token),
         CONFLICT,
-        `${stored}: also refused once it is paid again`,
+        `${stored}: also refused once the store confirms it again`,
       );
-      same((await storePush(token)).body.refreshed, 1, `${stored}: paid again`);
+      same(
+        (await storePush(token)).body.refreshed,
+        1,
+        `${stored}: confirmed again`,
+      );
       same(rights(), [[owner.id, token, "active"]], `${stored}: the owner's`);
       same(await isMember(owner), true, `${stored}: the owner is a member`);
       same(await isMember(other), false, `${stored}: the other one is not`);
@@ -580,7 +669,7 @@ journey("a deletion that failed leaves the right with its owner", async () => {
   const owner = await signUp();
   const other = await signUp();
   const token = buys(owner);
-  await sendsPurchase(owner, token);
+  await ownerBuys(owner, token);
   deletionFault = true;
   const failed = await call(
     deleteHandler,
@@ -603,7 +692,7 @@ journey(
   async () => {
     const old = await signUp();
     const token = buys(old);
-    await sendsPurchase(old, token);
+    await ownerBuys(old, token);
     await deletesAccount(old);
     const fresh = await signUp();
     const third = await signUp();
@@ -616,7 +705,9 @@ journey(
       same(rights(), [[fresh.id, token, "active"]], `one owner ${round}`);
     }
     letTimePass();
+    playLookups = 0;
     same(await isMember(fresh), true, "still a member after a new store check");
+    same(playLookups, 1, "the store was asked again");
     same(await isMember(third), false, "the third account is not");
 
     // The store ends it: it ends for the owner and opens for nobody.
@@ -633,10 +724,10 @@ journey(
   async () => {
     const first = await signUp();
     const token = buys(first);
-    await sendsPurchase(first, token);
+    await ownerBuys(first, token);
     await deletesAccount(first);
     const second = await signUp();
-    await sendsPurchase(second, token);
+    await ownerBuys(second, token);
     const third = await signUp();
     same(await sendsPurchase(third, token), CONFLICT, "while the second lives");
     await deletesAccount(second);
@@ -658,7 +749,7 @@ journey(
       const old = await signUp();
       const fresh = await signUp();
       const token = buys(old);
-      await sendsPurchase(old, token);
+      await ownerBuys(old, token);
       const purchase = play.get(token)!;
       if (old404) play.delete(token);
       let written = "";

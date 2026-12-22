@@ -290,7 +290,7 @@ Deno.test("O2-052 local: a push that started before the deletion leaves the new 
   await withUsers(2, async ([old, fresh], token) => {
     const marker = await markerOf(old);
     storeSells(marker);
-    await sendsPurchase(old, token);
+    assertEquals((await sendsPurchase(old, token)).status, 200, "bought");
     let restored = 0;
     storeSells(marker, async () => {
       await deletesAccount(old);
@@ -305,7 +305,7 @@ Deno.test("O2-052 local: a push that started before the deletion leaves the new 
 Deno.test("O2-052 local: when the restoring account is deleted too, the next one can restore, nothing passes by itself", async () => {
   await withUsers(3, async ([first, second, third], token) => {
     storeSells(await markerOf(first));
-    await sendsPurchase(first, token);
+    assertEquals((await sendsPurchase(first, token)).status, 200, "bought");
     await deletesAccount(first);
     assertEquals((await sendsPurchase(second, token)).status, 200, "second");
     await deletesAccount(second);
