@@ -1367,7 +1367,9 @@ for (const [endpoint, call] of ENDPOINTS) {
   Deno.test(`O2-047: ${endpoint} gives its normal answer when only the quota store fails`, async () => {
     const withoutTimes = (seen: Seen) => {
       const { expiresAt: _e, lastVerifiedAt: _l, ...rest } = seen.body;
-      return { status: seen.status, body: rest, steps: seen.steps };
+      // The store token is cached after its first use, whichever test that is.
+      const steps = seen.steps.filter((step) => step !== "storeToken");
+      return { status: seen.status, body: rest, steps };
     };
     reset();
     playAnswer = playPurchase();
