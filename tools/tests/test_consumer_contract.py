@@ -9,9 +9,12 @@ in-file escape (there is none, H-27).
 Run: python3 -m unittest tools/tests/test_consumer_contract.py -v
 (stdlib-only, offline; no Flutter, Docker or Supabase stack needed.)
 """
+import contextlib
 import hashlib
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,6 +42,12 @@ BASE_SQL = (
     "returns boolean language sql as $$ select false $$;\n"
 )
 BASE_NAME = "20260101000000_base.sql"
+# The one kind of new table the whole gate accepts (O2-081): server-only, deleted with the account.
+SERVER_TABLE_SQL = (
+    "create table public.motion_extra (id uuid primary key references auth.users (id) on delete cascade);\n"
+    "alter table public.motion_extra enable row level security;\n"
+    "revoke all on public.motion_extra from anon, authenticated;\n"
+)
 
 
 def _sha(text):
@@ -304,8 +313,7 @@ class NoEscapeHatchTest(unittest.TestCase):
     def test_the_marker_word_alone_is_just_a_comment(self):
         self.assertEqual(
             self._run(
-                "-- compat-break-ok: OST-1\ncreate table public.motion_extra (id uuid);\n"
-                "alter table public.motion_extra enable row level security;\n"  # K-1: RLS is mandatory
+                "-- compat-break-ok: OST-1\n" + SERVER_TABLE_SQL
             ),
             [],
         )
@@ -432,8 +440,7 @@ class BaselineIntegrityTest(unittest.TestCase):
                 self.assertTrue(any("not in the baseline" in p for p in found), found)
 
     def test_harmless_later_migration_is_green(self):
-        harmless = "create table public.motion_extra (id uuid);\nalter table public.motion_extra enable row level security;\n"
-        found = self._problems(lambda root: _write(root, "supabase/migrations/20260101000001_ok.sql", harmless))
+        found = self._problems(lambda root: _write(root, "supabase/migrations/20260101000001_ok.sql", SERVER_TABLE_SQL))
         self.assertEqual(found, [])
 
     def test_backdated_destructive_migration_is_red(self):
@@ -1928,19 +1935,77 @@ class ReviewFiveRegressionTest(unittest.TestCase):
 class Taban20Test(unittest.TestCase):
     """H-27 add-on 2: "baseline N records = N files on main". main has 20 migration files; the baseline lists 20."""
 
-    def test_the_baseline_lists_every_migration_file_with_its_sha256(self):
+    def test_the_baseline_lists_every_migration_file_up_to_its_stamp_with_its_sha256(self):
         manifest = gate.load_manifest(REPO)
-        folder = REPO / "supabase" / "migrations"
-        files = sorted(path.name for path in folder.glob("*.sql"))
-        self.assertEqual(len(files), 20)
-        self.assertEqual(sorted(manifest["baseline_migrations"]), files)
-        for path in folder.glob("*.sql"):
+        paths = sorted((REPO / "supabase" / "migrations").glob("*.sql"))
+        old = [path for path in paths if path.name.split("_", 1)[0] <= manifest["migration_baseline"]]
+        self.assertEqual(len(old), 20)
+        self.assertEqual(sorted(manifest["baseline_migrations"]), [path.name for path in old])
+        for path in old:
             self.assertEqual(manifest["baseline_migrations"][path.name], hashlib.sha256(path.read_bytes()).hexdigest())
-        self.assertEqual(manifest["migration_baseline"], files[-1].split("_", 1)[0])
+        self.assertEqual(manifest["migration_baseline"], old[-1].name.split("_", 1)[0])
 
-    def test_the_real_tree_has_no_new_migration(self):
+    def test_every_newer_migration_of_the_real_tree_passes_the_additive_rule(self):
+        # O2-081: docs/85 permits an additive migration without moving the baseline; this test used to
+        # forbid every new file.
         self.assertEqual(gate.check_new_migrations(REPO, gate.load_manifest(REPO)), [])
-        self.assertEqual(gate._new_migrations(REPO, gate.load_manifest(REPO)), [])
+        self.assertEqual(gate.check_new_tables(REPO, gate.load_manifest(REPO)), [])
+
+    def test_server_table_with_account_key_and_service_grant(self):
+        table = (
+            "create table public.n1 (user_id uuid not null references auth.users (id) on delete cascade, v int);\n"
+            "alter table public.n1 enable row level security;\n"
+            "revoke all on public.n1 from anon, authenticated;\n"
+        )
+        grant = "grant select, insert, update, delete on public.n1 to service_role;\n"
+        key = "references auth.users (id) on delete cascade"
+        green = [table, table + grant, table + "grant select on table public.n1 to service_role;"]
+        red = [table.replace(key, new) for new in (
+            "references auth.users (id)",
+            "references auth.users on delete cascade",
+            "references auth.users (id) on delete set null",
+            "references auth.users (id) on delete no action",
+            "references auth.users (id) on update cascade",
+            "references auth.users (id) on delete cascade on update cascade",
+            "references auth.users (email) on delete cascade",
+            "references auth.sessions (id) on delete cascade",
+            "references auth.users (id) on delete cascade deferrable",
+            "references public.motion_profiles (user_id) on delete cascade",
+        )]
+        red += [table + new for new in (
+            "grant select on public.n1 to authenticated;",
+            "grant select on public.n1 to anon;",
+            "grant select on public.n1 to public;",
+            "grant select on public.n1 to service_role, authenticated;",
+            "grant select on public.n1 to service_role with grant option;",
+            "grant all on public.n1 to service_role;",
+            "grant truncate on public.n1 to service_role;",
+            "grant select (v) on public.n1 to service_role;",
+            "grant select on public.motion_profiles to service_role;",
+            "grant select on public.n1, public.motion_profiles to service_role;",
+            "grant select on all tables in schema public to service_role;",
+            "grant select on auth.users to service_role;",
+            "grant service_role to authenticated;",
+            "grant execute on function public.f() to service_role;",
+        )]
+        # A second table hanging on the first one must not block the deletion of an account.
+        child = (
+            "create table public.n2 (id bigint primary key, n1_id uuid %s);\n"
+            "alter table public.n2 enable row level security;\n"
+        )
+        keyed = table.replace("user_id uuid not null", "user_id uuid primary key")
+        green.append(keyed + child % "references public.n1 (user_id) on delete cascade")
+        red += [keyed + child % f"references public.n1 (user_id){action}" for action in (
+            "", " on delete restrict", " on delete no action", " on delete set null", " on update cascade",
+            " on delete cascade on delete restrict",
+        )]
+        red.append(child.replace("n2", "n1x").replace("%s", "") + keyed.replace("v int", "v uuid references public.n1 (user_id)"))
+        for want, cases in ((0, green), (1, red)):
+            for sql in cases:
+                with self.subTest(sql=sql), tempfile.TemporaryDirectory() as tmp:
+                    _core_tree(tmp)
+                    _write(tmp, f"supabase/migrations/{NEW_NAME}", sql + "\n")
+                    self.assertEqual(len(gate.check_new_migrations(Path(tmp), _manifest())), want)
 
     def test_the_two_merged_migrations_are_in_the_baseline_not_judged_by_the_coarse_rule(self):
         manifest = gate.load_manifest(REPO)
@@ -1960,6 +2025,235 @@ class Taban20Test(unittest.TestCase):
         padded = json.loads(json.dumps(manifest))
         padded["baseline_migrations"]["20261204125959_not_on_main.sql"] = "0" * 64
         self.assertTrue(gate.check_baseline_migrations(REPO, padded))
+
+
+class ServerOnlyTableTest(unittest.TestCase):
+    """O2-081, founder's DECISION 2026-12-22 10:44: a new table only the server uses, deleted with the account.
+
+    Every red case is the accepted file plus or minus ONE thing, run through `run_all`, so it is red for that thing.
+    """
+
+    KEY = "references auth.users (id) on delete cascade"
+    LOCK = "alter table public.n1 enable row level security;\n"
+    REVOKE = "revoke all on public.n1 from anon, authenticated;\n"
+    TABLE = f"create table public.n1 (user_id uuid not null {KEY}, v int);\n" + LOCK + REVOKE
+    CHILD = (
+        "create table public.n2 (id bigint primary key, n1_id uuid %s);\n"
+        "alter table public.n2 enable row level security;\nrevoke all on public.n2 from anon, authenticated;\n"
+    )
+    KEYED = TABLE.replace("user_id uuid not null", "user_id uuid primary key")
+
+    def _found(self, *files):
+        with tempfile.TemporaryDirectory() as tmp:
+            _core_tree(tmp)
+            for number, sql in enumerate(files):
+                path = Path(tmp) / "supabase" / "migrations" / f"2026030{number + 1}000000_m.sql"
+                path.write_bytes(sql.encode("utf-8"))  # bytes: a bare CR must reach the gate as it is
+            return gate.run_all(Path(tmp), _manifest())
+
+    def _all_green(self, cases):
+        for sql in cases:
+            with self.subTest(sql=sql):
+                self.assertEqual(self._found(sql), [])
+
+    def _all_red(self, cases, why=""):
+        for sql in cases:
+            with self.subTest(sql=sql):
+                found = self._found(sql)
+                self.assertTrue(found)
+                self.assertIn(why, " ".join(found))
+
+    def test_the_decided_form_is_green_in_every_spelling(self):
+        self._all_green([
+            self.TABLE,
+            self.TABLE + "grant select, insert, update, delete on public.n1 to service_role;",
+            self.TABLE + "grant select on table n1 to service_role;",
+            self.TABLE + "GRANT Select, INSERT ON Public.N1 TO Service_Role;",
+            self.TABLE + 'grant select on "public"."n1" to service_role;',
+            self.TABLE + "grant /* one /* two */ */ select -- three\n on public.n1 to service_role;",
+            self.TABLE.replace(self.KEY, "REFERENCES Auth.Users ( ID ) ON DELETE CASCADE"),
+            self.TABLE.replace(f"not null {self.KEY}", f"{self.KEY} not null"),
+            self.TABLE.replace(self.KEY, "").replace("v int", f"v int, foreign key (user_id) {self.KEY}"),
+            self.TABLE.replace("not null", "").replace("v int", "v int, primary key (user_id, v)"),
+            self.KEYED + self.CHILD % "not null references public.n1 (user_id) on delete cascade",
+            self.KEYED + self.CHILD % "not null references public.n1 (user_id) on update cascade on delete cascade",
+        ])
+
+    def test_grant_to_another_role_is_red(self):
+        self._all_red([self.TABLE + f"grant select on public.n1 to {role};" for role in (
+            "anon", "authenticated", "public", "ANON", "Authenticated", "PUBLIC", '"anon"', '"public"',
+            "service_role, anon", "anon, service_role", "service_role, service_role", "group service_role",
+            "authenticator", "postgres", "current_user", "session_user", "current_role", "supabase_admin",
+            '"service_role"', '"Service_Role"', "service_role authenticated", "service_role.anon", "", "'anon'",
+        )])
+
+    def test_grant_on_another_table_or_object_is_red(self):
+        self._all_red([self.TABLE + f"grant select on {target} to service_role;" for target in (
+            "public.motion_profiles", "motion_profiles", "PUBLIC.Motion_Profiles", '"motion_profiles"',
+            'public."motion_profiles"', "table public.motion_profiles", "public.n1, public.motion_profiles",
+            "public.motion_profiles, public.n1", "auth.users", '"auth"."users"', "other.n1", '"Public".n1',
+            '"N1"', "public.n9", "db.public.n1", "only public.n1", "public.n1 *",
+            "all tables in schema public", "ALL TABLES IN SCHEMA Public", "all sequences in schema public",
+            "all functions in schema public", "table all tables in schema public", "schema public",
+            "sequence public.n1", "database postgres", "function public.motion_was_account_deleted(uuid)",
+            "function public.n1", "foreign table public.n1", "large object 1", "tables",
+        )])
+
+    def test_grant_of_another_right_or_a_column_is_red(self):
+        self._all_red([self.TABLE + f"grant {rights} on public.n1 to service_role;" for rights in (
+            "all", "ALL", "all privileges", "truncate", "references", "trigger", "maintain", "usage", "execute",
+            "create", "select, truncate", "truncate, select", "select (v)", "select (user_id, v)",
+            "select, update (v)", "update (v), select", '"select"', "select insert", "select,", "", "service_role",
+        )])
+
+    def test_grant_with_any_tail_is_red(self):
+        self._all_red([self.TABLE + f"grant select on public.n1 to service_role {tail};" for tail in (
+            "with grant option", "WITH GRANT OPTION", "with /* x */ grant option", "with admin option",
+            "with set false", "granted by postgres", "granted by current_user", "cascade",
+        )])
+
+    def test_other_ways_to_hand_out_a_right_are_red(self):
+        self._all_red([self.TABLE + sql for sql in (
+            "grant service_role to authenticated;",
+            "grant service_role to anon with inherit true;",
+            "alter default privileges in schema public grant select on tables to service_role;",
+            "alter default privileges grant select on tables to anon;",
+            "do $$ begin grant select on public.n1 to anon; end $$;",
+            "do $x$ begin execute 'grant select on public.n1 to anon'; end $x$;",
+            "set role service_role;",
+            "set search_path = auth;",
+            "create policy p on public.n1 for select to authenticated using (true);",
+            "create view public.w as select * from public.n1;",
+            "alter table public.n1 disable row level security;",
+            "alter table public.n1 owner to authenticated;",
+            "alter table public.n1 rename to n3;",
+            "revoke select on public.motion_profiles from service_role;",
+            "revoke all on public.n1 from service_role;",
+        )])
+
+    def test_hiding_a_grant_is_red(self):
+        good = "grant select on public.n1 to service_role;"
+        bad = "grant select on public.motion_profiles to authenticated;"
+        self._all_red([self.TABLE + sql for sql in (
+            good + bad,
+            good + " " + bad + " " + good,
+            good[:-1] + " " + bad,
+            good + "/* a /* b */ */" + bad,
+            good + "-- a\n" + bad,
+            good + "-- a\r" + bad,
+            good + "-- a\r\n" + bad,
+            good + "/* open " + bad,
+            good + "select ';';" + bad,
+            "grant select on public.n1 to /* service_role */ anon;",
+            "grant select on public.n1 to -- service_role\n anon;",
+            "grant select on public.n1 to service_role /* , */ , anon;",
+            "grant select on /* public.n1 */ public.motion_profiles to service_role;",
+            "grant select on public.n1 to service_role\n\n, anon;",
+            "grant select on public.n1 to service_role\u00a0;",
+            "grant select on public.n1 to s\u0435rvice_role;",
+            "grant select on public.n1\u200b to service_role;",
+            "grant select on public.n1 to service_role\x0b;",
+            'grant select on public."n1; x" to service_role;',
+            'grant select on U&"n1" to service_role;',
+            'grant select on public."n1"" to service_role;',
+            "grant select on public.n1 to $$service_role$$;",
+            "grant select on public.n1 to service_role;" + "\\" + "c other",
+        )])
+
+    def test_a_grant_belongs_to_the_file_that_creates_the_table(self):
+        grant = "grant select on public.n1 to service_role;"
+        self._all_red([grant + self.TABLE, grant])
+        self.assertEqual(self._found(self.TABLE + grant), [])
+        found = self._found(self.TABLE, grant)
+        self.assertEqual(len(found), 1)
+        self.assertIn("grant on a table this file did not create", found[0])
+
+    def test_any_other_link_to_the_account_table_is_red(self):
+        self._all_red([self.TABLE.replace(self.KEY, key) for key in (
+            "references auth.users (id)", "references auth.users", "references auth.users on delete cascade",
+            "references auth.users (id) on delete set null", "references auth.users (id) on delete set default",
+            "references auth.users (id) on delete restrict", "references auth.users (id) on delete no action",
+            "references auth.users (id) on update cascade", self.KEY + " on update cascade",
+            self.KEY + " on delete restrict", "references auth.users (id) on delete restrict on delete cascade",
+            "references auth.users (id) on update cascade on delete cascade",
+            self.KEY + " deferrable", self.KEY + " initially deferred", self.KEY + " not valid",
+            "references auth.users (id) match full on delete cascade",
+            "references auth.users (email) on delete cascade", "references auth.users (id, email) on delete cascade",
+            "references auth.users () on delete cascade", 'references auth.users ("ID") on delete cascade',
+            "references auth.sessions (id) on delete cascade", "references auth.identities (id) on delete cascade",
+            'references "Auth".users (id) on delete cascade', 'references auth."Users" (id) on delete cascade',
+            "references users (id) on delete cascade", "references public.users (id) on delete cascade",
+            "references auth.users.id on delete cascade", "references auth /* . */ users (id) on delete cascade",
+            "references public.motion_profiles (id) on delete cascade",
+        )])
+        self._all_red([
+            self.TABLE + f"alter table public.n1 add column other uuid {self.KEY};",
+            self.TABLE + f"alter table public.n1 add foreign key (user_id) {self.KEY};",
+            self.TABLE + f"alter table public.motion_profiles add column other uuid {self.KEY};",
+            self.TABLE + "create index on auth.users (email);",
+            self.TABLE + "alter table auth.users enable row level security;",
+        ])
+
+    def test_a_reference_that_could_block_a_deletion_is_red(self):
+        self._all_red([self.KEYED + self.CHILD % f"not null references public.n1 (user_id){action}" for action in (
+            "", " on delete restrict", " on delete no action", " on delete set null", " on update cascade",
+            " on delete cascade on delete restrict", " on delete restrict on delete cascade",
+        )])
+        # A second, harmless key does not excuse the blocking one.
+        self._all_red([
+            self.KEYED + self.CHILD % f"not null {self.KEY} references public.n1 (user_id)",
+            self.KEYED.replace("v int", "v uuid references public.n1 (user_id)"),
+        ], "block an account deletion")
+
+    def test_a_table_that_outlives_the_account_is_red(self):
+        nullable = self.TABLE.replace("not null ", "")
+        self._all_red([
+            self.TABLE.replace(" " + self.KEY, ""),  # an account id without the link
+            "create table public.n1 (id bigint primary key, v int);\n" + self.LOCK + self.REVOKE,
+            nullable,  # a row with a null key belongs to nobody and stays
+            nullable.replace("uuid", "uuid null"),
+            nullable.replace("uuid", "uuid unique"),
+            nullable.replace("uuid", "uuid default null"),
+            nullable.replace("uuid", "uuid check (user_id is not null)"),
+            nullable.replace(self.KEY, "").replace("v int", f"v int, foreign key (user_id) {self.KEY}"),
+            nullable.replace("v int", "v int not null, unique (user_id)"),
+            self.KEYED + self.CHILD % "",  # a second table nobody deletes
+            self.KEYED + self.CHILD % "references public.n1 (user_id) on delete cascade",
+            self.KEYED + self.CHILD.replace("bigint primary key", "uuid primary key")
+            % "not null references public.n2 (id) on delete cascade",  # only on itself
+            self.KEYED.replace("v int", "v int not null, unique (user_id, v)")
+            + (self.CHILD % "not null, w int, foreign key (n1_id, w) references public.n1 on delete cascade"),
+        ], "not deleted with the account")
+
+    def test_a_table_left_open_to_the_apps_is_red(self):
+        self._all_red([
+            self.TABLE.replace(self.REVOKE, ""),
+            self.TABLE.replace(self.REVOKE, "") + "grant select on public.n1 to service_role;",
+            self.KEYED + (self.CHILD % "not null references public.n1 (user_id) on delete cascade").replace(
+                "revoke all on public.n2 from anon, authenticated;", ""
+            ),
+        ], "not server-only")
+        self._all_red([
+            self.TABLE.replace(self.LOCK, ""),
+            self.TABLE.replace("from anon, authenticated", "from anon"),
+            self.TABLE.replace("from anon, authenticated", "from authenticated"),
+            self.TABLE.replace("revoke all", "revoke select"),
+            self.TABLE.replace(self.REVOKE, "-- " + self.REVOKE),
+            self.TABLE.replace(self.REVOKE, "/* " + self.REVOKE + " */"),
+            self.TABLE.replace(self.REVOKE, 'revoke all on public."N1" from anon, authenticated;'),
+        ])
+
+    def test_the_command_ci_runs_applies_the_rule(self):
+        """The whole gate as CI starts it, on a copy of the real migrations plus one file."""
+        real = gate.load_manifest(REPO)
+        for sql, want in ((self.TABLE, 0), (self.TABLE.replace("not null ", ""), 1), (self.TABLE + "grant all on n1 to anon;", 1)):
+            with self.subTest(sql=sql), tempfile.TemporaryDirectory() as tmp:
+                for folder in ("packages", "supabase"):
+                    shutil.copytree(REPO / folder, Path(tmp) / folder, ignore=shutil.ignore_patterns(".dart_tool", "build"))
+                _write(tmp, str(gate.MANIFEST_RELATIVE), json.dumps(real))
+                _write(tmp, "supabase/migrations/20991231000000_m.sql", sql)
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(gate.main(["--root", tmp]), want)
 
 
 class DartTighteningTest(unittest.TestCase):

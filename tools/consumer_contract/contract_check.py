@@ -16,10 +16,14 @@ Core change that lands on main. This gate fails a Core PR when:
      defaults; (ii) ALTER TABLE ... ADD COLUMN, nullable, no default, no
      reference; (iii) CREATE INDEX on plain column names, not unique; (iv) on a
      table created in the same file: ENABLE ROW LEVEL SECURITY and REVOKE ALL
-     FROM anon, authenticated. Every created table must enable row level
-     security. Everything else, and everything not understood, is red; the
-     gate never reads a function body. A deliberate break or a wider rule is
-     an Orchestration decision and a separate PR that carries the baseline.
+     FROM anon, authenticated, and GRANT select/insert/update/delete TO
+     service_role. The one reference out of the file is auth.users (id) ON
+     DELETE CASCADE (O2-081). Every created table must enable row level
+     security, be revoked from anon and authenticated, and be deleted with
+     the account (check_new_tables). Everything else, and everything not
+     understood, is red; the gate never reads a function body. A deliberate
+     break or a wider rule is an Orchestration decision and a separate PR that
+     carries the baseline.
      There is NO in-file escape;
   4. the manifest shrinks: floors for the used names, the baseline listing and
      the server contract live in this file (MIN_*), like EXPECTED_APPS.
@@ -786,8 +790,46 @@ class _Check:
             _literal(reader)
 
 
+ACCOUNT_TABLE = "auth.users"  # cannot collide: a table name of this file never holds a dot
+
+
+class _Created(dict):
+    """Tables of this file -> row level security enabled; plus what O2-081 needs to know about them."""
+
+    def __init__(self):
+        super().__init__()
+        self.account_key = False  # some table hangs on auth.users
+        self.blocking_reference = False  # some reference to a table of this file does not cascade on delete
+        self.revoked = set()  # tables taken away from anon, authenticated
+        self.parents = {}  # table -> tables whose deleted row always takes this table's row with it
+
+    def deleted_with_account(self):
+        """Tables that reach auth.users over cascading references on columns that cannot be null."""
+        reached = {ACCOUNT_TABLE}
+        while True:
+            more = {table for table, parents in self.parents.items() if parents & reached} - reached
+            if not more:
+                return reached - {ACCOUNT_TABLE}
+            reached |= more
+
+
 def _references(reader, created):
-    """`references <table of this file> [(column)] [on delete|update <action>]...`."""
+    """`references <table of this file> [(column)] [on delete|update <action>]...`.
+
+    Returns the table whose deleted row takes the referencing row with it, or None.
+    """
+    if reader.accept_words("auth"):
+        # O2-081: exactly `auth.users (id) on delete cascade`. The account deletion test demands this key
+        # on every motion_* table with a user_id; any other action could block or outlive a deletion.
+        reader.need_op(".")
+        reader.need("users")
+        reader.need_op("(")
+        if reader.group() != [("word", "id")] or not reader.accept_words("on", "delete", "cascade"):
+            raise _Red("a reference to auth other than auth.users (id) on delete cascade")
+        if reader.is_word("on"):
+            raise _Red("a second action on the reference to auth.users")
+        created.account_key = True
+        return ACCOUNT_TABLE
     target = _table_name(reader)
     if target not in created:
         raise _Red("a reference to a table this file did not create")
@@ -796,38 +838,55 @@ def _references(reader, created):
         if len(inner) != 1:
             raise _Red("a reference names one plain column")
         _key(inner[0])
+    actions = {}
     while reader.accept("on"):
+        event = reader.peek()[1]
         reader.need("delete", "update")
-        if not any(reader.accept_words(*action) for action in _ACTIONS):
+        if event in actions:
+            raise _Red("the same reference action twice")
+        actions[event] = next((action for action in _ACTIONS if reader.accept_words(*action)), None)
+        if actions[event] is None:
             raise _Red("a reference action outside cascade/restrict/no action/set null")
+    if actions.get("delete") != ("cascade",):
+        created.blocking_reference = True
+        return None
+    return target
 
 
 def _column_constraints(reader, created, columns):
+    """Returns (the column cannot be null, the tables its references cascade from)."""
+    filled, parents = False, set()
     while not reader.done:
-        if reader.accept_words("not", "null") or reader.accept("null"):
+        if reader.accept_words("not", "null") or reader.accept_words("primary", "key"):
+            filled = True
+        elif reader.accept("null") or reader.accept("unique"):
             continue
-        if reader.accept("default"):
+        elif reader.accept("default"):
             _literal(reader)
-        elif reader.accept_words("primary", "key") or reader.accept("unique"):
-            continue
         elif reader.accept("check"):
             reader.need_op("(")
             _Check(reader.group(), columns).parse()
         elif reader.accept("references"):
-            _references(reader, created)
+            parents.add(_references(reader, created))
         else:
             raise _Red("a column constraint outside not null / default constant / primary key / unique / check / references")
+    return filled, parents - {None}
 
 
 def _table_constraint(reader, created, columns):
+    """Returns (columns this constraint makes not null, foreign key columns, the table they cascade from)."""
+    filled, keyed, parent = set(), set(), None
     if reader.accept("constraint"):
         _key(reader.peek())
         reader.index += 1
-    if reader.accept_words("primary", "key") or reader.accept("unique"):
+    primary = reader.accept_words("primary", "key")
+    if primary or reader.accept("unique"):
         reader.need_op("(")
         for part in _split_tokens(reader.group()):
             if len(part) != 1 or _key(part[0]) not in columns:
                 raise _Red("a key names plain columns of the table")
+            if primary:
+                filled.add(_key(part[0]))
     elif reader.accept("check"):
         reader.need_op("(")
         _Check(reader.group(), columns).parse()
@@ -836,11 +895,13 @@ def _table_constraint(reader, created, columns):
         for part in _split_tokens(reader.group()):
             if len(part) != 1 or _key(part[0]) not in columns:
                 raise _Red("a foreign key names plain columns of the table")
+            keyed.add(_key(part[0]))
         reader.need("references")
-        _references(reader, created)
+        parent = _references(reader, created)
     else:
         raise _Red("a table constraint outside primary key / unique / check / foreign key")
     reader.end()
+    return filled, keyed, parent
 
 
 def _create_table(reader, created, earlier):
@@ -870,14 +931,22 @@ def _create_table(reader, created, earlier):
         if key in columns:
             raise _Red("the same column twice")
         columns.add(key)
-        definitions.append(column_reader)
+        definitions.append((key, column_reader))
         column_reader.index += 1
-    for column_reader in definitions:
+    filled, links = set(), []  # links: (columns of a cascading reference, the table it points to)
+    for key, column_reader in definitions:
         _column_type(column_reader)
-        _column_constraints(column_reader, created, columns)
+        not_null, parents = _column_constraints(column_reader, created, columns)
+        if not_null:
+            filled.add(key)
+        links += [({key}, parent) for parent in parents]
     for part in elements:
         if is_constraint(part):
-            _table_constraint(_Reader(part), created, columns)
+            not_null, keyed, parent = _table_constraint(_Reader(part), created, columns)
+            filled |= not_null
+            if parent:
+                links.append((keyed, parent))
+    created.parents[name] = {parent for keyed, parent in links if keyed <= filled}
 
 
 def _alter_table(reader, created):
@@ -962,6 +1031,25 @@ def _revoke(reader, created):
         raise _Red("revoke from anything but exactly anon, authenticated")
     if name not in created:
         raise _Red("revoke on a table this file did not create")
+    created.revoked.add(name)
+
+
+def _grant(reader, created):
+    """O2-081: select/insert/update/delete on a table of this file, to service_role and nobody else."""
+    while True:
+        if not reader.is_word("select", "insert", "update", "delete"):
+            raise _Red("a grant other than select, insert, update, delete")
+        reader.index += 1
+        if not reader.accept_op(","):
+            break
+    reader.need("on")
+    reader.accept("table")
+    name = _table_name(reader)
+    reader.need("to")
+    reader.need("service_role")
+    reader.end()
+    if name not in created:
+        raise _Red("grant on a table this file did not create")
 
 
 def _judge(tokens, created, earlier):
@@ -981,6 +1069,8 @@ def _judge(tokens, created, earlier):
             _alter_table(reader, created)
         elif reader.accept("revoke"):
             _revoke(reader, created)
+        elif reader.accept("grant"):
+            _grant(reader, created)
         else:
             raise _Red("statement is not one of the four permitted forms")
     except _Red as red:
@@ -990,6 +1080,11 @@ def _judge(tokens, created, earlier):
 
 def _coarse_labels(text, earlier):
     """Labels of what a NEW migration does that the K-1 rule does not permit. ValueError: unreadable."""
+    return _judge_file(text, earlier)[0]
+
+
+def _judge_file(text, earlier):
+    """(labels of `_coarse_labels`, the `_Created` tables of the file). ValueError: unreadable."""
     tokens = _lex(text)
     statements, current = [], []
     for token in tokens:
@@ -1007,7 +1102,7 @@ def _coarse_labels(text, earlier):
         if label not in labels:
             labels.append(label)
 
-    created = {}  # table -> row level security enabled in this file
+    created = _Created()
     for statement in statements:
         reason = _judge(statement, created, earlier)
         if reason:
@@ -1016,10 +1111,12 @@ def _coarse_labels(text, earlier):
             for label in named:
                 add(label)
             add(reason)
+    if created.account_key and created.blocking_reference:
+        add("a reference without on delete cascade in a file that hangs on auth.users (it can block an account deletion)")
     for table, enabled in created.items():
         if not enabled:
             add(f"create table {table} without enable row level security")
-    return labels
+    return labels, created
 
 
 def _stamp(migration):
@@ -1084,11 +1181,47 @@ def check_new_migrations(root, manifest):
     return problems
 
 
+def check_new_tables(root, manifest):
+    """Founder's DECISION 2026-12-22 10:44 (O2-081): a new table is server-only and dies with the account.
+
+    Server only: no accepted statement can give a client role a right, and `revoke all ... from anon,
+    authenticated` takes the platform's default rights away. With the account: a cascading reference
+    on columns that cannot be null leads to auth.users, directly or over tables of the same file.
+    """
+    problems = []
+    earlier = set()
+    for migration in _migrations(root):
+        text = migration.read_text(encoding="utf-8")
+        try:
+            names = {name for _, name in _created_names(_statements(text))}
+            is_new = _stamp(migration) > manifest["migration_baseline"]
+            created = _judge_file(text, frozenset(earlier))[1] if is_new else _Created()
+        except ValueError:
+            continue  # check_new_migrations reports an unreadable new file
+        earlier |= names
+        bound = created.deleted_with_account()
+        for table in created:
+            missing = []
+            if table not in created.revoked:
+                missing.append("not server-only: no `revoke all ... from anon, authenticated`")
+            if table not in bound:
+                missing.append(
+                    "not deleted with the account: no not-null column that references auth.users (id) "
+                    "on delete cascade, directly or over a table of this file"
+                )
+            if missing:
+                problems.append(
+                    f"new migration {migration.name} creates table {table}: {'; '.join(missing)} "
+                    f"({K1_DECISION}; founder's decision of 2026-12-22, docs/85-GERIYE-UYUM-KAPISI.md)"
+                )
+    return problems
+
+
 def _new_migration_problem(name, labels):
     return (
         f"new migration {name} is destructive or not on the allow-list ({'; '.join(labels)}); "
         "only the four K-1 forms pass (create table with RLS / add nullable column / plain index / "
-        "RLS+revoke on a new table; fail-closed). An unrecognised or ambiguous statement, a "
+        "RLS+revoke+service_role grant on a new table; fail-closed). An unrecognised or ambiguous statement, a "
         "deliberate break or a wider list needs an Orchestration decision and a separate PR that "
         f"carries the baseline ({K1_DECISION}; docs/85-GERIYE-UYUM-KAPISI.md)"
     )
@@ -1308,6 +1441,7 @@ def run_all(root, manifest, pins=False):
     problems += check_server_contract(root, manifest)
     problems += check_baseline_migrations(root, manifest)
     problems += check_new_migrations(root, manifest)
+    problems += check_new_tables(root, manifest)
     if pins:
         problems += check_pins(root, manifest)
     return problems
