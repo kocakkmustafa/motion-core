@@ -169,6 +169,14 @@
    "veri_kaybi_riski": "var",
    "veri_kaybi_aciklama": "Uygulaması veri silmez: yalnız yeni, boş tablo ekler. Ama kullanıma açıldıktan sonra tabloyu düşürmek kişilerin eşitlenmiş ilerlemesini kalıcı siler. Hesap silinince satırların silinmesi istenen davranıştır.",
    "uygulamalara_etkisi": "Yok: donuk dört uygulama ve bugünkü uç işlevler tabloyu kullanmaz. Tek okuyan ve yazan, O2-083 uç işlevi olacak. Canlıda auth.users üzerinde kısa bir kilit alır."
+  },
+  {
+   "dosya": "20261222150000_motion_unconsented_accounts.sql",
+   "ne_degisir": "Veli onayı bekleyen hesapların sınıflandırması, salt okur sayımı, koruma kayıtları (uygulama günü, koruma, veliye sorulma günü, bildirim), çalıştırma yetkisi verilmemiş silme işlevleri, altı aydır kullanılmayan hesapların sayımı ve kapalı kaydedilen iki zamanlama. motion_store_age_declaration cihaz onayı getiren kaydı da veliye soruldu diye işaretler. motion_purge_unconsented_accounts(interval) adını ve biçimini korur ama artık hesap silmez; yalnız motion_consent_housekeeping() bakımını yapar.",
+   "geri_alma": "Yeni migration: hatalı işlevi create or replace ile düzelt. motion_purge_unconsented_accounts işlevinin silen eski gövdesini GERİ GETİRME. Veli isteği kaydedilemiyorsa yalnız motion_record_parent_mail_attempt tetikleyicisini kaldır ve varsa mail_attempts işaretini sil (işaret yokken herkes korunur). Tabloları düşürme.",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Migration kendisi satır silmez. Bakım işlevi çağrılınca 30 günden eski cihaz isteklerini, eski sayaç, tuz, liste özeti ve sayımları siler. motion_cleanup_delete_one hesap siler, ama teslimde hiçbir rolün yetkisi yoktur. Koruma tablolarının DROP'u, korunan bir hesabı aday yapabilir.",
+   "uygulamalara_etkisi": "Yalnız sunucu; istemci sözleşmesi değişmez. Onaylanmayan hesap artık 30 gün sonra kendiliğinden silinmez."
   }
  ]
 }

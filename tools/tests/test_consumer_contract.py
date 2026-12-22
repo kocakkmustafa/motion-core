@@ -1932,14 +1932,14 @@ class ReviewFiveRegressionTest(unittest.TestCase):
                 self.assertEqual(len(self._new(_rls_for(sql))), 1, sql)
 
 
-class Taban20Test(unittest.TestCase):
-    """H-27 add-on 2: "baseline N records = N files on main". main has 20 migration files; the baseline lists 20."""
+class Taban22Test(unittest.TestCase):
+    """H-27 add-on 2: "baseline N records = N files on main". main has 22 migration files; the baseline lists 22."""
 
     def test_the_baseline_lists_every_migration_file_up_to_its_stamp_with_its_sha256(self):
         manifest = gate.load_manifest(REPO)
         paths = sorted((REPO / "supabase" / "migrations").glob("*.sql"))
         old = [path for path in paths if path.name.split("_", 1)[0] <= manifest["migration_baseline"]]
-        self.assertEqual(len(old), 20)
+        self.assertEqual(len(old), 22)
         self.assertEqual(sorted(manifest["baseline_migrations"]), [path.name for path in old])
         for path in old:
             self.assertEqual(manifest["baseline_migrations"][path.name], hashlib.sha256(path.read_bytes()).hexdigest())
@@ -2009,14 +2009,15 @@ class Taban20Test(unittest.TestCase):
 
     def test_the_two_merged_migrations_are_in_the_baseline_not_judged_by_the_coarse_rule(self):
         manifest = gate.load_manifest(REPO)
-        for name in ("20261204100000_motion_observations.sql", "20261204120000_motion_consent_device_caps_v2.sql"):
-            self.assertIn(name, manifest["baseline_migrations"])
         # they would be red as NEW files (functions, grants): the decision (K-2) put them into the baseline
-        self.assertTrue(
+        red = "\n".join(
             gate.check_new_migrations(
-                REPO, {**manifest, "migration_baseline": "20261204110000", "baseline_migrations": {}}
+                REPO, {**manifest, "migration_baseline": "20261204090000", "baseline_migrations": {}}
             )
         )
+        for name in ("20261204100000_motion_observations.sql", "20261204120000_motion_consent_device_caps_v2.sql"):
+            self.assertIn(name, manifest["baseline_migrations"])
+            self.assertIn(name, red)
 
     def test_a_shrunk_or_padded_baseline_listing_is_red(self):
         manifest = gate.load_manifest(REPO)
@@ -2426,7 +2427,8 @@ class ReviewSixRegressionTest(unittest.TestCase):
         _core_tree(tmp)
         shutil.rmtree(Path(tmp) / "supabase" / "migrations")
         shutil.copytree(REPO / "supabase" / "migrations", Path(tmp) / "supabase" / "migrations")
-        _write(tmp, "supabase/migrations/20261205000000_new.sql", sql + "\n")
+        # newer than every real file, so that a moved baseline never swallows it
+        _write(tmp, "supabase/migrations/99991231000000_new.sql", sql + "\n")
         return gate.check_new_migrations(Path(tmp), gate.load_manifest(REPO))
 
     # E1: apps import lib/<package>.dart only; a second file in lib/ must not hide a dropped export.
