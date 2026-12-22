@@ -240,6 +240,30 @@ yok, Motion+ satışa açılmıyor).
 - **Teklif açılacaksa önce** dönen kişinin neyle, hangi gerekçeyle ve ne kadar süre
   tanınacağına karar verilir.
 
+### Yeni satın almadan önce yaş kuralı (O2-046)
+
+**Kapalı teslim edildi.** `MOTION_PURCHASE_AGE_RULE` tam olarak `on` değilse yaş kaydı
+okunmaz ve hiçbir yanıt değişmez. Kural: yaşını beyan etmeyen kişi yeni satın alma
+yapmaz. Veli onayı burada aranmaz; satın almayı mağazanın aile onayı karşılar, bizim
+onayımız ortak hesap verisi içindir ve biri ötekinin yerine geçmez.
+
+- **Ödemeden önce:** kuralı kullanan uygulama `motion-check-membership`e
+  `newPurchase: true` ile sorar; yanıt `allowed`, `age_required` ya da `unavailable`.
+  `allowed` dışında ödeme ekranı açılmaz. Soru mağazaya gitmez, üyelik yanıtını beklemez.
+  Uygulamadaki yaş bandı kuralları (yukarıda) yerinde kalır; bu onlara eklenir.
+- **Ödemeden sonra:** sunucuda kaydı olmayan bir alım, yaş beyanı yokken kendiliğinden
+  hakka çevrilmez (409 `purchase_age_required`) ve Google Play'de onaylanmaz. Alım
+  kaybolmaz: beyandan sonra uygulama yeniden gönderince ya da kişi "Satın almaları geri
+  yükle"ye basınca kabul edilir. Play'de üç gün içinde olmazsa parayı Play iade eder; App Store'da
+  iade mağazadan istenir. Kayıt okunamadıysa ret değil, "yeniden dene" (503) döner.
+- **Dokunulmayanlar:** kaydı olan abonelik (yenilenmesi, App Store'da aynı numarayla
+  yeniden başlaması), "Satın almaları geri yükle", biten alım. Yeniden başlayan abonelikte
+  kural, ödemeden önceki sorudur.
+- **Eski sürümler:** geri yükleme işaretini (`restoreRequested`) göndermeyen sürümün
+  yanıtı kural açıkken de aynıdır ve yaş kaydı okunmaz.
+- **Veri:** yeni kayıt yok. Yalnız beyanın olup olmadığına bakılır; doğum ayı ve yılı
+  okunmaz, mağazaya bir şey gönderilmez.
+
 ### Onaylanmamış hesapların temizliği (O2-054)
 
 **Çalışan bir silme yok.** Eski ad `motion_purge_unconsented_accounts(interval)`

@@ -57,6 +57,8 @@ type Purchase = {
   /** Google marks a purchase of a tester with an empty object. */
   test?: boolean;
   trial?: boolean;
+  /** Not acknowledged yet: Play pays the money back after three days. */
+  pending?: boolean;
 };
 
 let live = new Map<string, Account>(); // by session token
@@ -78,6 +80,10 @@ let rowsRead: (() => Promise<void>) | null = null;
 /** Runs once after the next look for the row of a purchase. */
 let rowSeen: (() => Promise<void>) | null = null;
 let deletionFault = false;
+/** Accounts with a stated age. */
+let ages = new Set<string>();
+let ageReads = 0;
+let ageFault = false;
 let unexpected: string[] = [];
 
 function reset() {
@@ -95,9 +101,13 @@ function reset() {
   rowsRead = null;
   rowSeen = null;
   deletionFault = false;
+  ages = new Set();
+  ageReads = 0;
+  ageFault = false;
   unexpected = [];
   // The files of one `deno test` run share the environment: start as deployed.
   Deno.env.delete("MOTION_PLUS_TRIAL_OFFER");
+  Deno.env.delete("MOTION_PURCHASE_AGE_RULE");
 }
 
 async function signUp(): Promise<Account> {
@@ -254,6 +264,18 @@ async function answer(
   if (url.hostname === "www.googleapis.com") {
     return Response.json({ keys: [pushJwk] });
   }
+  if (
+    url.hostname === "androidpublisher.googleapis.com" &&
+    path.endsWith(":acknowledge")
+  ) {
+    const token = decodeURIComponent(path.split("/").pop()!)
+      .slice(0, -":acknowledge".length);
+    if (method !== "POST" || !play.get(token)?.pending) {
+      throw new Error("acknowledge");
+    }
+    play.get(token)!.pending = false;
+    return new Response(null, { status: 204 });
+  }
   if (url.hostname === "androidpublisher.googleapis.com") {
     playLookups++;
     const token = decodeURIComponent(path.split("/").pop()!);
@@ -267,6 +289,9 @@ async function answer(
       ? Response.json({
         subscriptionState: purchase.state,
         ...(purchase.test ? { testPurchase: {} } : {}),
+        ...(purchase.pending
+          ? { acknowledgementState: "ACKNOWLEDGEMENT_STATE_PENDING" }
+          : {}),
         externalAccountIdentifiers: {
           obfuscatedExternalAccountId: purchase.marker,
         },
@@ -310,6 +335,20 @@ async function answer(
   if (path.endsWith("/rpc/motion_marker_account_deleted")) {
     if (body.p_store !== "google") throw new Error("receipt store");
     return Response.json(receipts.has(body.p_marker));
+  }
+  if (path.endsWith("/motion_age_declarations")) {
+    // Only whether there is one: the age itself is never asked for.
+    const asked = url.searchParams.get("user_id") ?? "";
+    if (
+      method !== "GET" || url.searchParams.get("select") !== "user_id" ||
+      !asked.startsWith("eq.")
+    ) throw new Error("age declaration");
+    ageReads++;
+    if (ageFault) {
+      return Response.json({ message: "x" }, { status: 400 });
+    }
+    const userId = asked.slice(3);
+    return Response.json(ages.has(userId) ? [{ user_id: userId }] : []);
   }
   if (path.endsWith("/motion_store_review_access")) {
     const asked = url.searchParams.get("user_id") ?? "";
@@ -1674,4 +1713,323 @@ journey(
     same(ledger.map((row) => row.user_id), [buyer.id], "recorded once");
   },
   "O2-051",
+);
+
+// ------------------------------------------------------------------- O2-046
+// The age rule before a NEW purchase (founder decision 15): without a stated
+// age no new purchase; a stored right and "Restore purchases" are untouched,
+// and a version that does not send the mark is answered as before. Built
+// switched off.
+const AGE_RULE = "MOTION_PURCHASE_AGE_RULE";
+const AGE_NEEDED: Answer = {
+  status: 409,
+  body: { error: "purchase_age_required" },
+};
+
+/** What the app is told before it opens the store's payment sheet. */
+async function mayBuy(account: Account): Promise<unknown> {
+  const seen = await call(
+    membershipHandler,
+    "motion-check-membership",
+    account.token,
+    { appId: "ostinato", newPurchase: true },
+  );
+  same([seen.status, Object.keys(seen.body)], [200, ["newPurchase"]], "asked");
+  return seen.body.newPurchase;
+}
+
+/** A purchase Play still waits to have acknowledged. */
+function buysJustNow(account: Account, productId = PRODUCT): string {
+  const token = buys(account, productId);
+  play.get(token)!.pending = true;
+  return token;
+}
+
+journey(
+  "without a stated age a new purchase gives no right and is not acknowledged; stating it is enough",
+  async () => {
+    Deno.env.set(AGE_RULE, "on");
+    for (const product of [PRODUCT, MOTION_PLUS]) {
+      const buyer = await signUp();
+      same(await mayBuy(buyer), "age_required", `${product}: told before`);
+      const token = buysJustNow(buyer, product);
+      play.get(token)!.trial = product === MOTION_PLUS;
+      const before = [rows.length, ledger.length];
+      same(
+        await sendsPurchase(buyer, token, product, BY_ITSELF),
+        AGE_NEEDED,
+        `${product}: refused`,
+      );
+      same(
+        [rows.length, ledger.length],
+        before,
+        `${product}: nothing is written`,
+      );
+      same(
+        play.get(token)!.pending,
+        true,
+        `${product}: Play can pay it back`,
+      );
+
+      ages.add(buyer.id); // stated; a parent need not have answered
+      same(await mayBuy(buyer), "allowed", `${product}: may buy now`);
+      same(
+        (await sendsPurchase(buyer, token, product, BY_ITSELF)).status,
+        200,
+        `${product}: the same event is accepted`,
+      );
+      same(play.get(token)!.pending, false, `${product}: acknowledged`);
+      same(await isMember(buyer), true, `${product}: a member`);
+    }
+  },
+  "O2-046",
+);
+
+journey(
+  "a stored right stays: repeats, renewals, the refresh and a store push",
+  async () => {
+    const owner = await signUp();
+    const token = buys(owner);
+    await ownerBuys(owner, token); // before the rule was switched on
+    Deno.env.set(AGE_RULE, "on");
+    const renewed = new Date(Date.now() + 37 * DAY).toISOString();
+    play.get(token)!.expiryTime = renewed;
+    const answered = await sendsPurchase(owner, token, PRODUCT, BY_ITSELF);
+    same(
+      [answered.status, answered.body.expiresAt],
+      [200, renewed],
+      "a renewal",
+    );
+    letTimePass();
+    same(await isMember(owner), true, "the refresh");
+    same((await storePush(token)).body.refreshed, 1, "a push");
+    same(rights(), [[owner.id, token, "active"]], "the right is unchanged");
+    // An unanswered rule never costs a stored right either.
+    ageFault = true;
+    same(
+      (await sendsPurchase(owner, token, PRODUCT, BY_ITSELF)).status,
+      200,
+      "the age cannot be read",
+    );
+  },
+  "O2-046",
+);
+
+journey(
+  "Restore stays: the own purchase and that of a deleted account",
+  async () => {
+    Deno.env.set(AGE_RULE, "on");
+    const old = await signUp();
+    const token = buys(old);
+    await deletesAccount(old);
+    const fresh = await signUp();
+    same(
+      (await sendsPurchase(fresh, token, PRODUCT, BUTTON)).status,
+      200,
+      "a deleted account's purchase",
+    );
+    const own = await signUp();
+    same(
+      (await sendsPurchase(own, buys(own), PRODUCT, BUTTON)).status,
+      200,
+      "the own purchase",
+    );
+    same(ageReads, 0, "no age is read");
+  },
+  "O2-046",
+);
+
+journey(
+  "a released version gets the same answers with the rule off and on",
+  async () => {
+    const answers: unknown[] = [];
+    for (const rule of [null, "on"]) {
+      reset();
+      if (rule) Deno.env.set(AGE_RULE, rule);
+      const buyer = await signUp();
+      const token = buysJustNow(buyer);
+      play.get(token)!.expiryTime = "2099-01-01T00:00:00.000Z";
+      const bought = await sendsPurchase(buyer, token); // sends no mark
+      const seen = await call(
+        membershipHandler,
+        "motion-check-membership",
+        buyer.token,
+        { appId: "ostinato" }, // does not ask
+      );
+      same(play.get(token)!.pending, false, `${rule}: acknowledged`);
+      same(ageReads, 0, `${rule}: no age is read`);
+      delete bought.body.userId;
+      delete bought.body.lastVerifiedAt;
+      answers.push([bought, seen]);
+      same(unexpected, [], `${rule}: only known calls`);
+    }
+    same((answers[0] as Answer[])[0].status, 200, "bought");
+    same(answers[1], answers[0], "on");
+  },
+  "O2-046",
+);
+
+journey(
+  "when the rule cannot be checked, a new purchase waits and is not refused",
+  async () => {
+    Deno.env.set(AGE_RULE, "on");
+    const buyer = await signUp();
+    ages.add(buyer.id);
+    const token = buysJustNow(buyer);
+    ageFault = true;
+    same(await mayBuy(buyer), "unavailable", "no verdict");
+    same(
+      await sendsPurchase(buyer, token, PRODUCT, BY_ITSELF),
+      { status: 503, body: { error: "verification_write_failed" } },
+      "try again",
+    );
+    same([rights(), play.get(token)!.pending], [[], true], "still open");
+    ageFault = false;
+    same(
+      (await sendsPurchase(buyer, token, PRODUCT, BY_ITSELF)).status,
+      200,
+      "the next try",
+    );
+  },
+  "O2-046",
+);
+
+journey(
+  "an ended purchase is settled",
+  async () => {
+    Deno.env.set(AGE_RULE, "on");
+    const owner = await signUp();
+    const ended = buys(owner);
+    play.get(ended)!.state = "SUBSCRIPTION_STATE_EXPIRED";
+    play.get(ended)!.expiryTime = new Date(Date.now() - DAY).toISOString();
+    const answered = await sendsPurchase(owner, ended, PRODUCT, BY_ITSELF);
+    same(
+      [answered.status, answered.body.state],
+      [200, "expired"],
+      "an ended purchase gives no right, so it is not held back",
+    );
+  },
+  "O2-046",
+);
+
+journey(
+  "the rule is off unless the setting is exact, and off it reads nothing",
+  async () => {
+    for (const value of [null, "", "off", "true", "1", "ON", " on"]) {
+      reset();
+      if (value !== null) Deno.env.set(AGE_RULE, value);
+      const buyer = await signUp();
+      same(await mayBuy(buyer), "allowed", `"${value}": may buy`);
+      const token = buysJustNow(buyer);
+      same(
+        (await sendsPurchase(buyer, token, PRODUCT, BY_ITSELF)).status,
+        200,
+        `"${value}": bought`,
+      );
+      same(
+        [ageReads, play.get(token)!.pending],
+        [0, false],
+        `"${value}": nothing read, acknowledged`,
+      );
+      same(unexpected, [], `"${value}": only known calls`);
+    }
+  },
+  "O2-046",
+);
+
+journey(
+  "a store reviewer's account is asked like any other",
+  async () => {
+    Deno.env.set(AGE_RULE, "on");
+    const reviewer = await signUp();
+    grants.set(reviewer.id, new Date(Date.now() + DAY).toISOString());
+    same(await mayBuy(reviewer), "age_required", "not stated");
+    const token = testBuys(reviewer);
+    same(
+      await sendsPurchase(reviewer, token, PRODUCT, BY_ITSELF),
+      AGE_NEEDED,
+      "a purchase without it",
+    );
+    ages.add(reviewer.id);
+    same(await mayBuy(reviewer), "allowed", "stated");
+    same(
+      (await sendsPurchase(reviewer, token, PRODUCT, BY_ITSELF)).status,
+      200,
+      "the same purchase",
+    );
+  },
+  "O2-046",
+);
+
+journey(
+  "a stored purchase Play still waits for is accepted, and the refresh acknowledges it",
+  async () => {
+    const owner = await signUp();
+    const token = buys(owner);
+    await ownerBuys(owner, token);
+    play.get(token)!.pending = true; // the first acknowledgement got lost
+    Deno.env.set(AGE_RULE, "on");
+    same(
+      (await sendsPurchase(owner, token, PRODUCT, BY_ITSELF)).status,
+      200,
+      "accepted",
+    );
+    letTimePass();
+    same(await isMember(owner), true, "a member");
+    same(play.get(token)!.pending, false, "acknowledged");
+  },
+  "O2-046",
+);
+
+journey(
+  "with the rule on, the other refusals keep their answer and their order",
+  async () => {
+    Deno.env.set(AGE_RULE, "on");
+    const owner = await signUp(); // no age stated anywhere here
+    const other = await signUp();
+    const token = buys(owner);
+    same(
+      await sendsPurchase(other, token, PRODUCT, BY_ITSELF),
+      NOT_VERIFIED,
+      "a living buyer's purchase without a row",
+    );
+    same((await sendsPurchase(owner, token)).status, 200, "a released version");
+    same(
+      await sendsPurchase(other, token, PRODUCT, BY_ITSELF),
+      CONFLICT,
+      "another person's stored purchase",
+    );
+    same(
+      await sendsPurchase(other, testBuys(other), PRODUCT, BY_ITSELF),
+      NOT_VERIFIED,
+      "a test purchase without a review grant",
+    );
+    const gone = await signUp();
+    const left = buys(gone);
+    await deletesAccount(gone);
+    same(
+      await sendsPurchase(other, left, PRODUCT, BY_ITSELF),
+      RESTORE_NEEDED,
+      "a deleted account's purchase",
+    );
+  },
+  "O2-046",
+);
+
+journey(
+  "the question before a purchase does not wait for a store or another purchase",
+  async () => {
+    const buyer = await signUp();
+    const old = buys(buyer);
+    await ownerBuys(buyer, old);
+    letTimePass();
+    play.get(old)!.state = "SUBSCRIPTION_STATE_NEW_AND_UNKNOWN";
+    playLookups = 0;
+    same(await mayBuy(buyer), "allowed", "rule off");
+    Deno.env.set(AGE_RULE, "on");
+    ages.add(buyer.id);
+    same(await mayBuy(buyer), "allowed", "rule on");
+    same(playLookups, 0, "the store is not asked");
+  },
+  "O2-046",
 );
