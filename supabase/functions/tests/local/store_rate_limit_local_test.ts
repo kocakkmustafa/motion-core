@@ -414,7 +414,7 @@ Deno.test("O2-047 local: 15 concurrent delete-account calls ask Auth exactly 5 t
   }
 });
 
-Deno.test("O2-047 local: when the quota function fails in the database all four endpoints go on, count nothing and log one data-free line", async () => {
+Deno.test("O2-047 local: when the quota function fails in the database all four endpoints go on, count nothing and write one data-free error line", async () => {
   const user = await createTestUser(env);
   guard.stub(PLAY_HOST, () => new Response(null, { status: 404 }));
   const logged: string[] = [];

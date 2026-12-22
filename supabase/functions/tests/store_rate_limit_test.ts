@@ -1171,8 +1171,8 @@ Deno.test("OST-199: a body stream that breaks answers 400 invalid_request on del
 // answer, no connection. A call that never answers is not covered. Pinned here:
 //   * the quota store alone never decides: all four endpoints go on (fail-open)
 //     and give their normal answer;
-//   * the steps after it: the refusal each endpoint answers today when that
-//     step fails, and that the call stops there;
+//   * the steps after it: the answer each endpoint gives today when that step
+//     fails;
 //   * the failing step's own message is full of private values here, and none
 //     of them reaches an error answer or a log line.
 type Step =

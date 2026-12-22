@@ -28,14 +28,14 @@ Sınırlayıcı tek başına bozulursa dört uç da normal yanıtını verir. So
 
 | Uç | Kota (10 dk) | Yalnız sınırlayıcı bozuk | Bütün tablo ve RPC çağrıları hata veriyor, Auth ayakta | Auth hata veriyor | Mağaza hata veriyor |
 |---|---|---|---|---|---|
-| `check-membership` | 90 | normal yanıt | 503 `membership_unavailable`, mağazaya sorulmaz | 503 `server_unavailable` | sorulan uygulamanın ya da Motion+'ın satırı doğrulanamadıysa ve `active` başka satırdan doğru olmuyorsa, ya da iptal edilmemiş satırların hiçbiri doğrulanamadıysa 503 `store_unavailable`; yoksa 200 |
+| `check-membership` | 90 | normal yanıt | 503 `membership_unavailable`, mağazaya sorulmaz | 503 `server_unavailable` | sorulan uygulamanın ya da Motion+'ın satırı doğrulanamadıysa ve `active` başka satırdan doğru olmuyorsa, ya da iptal edilmemiş satırların (en az bir tane varsa) hiçbiri doğrulanamadıysa 503 `store_unavailable`; yoksa 200 |
 | `verify-purchase` | 30 | normal yanıt | mağaza satın almayı doğruladıysa 503 `verification_write_failed`, yazma yok, yeniden denenebilir; doğrulamadıysa 403 `purchase_not_verified` | 401 `unauthorized` | 503 `store_unavailable` |
 | `offer-eligibility` | 30 | normal yanıt | 503 `server_unavailable`, imza yok | 401 `unauthorized` | mağazaya sormaz |
 | `delete-account` | 5 | normal yanıt | silme sürer (silmeyi Auth yapar) | 401 `unauthorized`; silme adımında hata: 500 `deletion_failed`, makbuz yok, deneme kotadan düşer | mağazaya sormaz |
 
 Auth da aynı Postgres'i kullanır: veritabanının kendisi tümden durursa beklenen, Auth sütunundaki yanıtlardır (çıkarım, denenmedi). 503 ya da bağlantı hatasında veritabanı istemcisi okumayı 1, 2 ve 4 saniye sonra yineler; yanıt yaklaşık 7 saniye gecikir.
 
-Hata yanıtları yalnız sabit `error` kodunu taşır; kimlik, e-posta, belirteç, satın alma belirteci ve ayar adı ne yanıta ne günlüğe girer. `active` yalnız mağazanın doğruladığı ya da taze satırdan gelir; `anyActive`, mağazaya sorulamayan başka bir satırın son kayıtlı durumunu da sayar (bilinçli). Deneme defteri okunamazsa `check-membership` yanıtı sürer, `motionPlusTrialAvailable` `false` olur.
+Hata yanıtları yalnız sabit `error` kodunu taşır; kimlik, e-posta, belirteç, satın alma belirteci ve ayar adı ne yanıta ne günlüğe girer. Mağaza inceleme hesabı izni dışında `active` yalnız mağazanın doğruladığı ya da taze satırdan gelir; `anyActive`, mağazaya sorulamayan başka bir satırın son kayıtlı durumunu da sayar (bilinçli). Deneme defteri okunamazsa `check-membership` yanıtı sürer, `motionPlusTrialAvailable` `false` olur.
 
 Kapsam dışı: iki uç (`motion-observe`, `motion-parental-consent`) bu işlevi çağırmaz ve bu satırı yazmaz; sınırları kendi veritabanı çağrılarındadır ve o çağrı hata verdiğinde istek sürmez.
 - `motion-observe` kimliksizdir: `motion-observe/index.ts:65-72` ve `_shared/motion_observation.ts:244-247` (yanıt 503, gözlem kaydedilmez, ayrı bir `motion_observation_failed` satırı yazılır).
