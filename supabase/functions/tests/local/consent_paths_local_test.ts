@@ -243,9 +243,8 @@ for (const n of [5, 20]) {
       const rows = await get(`${DEVICES}?device_token_digest=eq.${digest}`);
       assertEquals(rows.length, 1, "rows");
       assertEquals(rows[0].status, "pending", "status");
-      for (
-        const key of [globalKey(), `d:${digest}`, `p:${await sha256(parent)}`]
-      ) {
+      const parentKey = `p:${await parentDigest(env.serviceKey, parent)}`;
+      for (const key of [globalKey(), `d:${digest}`, parentKey]) {
         assertEquals(await count(key), 1, `counter ${key.slice(0, 2)}`);
       }
     } finally {
