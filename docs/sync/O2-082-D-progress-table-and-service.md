@@ -1,6 +1,6 @@
 # O2-082 and O2-083: progress table and write service (design)
 
-Status: design, 2026-12-22. Nothing here is built, merged or live. No migration, function or test comes with this note.
+Status: design of 2026-12-22. O2-082 (the table) is built, see section 0; O2-083 (the service) is not. Nothing here is live.
 Base: core `main` at `3ed2312`. O2-082 can start when the `docs/85` rule of O2-081 is merged; O2-083 starts after O2-082.
 Paths without a prefix are in this repo. `app:` means the Ostinato app repo, `main` at `9735e83a`.
 
