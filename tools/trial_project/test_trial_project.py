@@ -1,0 +1,344 @@
+"""Offline tests of the trial-project kit: made-up refs, a made-up provider."""
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import re
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import people  # noqa: E402
+import source  # noqa: E402
+import target  # noqa: E402
+import trial_project as kit  # noqa: E402
+from fake_provider import DatabaseError, FakeProvider  # noqa: E402
+
+TRIAL, LIVE, OTHER = "a" * 20, "b" * 20, "c" * 20
+PASSWORD = "x" * 16
+
+
+class Database:
+    """Knows just enough of the kit's questions to follow an installation."""
+
+    def __init__(self) -> None:
+        self.state = {"has_history": False, "relations": 0, "functions": 0, "foreign_objects": 0,
+                      "made_up_accounts": 0, "other_accounts": 0, "has_cron": 0}
+        self.applied: list[dict] = []
+        self.lines = ["relation|public.motion_x|kind=r", "schema|public|owner=someone",
+                      "acl|function public.motion_x()|postgres=X/postgres",
+                      "trigger|auth.users.motion_t|EXECUTE FUNCTION public.motion_x()"]
+        self.jobs: list[dict] = []
+        self.executed: list[str] = []
+        self.fail_on = ""
+
+    def __call__(self, sql: str) -> list[dict]:
+        if sql.startswith("begin;"):
+            if self.fail_on and self.fail_on in sql:
+                raise DatabaseError(f"syntax error near {sql[-300:]}")
+            self.executed.append(sql)
+            for m in source.migrations():
+                if f"{kit.quoted(m.version)}, {kit.quoted(m.name)}, array[" in sql:
+                    self.applied.append({"version": m.version, "name": m.name, "md5": m.md5})
+            if "delete from auth.users;" in sql:
+                self.applied = []
+            self.state["has_history"] = True
+            return []
+        if "from cron.job" in sql:
+            return self.jobs
+        if "as foreign_objects" in sql:
+            return [self.state]
+        if "schema_migrations order by" in sql:
+            return self.applied
+        return [{"l": line} for line in self.lines]
+
+
+class KitTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db = Database()
+        self.provider = FakeProvider(TRIAL, self.db)
+        self.provider.__enter__()
+        self.addCleanup(self.provider.__exit__)
+        self.env = {target.TARGET_ENV: TRIAL, target.EXPECTED_ENV: TRIAL,
+                    target.FORBIDDEN_ENV: LIVE, target.API_ENV: self.provider.base,
+                    people.PASSWORD_ENV: PASSWORD}
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.list = str(Path(folder.name) / "list.txt")
+        self.run_kit("list", "--out", self.list)
+        self.provider.log.clear()
+
+    def run_kit(self, *args: str, **changes: str | None) -> tuple[int, str]:
+        env = {k: v for k, v in {**self.env, **changes}.items() if v is not None}
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = kit.main(list(args))
+        return code, out.getvalue()
+
+    WRITING = [("install", "--list", "LIST"), ("seed", "O2-090"), ("unseed",),
+               ("setting", "MOTION_OBSERVE_MODE", "all"), ("empty", "--yes")]
+
+    def each_write(self):
+        for args in self.WRITING:
+            yield [self.list if a == "LIST" else a for a in args]
+
+    # ---------------------------------------------------------- the target
+    def test_a_wrong_or_missing_ref_is_refused_before_any_request(self) -> None:
+        cases = [
+            ("REF is the forbidden", {target.TARGET_ENV: LIVE}),
+            ("REF is the forbidden", {target.TARGET_ENV: LIVE, target.EXPECTED_ENV: LIVE}),
+            ("EXPECTED_REF is the forbidden", {target.EXPECTED_ENV: LIVE}),
+            ("not the expected project", {target.TARGET_ENV: OTHER}),
+            ("TRIAL_REF is missing", {target.TARGET_ENV: None}),
+            ("EXPECTED_REF is missing", {target.EXPECTED_ENV: None}),
+            ("FORBIDDEN_REF is missing", {target.FORBIDDEN_ENV: None}),
+            ("TRIAL_REF is missing", {target.TARGET_ENV: ""}),
+            ("not a project ref", {target.TARGET_ENV: TRIAL + "/../" + LIVE}),
+            ("not a project ref", {target.TARGET_ENV: TRIAL + "\n"}),
+        ]
+        for reason, changes in cases:
+            for args in self.each_write():
+                with self.subTest(reason, changes=changes, command=args[0]):
+                    code, out = self.run_kit(*args, **changes)
+                    self.assertEqual(code, 2, out)
+                    self.assertIn(reason, out)
+                    self.assertEqual(self.provider.log, [])
+                    self.assertNotIn(LIVE, out)
+
+    def test_a_token_that_reaches_another_project_is_refused(self) -> None:
+        mine = {"id": TRIAL, "ref": TRIAL, "status": "ACTIVE_HEALTHY"}
+        cases = {
+            "the live one too": [mine, {"id": LIVE, "ref": LIVE}],
+            "only another": [{"id": OTHER, "ref": OTHER}],
+            "only the older name differs": [{**mine, "id": LIVE}],
+            "none": [], "no list": {"projects": [mine]}, "no name": [mine, {}],
+            "twice": [mine, mine], "asleep": [{**mine, "status": "INACTIVE"}],
+        }
+        for title, projects in cases.items():
+            self.provider.projects = projects
+            for args in self.each_write():
+                with self.subTest(title, command=args[0]):
+                    self.provider.log.clear()
+                    code, out = self.run_kit(*args)
+                    self.assertEqual(code, 2, out)
+                    self.assertEqual(self.provider.writes(), [])
+                    self.assertNotIn(LIVE, out)
+
+    def test_a_list_that_cannot_be_read_is_refused(self) -> None:
+        for status in (302, 401, 403, 500):
+            with self.subTest(status):
+                self.provider.projects_status = status
+                self.provider.log.clear()
+                code, _ = self.run_kit("install", "--list", self.list)
+                self.assertEqual(code, 2)
+                self.assertEqual(self.provider.log, [("GET", "/v1/projects")])
+
+    def test_the_target_is_proven_again_before_every_write(self) -> None:
+        self.assertEqual(self.run_kit("install", "--list", self.list)[0], 0)
+        log = self.provider.log
+        writes = [n for n, (method, path) in enumerate(log) if method != "GET"]
+        proven = [n for n in writes if log[n - 1] == ("GET", "/v1/projects")]
+        questions = [n for n in writes if n not in proven]
+        # What is not proven directly before is a question of the kit (SELECT).
+        self.assertTrue(all(log[n][1].endswith("/database/query") for n in questions))
+        # Default rights, migrations, functions, sign-in settings; and the first
+        # question of the installation and of the read-back.
+        self.assertEqual(len(proven), 1 + len(source.migrations()) + len(source.functions()) + 1 + 2)
+
+    def test_a_token_that_grows_during_the_run_stops_it(self) -> None:
+        def grow(method: str, path: str) -> None:
+            if len(self.db.executed) == 3:
+                self.provider.projects = [{"ref": TRIAL, "status": "ACTIVE_HEALTHY"}, {"ref": LIVE}]
+        self.provider.after_request = grow
+        code, out = self.run_kit("install", "--list", self.list)
+        self.assertEqual(code, 2, out)
+        self.assertEqual(len(self.db.executed), 3)
+
+    # ----------------------------------------------------------- the token
+    def test_the_token_is_read_only_for_the_right_target(self) -> None:
+        ask = mock.Mock(return_value="t" * 30)
+        env = {k: v for k, v in self.env.items() if k != target.API_ENV}
+        for changes in ({target.TARGET_ENV: LIVE}, {target.EXPECTED_ENV: ""}):
+            with self.assertRaises(target.Refusal):
+                target.Api.from_environment({**env, **changes}, ask)
+        ask.assert_not_called()
+        target.Api.from_environment(self.env, ask)  # this machine: no keychain
+        ask.assert_not_called()
+        self.assertEqual(target.Api.from_environment(env, ask)._base, target.PROVIDER)
+        ask.assert_called_once()
+
+    def test_only_this_machine_can_stand_in_for_the_provider(self) -> None:
+        for base in ("https://example.com", "http://127.0.0.1:80@example.com", "http://localhost:80",
+                     "http://127.0.0.1:80/x", "http://127.0.0.1.example.com:80"):
+            with self.subTest(base), self.assertRaises(target.Refusal):
+                target.read_base({target.API_ENV: base})
+
+    def test_a_missing_or_wide_token_is_refused_and_never_shown(self) -> None:
+        def keychain(code: int, out: bytes):
+            return lambda *a, **k: types.SimpleNamespace(returncode=code, stdout=out)
+        wide = b"sbp_" + b"0" * 40
+        for code, out in ((44, b""), (0, b"\n"), (0, wide), (0, b"sbp_fc" + b"x" * 20 + b"\nmore")):
+            with self.subTest(out), self.assertRaises(target.Refusal) as caught:
+                target.keychain_token(keychain(code, out))
+            self.assertNotIn("0" * 40, str(caught.exception))
+        self.assertEqual(target.keychain_token(keychain(0, b"sbp_fc" + b"x" * 20 + b"\n")),
+                         "sbp_fc" + "x" * 20)
+
+    # -------------------------------------------------------- installation
+    def test_install_then_readback_then_empty(self) -> None:
+        code, out = self.run_kit("install", "--list", self.list)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([a["version"] for a in self.db.applied],
+                         [m.version for m in source.migrations()])
+        self.assertEqual(set(self.provider.functions), {f.slug for f in source.functions()})
+        self.assertEqual(self.provider.secrets, {})
+        code, out = self.run_kit("install", "--list", self.list)  # again: nothing twice
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.db.applied), len(source.migrations()))
+        self.provider.secrets["MOTION_SMTP_PASSWORD"] = "entered"
+        code, out = self.run_kit("empty")
+        self.assertEqual((code, len(self.provider.functions)), (0, len(source.functions())), out)
+        code, out = self.run_kit("empty", "--yes")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.provider.functions, self.provider.secrets, self.db.applied), ({}, {}, []))
+
+    def test_install_refuses_a_project_it_did_not_fill(self) -> None:
+        for change in ({"foreign_objects": 1}, {"relations": 3}, {"other_accounts": 1}):
+            with self.subTest(change), mock.patch.dict(self.db.state, change):
+                self.assertEqual(self.run_kit("install", "--list", self.list)[0], 2)
+                self.assertEqual(self.db.executed, [])
+
+    def test_install_refuses_a_changed_or_later_filled_history(self) -> None:
+        good = [{"version": m.version, "name": m.name, "md5": m.md5} for m in source.migrations()]
+        for applied in ([{**good[0], "md5": "0" * 32}], good[1:2]):
+            self.db.applied, self.db.state["has_history"] = applied, True
+            self.assertEqual(self.run_kit("install", "--list", self.list)[0], 2)
+            self.assertEqual(self.db.executed, [])
+
+    def test_a_list_of_other_migrations_is_refused(self) -> None:
+        text = Path(self.list).read_text()
+        for wrong in (text.replace(text[25:35], "0" * 10), text.splitlines()[0], "x"):
+            Path(self.list).write_text(wrong)
+            self.assertEqual(self.run_kit("install", "--list", self.list)[0], 2)
+        self.assertEqual(self.provider.log, [])
+
+    def test_readback_is_red_for_every_kind_of_difference(self) -> None:
+        self.run_kit("install", "--list", self.list)
+        self.assertEqual(self.run_kit("readback", "--list", self.list)[0], 0)
+        slug = "motion-delete-account"
+
+        def red(word: str) -> None:
+            code, out = self.run_kit("readback", "--list", self.list)
+            self.assertEqual(code, 1, word)
+            self.assertIn(word, out)
+        with mock.patch.object(self.db, "lines", self.db.lines + ["acl|function public.m()|anon=X/p"]):
+            red("schema: not expected: acl")
+        with mock.patch.object(self.db, "lines", self.db.lines[1:]):
+            red("schema: missing: relation")
+        with mock.patch.object(self.db, "applied", self.db.applied[:-1]):
+            red("migration: missing")
+        with mock.patch.dict(self.provider.functions[slug], {"verify_jwt": False}):
+            red("function: not expected")
+        with mock.patch.dict(self.provider.secrets, {"MOTION_OBSERVE_MODE": "all"}):
+            red("switch: is on: MOTION_OBSERVE_MODE")
+        with mock.patch.dict(self.provider.secrets, {"MOTION_NEW_THING": "1"}):
+            red("not listed in settings.v1.json: MOTION_NEW_THING")
+        with mock.patch.dict(self.provider.auth, {"uri_allow_list": "x://y"}):
+            red("sign-in setting differs: uri_allow_list")
+        with mock.patch.dict(self.db.state, {"has_cron": 1}), \
+                mock.patch.object(self.db, "jobs", [{"jobname": "motion-x"}]):
+            red("schedule: is running: motion-x")
+
+    def test_a_failed_migration_stops_the_installation(self) -> None:
+        self.db.fail_on = f"'{source.migrations()[4].version}'"
+        code, out = self.run_kit("install", "--list", self.list)
+        self.assertEqual(code, 1, out)
+        self.assertEqual(len(self.db.applied), 4)
+        self.assertEqual(self.provider.functions, {})
+
+    def test_empty_stops_at_anything_that_is_not_ours(self) -> None:
+        self.run_kit("install", "--list", self.list)
+        self.provider.log.clear()
+        for change in ({"foreign_objects": 1}, {"other_accounts": 2}):
+            with self.subTest(change), mock.patch.dict(self.db.state, change):
+                self.assertEqual(self.run_kit("empty", "--yes")[0], 2)
+        with mock.patch.dict(self.provider.functions, {"other": {"slug": "other"}}):
+            self.assertEqual(self.run_kit("empty", "--yes")[0], 2)
+        self.assertEqual([w for w in self.provider.writes() if w[0] == "DELETE"], [])
+
+    # ------------------------------------------------------------ settings
+    def test_settings(self) -> None:
+        for args, code in ((("MOTION_SMTP_PASSWORD", "x"), 2), (("MOTION_NEW_THING", "x"), 2),
+                           (("MOTION_OBSERVE_MODE", "maybe"), 2), (("MOTION_OBSERVE_MODE", "all"), 0)):
+            self.assertEqual(self.run_kit("setting", *args)[0], code, args)
+        self.assertEqual(self.provider.secrets, {"MOTION_OBSERVE_MODE": "all"})
+        self.run_kit("setting", "MOTION_OBSERVE_MODE", "off")
+        self.assertEqual(self.provider.secrets, {})
+
+    # ------------------------------------------------------------ accounts
+    def test_accounts_are_made_up_and_the_password_is_not_shown(self) -> None:
+        sql = people.seed(list(people.GROUPS), PASSWORD, 3)
+        self.assertEqual(set(re.findall(r"@([A-Za-z0-9.-]+)", sql)), {people.DOMAIN})
+        ids = re.findall(r"'([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f-]+)'", sql)
+        self.assertTrue(ids and all(i.startswith("0a220000-") for i in ids))
+        self.db.fail_on = "made_up_password"
+        code, out = self.run_kit("seed", "O2-090")
+        self.assertEqual(code, 1)
+        self.assertNotIn(PASSWORD, out)
+        for changes in ({people.PASSWORD_ENV: None}, {people.PASSWORD_ENV: "short"},
+                        {people.PASSWORD_ENV: "x" * 12 + "'"}):
+            self.assertEqual(self.run_kit("seed", "O2-090", **changes)[0], 2)
+        self.assertEqual(self.run_kit("seed", "O2-999")[0], 2)
+        self.assertEqual(self.run_kit("seed", "O2-102", "--load-people", "0")[0], 2)
+
+    # ---------------------------------------------------------- the source
+    def tree(self) -> Path:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        for name in ("supabase/migrations", "supabase/functions/_shared", "supabase/functions/motion-new"):
+            (root / name).mkdir(parents=True)
+        (root / "supabase/config.toml").write_text("[functions.motion-new]\nverify_jwt = false\n")
+        (root / "supabase/migrations/20270101000000_new.sql").write_text("select 1;")
+        (root / "supabase/functions/_shared/b.ts").write_text('import x from "./c.json" with {type:"json"};')
+        (root / "supabase/functions/_shared/c.json").write_text("{}")
+        (root / "supabase/functions/motion-new/index.ts").write_text(
+            'import {\n  a,\n} from "../_shared/b.ts";\nDeno.env.get("MOTION_BRAND_NEW");')
+        return root
+
+    def test_new_files_are_taken_without_a_change(self) -> None:
+        root = self.tree()
+        self.assertEqual([m.name for m in source.migrations(root)], ["new"])
+        new, = source.functions(root)
+        self.assertFalse(new.verify_jwt)
+        self.assertEqual(sorted(Path(f).name for f in new.files), ["b.ts", "c.json", "index.ts"])
+        self.assertEqual(source.unlisted_settings([new]), ["MOTION_BRAND_NEW"])
+
+    def test_files_that_cannot_be_installed_safely_are_refused(self) -> None:
+        root = self.tree()
+        folder = root / "supabase/migrations"
+        for name, text in (("20270101000000_twice.sql", ""), ("later.sql", ""),
+                           ("20270102000000_own.sql", "select 1;\nCOMMIT;\nselect 2;")):
+            (folder / name).write_text(text)
+            with self.subTest(name), self.assertRaises(target.Refusal):
+                source.migrations(root)
+            (folder / name).unlink()
+        (root / "supabase/functions/_shared/b.ts").unlink()
+        with self.assertRaises(target.Refusal):
+            source.functions(root)
+
+    def test_no_project_id_stands_in_the_kit(self) -> None:
+        for path in [*HERE.glob("*.py"), *HERE.glob("*.json"), *source.ROOT.glob("docs/93-*")]:
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(re.findall(r"(?<![a-z_])[a-z]{20}(?![a-z_])", text), [], path.name)
+
+
+if __name__ == "__main__":
+    unittest.main()

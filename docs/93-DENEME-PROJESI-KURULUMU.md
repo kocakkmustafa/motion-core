@@ -1,0 +1,31 @@
+# Trial project: installing, trying, emptying (O2-022)
+
+Tool: `tools/trial_project/trial_project.py` (Python 3.11 or newer, standard library only). It puts the Motion server into an empty hosted project that holds made-up data only, and empties it again. It is not a way to deploy the live project.
+
+## What it needs
+- `MOTION_TRIAL_REF` (where to), `MOTION_TRIAL_EXPECTED_REF` (the only allowed project), `MOTION_TRIAL_FORBIDDEN_REF` (the live one). No project id stands in this repository.
+- An access token of the provider that is limited to this one project, in the Mac's keychain. The founder makes it and enters it himself. The kit reads it into its own process, never prints or stores it, and accepts only the limited kind (`sbp_fc…`).
+- Permissions of the token: Projects (account-wide) read, which lists only the projects the token can reach; Database, Edge Functions, Edge function secrets and Auth config read and write. Nothing else is used.
+
+## When it refuses (exit code 2, nothing written by that step)
+- a ref is missing, malformed, the live one, or not the expected one: before any request and before the keychain is read;
+- the token is missing or of the wide kind; the list of projects cannot be read, is empty, or names any other project; the project is not running. This is asked again **before every write**, so a token that is widened later stops the run;
+- the project holds tables, functions or accounts that the kit did not put there, or a history that is not the beginning of this tree's migrations.
+
+## Order
+1. `python3 tools/trial_project/local_run.py --out-dir <new folder>`: the whole kit on the local stack. It writes `schema-list.txt`, the list of all tables, columns, functions, rights and triggers, from an installation made by the Supabase CLI. The list belongs to exactly these migrations; with others the kit refuses it.
+2. `trial_project.py plan` and `check`: what would go in, where, and what is there now.
+3. `trial_project.py install --list <folder>/schema-list.txt`: narrow default rights, all migrations by version (each one a transaction together with its line in the history), all functions with exactly the files they import, the sign-in settings of `supabase/config.toml`; then the read-back. A stopped installation goes on where it stopped when it is started again.
+4. `trial_project.py seed O2-045 …`, `unseed`. The accounts are made up, under `trial.example.com`; the password comes from `MOTION_TRIAL_ACCOUNT_PASSWORD`. `O2-102` makes 1,000 (`--load-people N`).
+5. `trial_project.py setting NAME VALUE`, `setting NAME off`: a switch for a test. Secrets are refused here; a person enters them in the provider's panel.
+6. `trial_project.py empty`, then `empty --yes`: the way back. It takes away functions, all `MOTION_*` settings with the entered secrets, tables, database functions, schedules and accounts. Accounts that the kit did not make up stop it until their number is named.
+
+New migrations and functions need no change in the kit: it reads the folders. A new setting that `settings.v1.json` does not know is named by `plan`, stays unset, and makes the read-back red if somebody sets it.
+
+## Read-back
+Compared: versions and text of the migrations; the lines of the list; deployed functions with their gateway session check; names of the settings (every switch must be missing, which is its off state); running schedules (none); the sign-in settings. Not compared: the text of a deployed function, the provider's own schemas and default rights, extensions. Secrets are shown by name only.
+
+## Not shown by the local run
+- The provider's real interface: its answers are made up after its published description (read 2026-12-23). The first `check` and `install` show whether they hold; a difference stops the kit.
+- Emptying does not clear the provider's own logs, and leaves the default rights for new tables narrow. Deleting the project does both.
+- The free plan's limits. The kit makes nothing that costs money; the load run of `O2-102` looks at the limits first.
