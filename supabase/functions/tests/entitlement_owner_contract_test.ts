@@ -15,6 +15,9 @@
 // local/restore_after_deletion_local_test.ts; here they are only steps of a
 // journey. Only Google purchases: an Apple answer is signed by Apple, so whole
 // journeys through the handlers need the store sandbox.
+//
+// O2-048 (OST-084) uses the same project: a test purchase counts only for an
+// account with a running review grant, and never longer than the grant.
 import { fixtureGoogleServiceAccount, loadHandler } from "./local/support.ts";
 
 const DAY = 24 * 3600 * 1000;
@@ -51,12 +54,19 @@ type Purchase = {
   productId: string;
   state: string;
   expiryTime: string;
+  /** Google marks a purchase of a tester with an empty object. */
+  test?: boolean;
+  trial?: boolean;
 };
 
 let live = new Map<string, Account>(); // by session token
 let receipts = new Set<string>();
 let rows: Row[] = [];
 let ledger: Row[] = [];
+/** Server-issued review grants: account id -> end. */
+let grants = new Map<string, string>();
+let grantReads = 0;
+let grantFault = false;
 /** What Google Play answers per purchase token; no entry = 404. */
 let play = new Map<string, Purchase>();
 let playLookups = 0;
@@ -70,6 +80,9 @@ function reset() {
   receipts = new Set();
   rows = [];
   ledger = [];
+  grants = new Map();
+  grantReads = 0;
+  grantFault = false;
   play = new Map();
   playLookups = 0;
   meanwhile = null;
@@ -228,13 +241,17 @@ async function answer(
     const response = purchase
       ? Response.json({
         subscriptionState: purchase.state,
+        ...(purchase.test ? { testPurchase: {} } : {}),
         externalAccountIdentifiers: {
           obfuscatedExternalAccountId: purchase.marker,
         },
         lineItems: [{
           productId: purchase.productId,
           expiryTime: purchase.expiryTime,
-          offerDetails: { basePlanId: "monthly" },
+          offerDetails: {
+            basePlanId: "monthly",
+            ...(purchase.trial ? { offerTags: ["motion-plus-trial"] } : {}),
+          },
         }],
       })
       : new Response(null, { status: 404 });
@@ -266,10 +283,26 @@ async function answer(
     if (body.p_store !== "google") throw new Error("receipt store");
     return Response.json(receipts.has(body.p_marker));
   }
-  if (path.endsWith("/motion_store_review_access")) return Response.json([]);
+  if (path.endsWith("/motion_store_review_access")) {
+    const asked = url.searchParams.get("user_id") ?? "";
+    if (method !== "GET" || !asked.startsWith("eq.")) {
+      throw new Error("review access");
+    }
+    grantReads++;
+    if (grantFault) return Response.json({ message: "x" }, { status: 400 });
+    const userId = asked.slice(3);
+    const end = grants.get(userId);
+    return Response.json(
+      end
+        ? [{ user_id: userId, purpose: "store_review", expires_at: end }]
+        : [],
+    );
+  }
   if (path.endsWith("/motion_trial_ledger")) {
     if (method === "GET") return Response.json(ledger.filter(filterOf(url)));
-    throw new Error("no trial purchase is used here");
+    if (method !== "POST") throw new Error("ledger");
+    ledger.push(body);
+    return new Response(null, { status: 201 });
   }
   if (path.endsWith("/motion_entitlements")) {
     return entitlements(url, method, body);
@@ -440,8 +473,8 @@ const NOT_VERIFIED: Answer = {
   body: { error: "purchase_not_verified" },
 };
 
-function journey(name: string, work: () => Promise<void>) {
-  Deno.test(`O2-052: ${name}`, async () => {
+function journey(name: string, work: () => Promise<void>, item = "O2-052") {
+  Deno.test(`${item}: ${name}`, async () => {
     reset();
     await work();
     same(unexpected, [], "only known calls");
@@ -777,5 +810,218 @@ journey(
       same(JSON.stringify(rows), written, `${label}: not one field changed`);
       same(unexpected, [], `${label}: only known calls`);
     }
+  },
+);
+
+// ------------------------------------------------ O2-048: test purchases
+function testJourney(name: string, work: () => Promise<void>) {
+  journey(name, work, "O2-048");
+}
+
+function testBuys(account: Account, productId = PRODUCT): string {
+  const token = buys(account, productId);
+  play.get(token)!.test = true;
+  return token;
+}
+
+const inDays = (days: number) =>
+  new Date(Date.now() + days * DAY).toISOString();
+
+function reviewer(account: Account, days = 2): string {
+  const end = inDays(days);
+  grants.set(account.id, end);
+  return end;
+}
+
+testJourney(
+  "a test purchase gives an ordinary account nothing, however often it is sent",
+  async () => {
+    for (const product of [PRODUCT, "ostinato_motion_plus"]) {
+      reset();
+      const person = await signUp();
+      reviewer(await signUp()); // somebody else's grant
+      const token = testBuys(person, product);
+      play.get(token)!.trial = true;
+      for (const round of ["bought", "repeated", "restored"]) {
+        same(
+          await sendsPurchase(person, token, product),
+          NOT_VERIFIED,
+          `${product}: ${round}`,
+        );
+        // The store renews it and says so.
+        play.get(token)!.expiryTime = inDays(30);
+        same((await storePush(token)).body.refreshed, 0, `${product}: push`);
+      }
+      same(rights(), [], `${product}: no right`);
+      same(ledger, [], `${product}: the real free trial is not used up`);
+      same(await isMember(person), false, `${product}: not a member`);
+      grants.set(person.id, inDays(-1));
+      same(
+        await sendsPurchase(person, token, product),
+        NOT_VERIFIED,
+        `${product}: a grant that has ended`,
+      );
+      same(rights(), [], `${product}: still no right`);
+      same(unexpected, [], `${product}: only known calls`);
+    }
+  },
+);
+
+testJourney(
+  "the review account buys, renews, restores and is refunded while its grant runs",
+  async () => {
+    const account = await signUp();
+    const end = reviewer(account);
+    const token = testBuys(account);
+    const soon = inDays(1);
+    play.get(token)!.expiryTime = soon;
+    const bought = await sendsPurchase(account, token);
+    same(
+      [bought.status, bought.body.state, bought.body.expiresAt],
+      [200, "active", soon],
+      "bought, with the store's own end",
+    );
+    same(await isMember(account), true, "a member");
+
+    play.get(token)!.expiryTime = inDays(30);
+    same((await storePush(token)).body.refreshed, 1, "the renewal arrives");
+    same([rows[0].state, rows[0].expires_at], ["active", end], "renewed");
+    const restored = await sendsPurchase(account, token);
+    same(
+      [restored.status, restored.body.state, restored.body.expiresAt],
+      [200, "active", end],
+      "restored, never longer than the grant",
+    );
+
+    play.get(token)!.state = "SUBSCRIPTION_STATE_EXPIRED";
+    play.get(token)!.expiryTime = inDays(-1);
+    same((await storePush(token)).body.refreshed, 1, "the refund arrives");
+    same(rights(), [[account.id, token, "expired"]], "the test right ended");
+  },
+);
+
+testJourney(
+  "a test trial of the review account does not use up its real trial",
+  async () => {
+    const account = await signUp();
+    reviewer(account);
+    const token = testBuys(account, "ostinato_motion_plus");
+    play.get(token)!.trial = true;
+    same(
+      (await sendsPurchase(account, token, "ostinato_motion_plus")).status,
+      200,
+      "bought",
+    );
+    same((await storePush(token)).body.refreshed, 1, "push");
+    same(ledger, [], "nothing in the trial ledger");
+  },
+);
+
+testJourney("the test right ends with the grant", async () => {
+  for (const ending of ["over", "withdrawn"]) {
+    for (const trigger of ["check", "push", "restore"]) {
+      reset();
+      const label = `${ending}, ${trigger}`;
+      const account = await signUp();
+      reviewer(account);
+      const token = testBuys(account);
+      same((await sendsPurchase(account, token)).status, 200, label);
+      if (ending === "over") grants.set(account.id, inDays(-1));
+      else grants.delete(account.id);
+      letTimePass();
+      // The store still says "active" and has renewed it for a month.
+      play.get(token)!.expiryTime = inDays(30);
+      if (trigger === "push") {
+        same((await storePush(token)).status, 200, `${label}: push`);
+        same(rights()[0][2], "revoked", `${label}: ended`);
+      } else if (trigger === "restore") {
+        same(await sendsPurchase(account, token), NOT_VERIFIED, label);
+      }
+      same(await isMember(account), false, `${label}: not a member`);
+      same(rights()[0][2], "revoked", `${label}: the stored right ended`);
+      letTimePass();
+      same(await isMember(account), false, `${label}: and stays so`);
+      same(unexpected, [], `${label}: only known calls`);
+    }
+  }
+});
+
+testJourney(
+  "a test purchase does not touch a real right; a real purchase replaces a test one",
+  async () => {
+    const account = await signUp();
+    const real = buys(account);
+    await ownerBuys(account, real);
+    const before = JSON.stringify(rows);
+    const test = testBuys(account);
+    same(await sendsPurchase(account, test), NOT_VERIFIED, "no grant");
+    same(JSON.stringify(rows), before, "the real right, untouched");
+
+    reviewer(account);
+    same((await sendsPurchase(account, test)).status, 200, "with a grant");
+    same(JSON.stringify(rows), before, "the real right is still the one");
+    grants.delete(account.id);
+    letTimePass();
+    same(await isMember(account), true, "paid, so a member after the review");
+    same(rights(), [[account.id, real, "active"]], "by the real purchase");
+
+    const other = await signUp();
+    reviewer(other);
+    const tried = testBuys(other);
+    same((await sendsPurchase(other, tried)).status, 200, "tried");
+    grants.delete(other.id);
+    const paid = buys(other);
+    same((await sendsPurchase(other, paid)).status, 200, "then paid");
+    same(rights()[1], [other.id, paid, "active"], "the real one counts");
+    letTimePass();
+    same(await isMember(other), true, "a member");
+  },
+);
+
+testJourney(
+  "a test purchase of a deleted account is no way in for an ordinary account",
+  async () => {
+    const old = await signUp();
+    const token = testBuys(old);
+    await deletesAccount(old);
+    const person = await signUp();
+    same(await sendsPurchase(person, token), NOT_VERIFIED, "restore");
+    same(rights(), [], "no right");
+    const account = await signUp();
+    reviewer(account);
+    same((await sendsPurchase(account, token)).status, 200, "in review");
+    grants.delete(account.id);
+    letTimePass();
+    same(await isMember(account), false, "ends with the grant");
+  },
+);
+
+testJourney(
+  "when the grant cannot be read there is no verdict and nothing changes",
+  async () => {
+    const account = await signUp();
+    reviewer(account);
+    const token = testBuys(account);
+    const unavailable = {
+      status: 503,
+      body: { error: "verification_write_failed" },
+    };
+    grantFault = true;
+    same(await sendsPurchase(account, token), unavailable, "purchase");
+    same(rights(), [], "nothing written");
+    grantFault = false;
+    same((await sendsPurchase(account, token)).status, 200, "later");
+    const before = JSON.stringify(rows);
+    grantFault = true;
+    same((await storePush(token)).status, 503, "the store repeats the push");
+    same(JSON.stringify(rows), before, "unchanged");
+
+    // A real purchase never depends on the grant.
+    grantReads = 0;
+    const buyer = await signUp();
+    const real = buys(buyer);
+    same((await sendsPurchase(buyer, real)).status, 200, "a real purchase");
+    same((await storePush(real)).body.refreshed, 1, "and its push");
+    same(grantReads, 0, "no grant is read for it");
   },
 );

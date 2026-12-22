@@ -5,6 +5,7 @@ import {
   Environment,
   ReceiptUtility,
   SignedDataVerifier,
+  type StatusResponse,
 } from "npm:@apple/app-store-server-library@3.1.0";
 import {
   type MotionAppId,
@@ -190,8 +191,29 @@ async function appleLookup(
     app.bundleId,
     environment === Environment.PRODUCTION ? app.appAppleId : undefined,
   );
+  return lookupFromClaims(
+    await appleClaims(
+      status.data,
+      environment,
+      evidence.originatingAppId,
+      verifier,
+    ),
+  );
+}
+
+/** The purchases in one App Store status answer; `verifier` checks Apple's
+ * signature on every part that is used. */
+export async function appleClaims(
+  data: StatusResponse["data"],
+  environment: Environment,
+  originatingAppId: MotionAppId,
+  verifier: Pick<
+    SignedDataVerifier,
+    "verifyAndDecodeTransaction" | "verifyAndDecodeRenewalInfo"
+  >,
+): Promise<ProviderVerifiedPurchase[]> {
   const claims: ProviderVerifiedPurchase[] = [];
-  for (const group of status.data ?? []) {
+  for (const group of data ?? []) {
     for (const item of group.lastTransactions ?? []) {
       const state = appleState(item.status);
       if (!state || !item.signedTransactionInfo) continue;
@@ -204,7 +226,7 @@ async function appleLookup(
         !transaction.productId ||
         !purchaseScope(
           "apple",
-          evidence.originatingAppId,
+          originatingAppId,
           transaction.productId,
         ) ||
         !transaction.appAccountToken
@@ -225,7 +247,7 @@ async function appleLookup(
       if (typeof expiry !== "number" || !Number.isFinite(expiry)) continue;
       claims.push({
         store: "apple",
-        originatingAppId: evidence.originatingAppId,
+        originatingAppId,
         productId: transaction.productId,
         accountMarker: transaction.appAccountToken,
         reference: transaction.originalTransactionId,
@@ -234,10 +256,12 @@ async function appleLookup(
         // Introductory offer (offerType 1) taken as a free trial.
         freeTrial: transaction.offerType === 1 &&
           String(transaction.offerDiscountType) === "FREE_TRIAL",
+        // Everything outside production is a test purchase (O2-048).
+        testPurchase: environment !== Environment.PRODUCTION,
       });
     }
   }
-  return lookupFromClaims(claims);
+  return claims;
 }
 
 // OST-119: Play refunds a subscription that is not acknowledged within three
@@ -510,6 +534,9 @@ export async function lookupGooglePurchase(
       state,
       expiresAt: line.expiryTime,
       freeTrial: googleFreeTrial(record, line),
+      // Play sends this (empty) object only for a test purchase (O2-048).
+      testPurchase: record.testPurchase !== undefined &&
+        record.testPurchase !== null,
     });
   }
   if (

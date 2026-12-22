@@ -14,6 +14,7 @@ import {
   verifyGooglePurchase,
 } from "../_shared/motion_store_provider.ts";
 import { INCOMPLETE_VERIFICATION } from "../_shared/motion_membership_ttl.ts";
+import { admitPurchase } from "../_shared/motion_test_purchase.ts";
 import { recordMotionPlusTrial } from "../_shared/motion_trial_ledger.ts";
 import { resolveOstinatoRestore } from "../_shared/motion_ostinato_restore.ts";
 
@@ -109,8 +110,25 @@ Deno.serve(async (request: Request) => {
   if (matching.length !== 1) {
     return Response.json({ error: "purchase_not_verified" }, { status: 403 });
   }
-  let row = await entitlementWriteFromProvider(
+  // O2-048: a test purchase counts only within a running review grant; on any
+  // other account it is answered like a purchase the store does not confirm.
+  const admission = await admitPurchase(
+    admin,
     matching[0],
+    data.user.id,
+    new Date(),
+  );
+  if (admission.kind === "unavailable") {
+    return Response.json({ error: "verification_write_failed" }, {
+      status: 503,
+    });
+  }
+  if (admission.kind === "refused") {
+    return Response.json({ error: "purchase_not_verified" }, { status: 403 });
+  }
+  const claim = admission.purchase;
+  let row = await entitlementWriteFromProvider(
+    claim,
     data.user.id,
     new Date(),
   );
@@ -122,7 +140,7 @@ Deno.serve(async (request: Request) => {
   if (!row) {
     const outcome = await resolveOstinatoRestore(
       admin,
-      matching[0],
+      claim,
       data.user.id,
       new Date(),
     );
@@ -161,6 +179,26 @@ Deno.serve(async (request: Request) => {
       status: 409,
     });
   }
+  // Two purchases of one product share one row: a test purchase must not take
+  // the place of another purchase that still gives access (it may be paid).
+  let keepsOther = false;
+  if (claim.testPurchase && !existing) {
+    const { data: held, error: heldError } = await admin
+      .from("motion_entitlements")
+      .select("state,expires_at")
+      .eq("user_id", data.user.id)
+      .eq("app_id", row.app_id)
+      .eq("store", row.store)
+      .eq("product_id", row.product_id)
+      .maybeSingle();
+    if (heldError) {
+      return Response.json({ error: "verification_write_failed" }, {
+        status: 503,
+      });
+    }
+    keepsOther = (held?.state === "active" || held?.state === "grace") &&
+      Date.parse(held.expires_at) > Date.now();
+  }
   // A Motion+ purchase that started a free trial is recorded once per
   // account, before the entitlement row (O2-047-F): a row with a fresh
   // `verified_at` always has its trial recorded. When the record fails the row
@@ -168,12 +206,14 @@ Deno.serve(async (request: Request) => {
   const trialRecorded = await recordMotionPlusTrial(
     admin,
     data.user.id,
-    matching[0],
+    claim,
   );
   if (!trialRecorded) {
     row = { ...row, verified_at: INCOMPLETE_VERIFICATION };
   }
-  const write = existing
+  const write = keepsOther
+    ? Promise.resolve({ error: null })
+    : existing
     ? admin.from("motion_entitlements")
       .update(row)
       .eq("store", row.store)
