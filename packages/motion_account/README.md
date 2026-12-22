@@ -38,7 +38,10 @@ Hosts query the live bool when the proof listenable notifies and at admission
 boundaries. A same-UUID accepted Session notifies even if userId and phase did not
 change. Eventless external SDK mutation can make the live getter false immediately,
 but cannot automatically notify the UI until runtime or host observes replacement.
-Hosts still observe their Session boundary and initiate runtime refresh there.
+The runtime looks for such a replacement itself: for the first minute after
+`initialize` with a stored session, on app resume and while the Gate waits; it
+then checks the current Session with its own token. Hosts may still observe their
+Session boundary and initiate runtime refresh there.
 The proposed default Gate listens to phase, proof, recovery and the public
 asynchronous Auth stream with a safe error handler. Guest admission requires
 actual currentSession null, signedOut and an undisposed runtime.
@@ -65,10 +68,11 @@ owner ticket and must not be reparented by the host across retired tickets.
 The Gate separately remembers the last event-handled actual Session; a fast
 getUser success does not overwrite this classification before signedIn delivery.
 Identical-Session replay is stable and stale event snapshots cannot assign an
-owner. For an unknown eventless same-UUID replacement, positive proof alone
-does not reveal or rebind the prior State. Reset the existing host ticket key
-or use a host-owned admission adapter. Eventless mutation cannot automatically
-notify the UI until runtime/host observation. Default/no-key callers cover only
+owner. An eventless same-UUID replacement never reveals or rebinds the prior
+State: once it has its own proof, the Gate discards the old slot and admits a
+fresh one. Resetting the host ticket key is no longer needed for this and still
+works. Eventless mutation cannot automatically notify the UI until runtime/host
+observation. Default/no-key callers cover only
 observable current Auth/owner/runtime transitions, not arbitrary unobserved host
 E retirement or an intermediate fresh sign-in whose event is already stale.
 Their full consumer E/ticket acceptance remains open.
