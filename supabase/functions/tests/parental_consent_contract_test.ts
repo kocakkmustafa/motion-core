@@ -17,6 +17,9 @@ import {
 } from "../_shared/motion_parent_address.ts";
 
 const teen = "00000000-0000-4000-8000-000000000003";
+const TEEN_EMAIL = "teen@example.invalid";
+// What Auth answers as the account's own address (O2-056).
+let teenEmail = TEEN_EMAIL;
 let handler: (request: Request) => Promise<Response>;
 let restricted = true;
 const smtp = new FakeSmtp();
@@ -161,7 +164,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return Response.json({
       id: teen,
       aud: "authenticated",
-      email: "teen@example.invalid",
+      email: teenEmail,
       created_at: "2026-10-21T00:00:00Z",
       app_metadata: {},
       user_metadata: {},
@@ -192,7 +195,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return Response.json({
       id: teen,
       aud: "authenticated",
-      email: "teen@example.invalid",
+      email: teenEmail,
       created_at: "2026-10-21T00:00:00Z",
       app_metadata: {},
       user_metadata: {},
@@ -3419,6 +3422,64 @@ Deno.test("O2-042: a counter that cannot be removed is tried twice, logged witho
       logged.join() ===
         (faults === 1 ? "" : '{"event":"motion_consent_forget_failed"}'),
       `log ${logged.join()}`,
+    );
+  }
+});
+
+// One account request with [own] as the account's address.
+async function requestAs(own: string, parentEmail: string): Promise<Response> {
+  reset();
+  teenEmail = own;
+  try {
+    return await post({ action: "request", parentEmail }, "teen-token");
+  } finally {
+    teenEmail = TEEN_EMAIL;
+  }
+}
+
+Deno.test("O2-056: the account's own address gets the known answer in every spelling", async () => {
+  const cases: [string, string][] = [
+    ["jane.doe@gmail.com", "jane.doe@gmail.com"],
+    ["jane.doe@gmail.com", "JaneDoe@Gmail.com"],
+    ["janedoe@gmail.com", "j.a.n.e.doe@gmail.com"],
+    ["janedoe@gmail.com", "janedoe+parent@gmail.com"],
+    ["janedoe+app@gmail.com", "janedoe@gmail.com"],
+    ["janedoe@gmail.com", "jane.doe+parent@googlemail.com"],
+    ["jane.doe@googlemail.com", "janedoe@gmail.com"],
+    ["janedoe@gmail.com", " janedoe@gmail.com. "],
+    ["Teen@Example.invalid", "teen@example.invalid"],
+    ["teen@example.invalid", "TEEN@example.invalid."],
+  ];
+  for (const [own, parentEmail] of cases) {
+    const response = await requestAs(own, parentEmail);
+    const label = `${own} / ${parentEmail}`;
+    assert(response.status === 400, `${label}: ${response.status}`);
+    assert(
+      (await response.json()).error === "parent_email_is_teen",
+      `${label}: the known answer`,
+    );
+    assert(
+      mails.length === 0 && upserts.length === 0 && counters.size === 0,
+      `${label}: nothing sent, stored or counted`,
+    );
+  }
+});
+
+Deno.test("O2-056: another person's address passes and gets the mail as typed", async () => {
+  const cases: [string, string][] = [
+    ["janedoe@gmail.com", "john.doe+home@gmail.com"],
+    ["teen@example.invalid", "teen+parent@example.invalid"],
+    ["jane.doe@example.invalid", "janedoe@example.invalid"],
+    ["janedoe@gmail.com", "janedoe@example.invalid"],
+    ["janedoe@gmail.com", "janedoe@gmail.com.example.invalid"],
+  ];
+  for (const [own, parentEmail] of cases) {
+    const response = await requestAs(own, parentEmail);
+    const label = `${own} / ${parentEmail}`;
+    assert(response.status === 200, `${label}: ${response.status}`);
+    assert(
+      mails.length === 1 && mails[0].to === `<${parentEmail}>`,
+      `${label}: the address as typed`,
     );
   }
 });
