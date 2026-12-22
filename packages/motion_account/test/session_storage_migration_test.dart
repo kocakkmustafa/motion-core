@@ -119,13 +119,13 @@ void main() {
       events = <String>[];
     });
 
-    test('old record moves to primary, legacy is cleared afterwards', () async {
+    test('old record moves to primary, legacy keeps its copy this launch', () async {
       legacy.value = _session();
       final storage = build();
       await storage.initialize();
 
       expect(primary.value, _session());
-      expect(legacy.value, isNull);
+      expect(legacy.value, _session());
       expect(await storage.hasAccessToken(), isTrue);
       expect(await storage.accessToken(), _session());
       expect(storage.outcome, MotionSessionMigrationOutcome.migrated);
@@ -140,6 +140,7 @@ void main() {
       await second.initialize();
 
       expect(primary.persistCalls, writesAfterFirst);
+      expect(legacy.value, isNull);
       expect(second.outcome, MotionSessionMigrationOutcome.alreadyMigrated);
       expect(await second.accessToken(), _session());
     });
@@ -227,7 +228,7 @@ void main() {
       await storage.initialize();
 
       expect(primary.value, _session(access: 'SENTINEL-NEW', expiresAt: 2000));
-      expect(legacy.value, isNull);
+      expect(legacy.value, primary.value); // cleared at the next launch
       expect(await storage.accessToken(), _session(access: 'SENTINEL-NEW', expiresAt: 2000));
       expect(storage.outcome, MotionSessionMigrationOutcome.migrated);
     });
@@ -264,7 +265,7 @@ void main() {
         await storage.initialize();
 
         expect(primary.value, _session(), reason: 'bad=$bad');
-        expect(legacy.value, isNull, reason: 'bad=$bad');
+        expect(legacy.value, _session(), reason: 'bad=$bad');
         expect(storage.outcome, MotionSessionMigrationOutcome.migrated);
       }
     });
