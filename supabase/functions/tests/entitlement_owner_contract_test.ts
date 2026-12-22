@@ -124,6 +124,7 @@ function known(columns: string[]) {
 function filterOf(url: URL): (row: Row) => boolean {
   const tests: ((row: Row) => boolean)[] = [];
   for (const [column, raw] of url.searchParams) {
+    if (column === "order") known([raw.split(".")[0]]);
     if (CONTROL_PARAMS.includes(column)) continue;
     known([column]);
     const dot = raw.indexOf(".");
@@ -504,7 +505,7 @@ journey(
 );
 
 journey(
-  "a pending payment gives a right to nobody; only its buyer gets it once it is paid",
+  "a pending payment gives a right to nobody; its living buyer gets it once it is paid",
   async () => {
     for (const deleted of [false, true]) {
       reset();
