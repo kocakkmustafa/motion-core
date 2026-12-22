@@ -56,6 +56,9 @@ jobs:
       - name: SQL testi (motion_consent_device_caps_v2.sql)
         run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_consent_device_caps_v2.sql
 
+      - name: SQL testi (motion_consent_refusal.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_consent_refusal.sql
+
       - name: SQL testi (motion_consent_request_claim.sql)
         run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_consent_request_claim.sql
 
