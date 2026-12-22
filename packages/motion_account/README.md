@@ -481,7 +481,8 @@ Free trial (0.5.0): `StoreProductRef.freeTrialPeriod` is filled only when the
 store offers this account a free trial — on Google Play a free-trial offer
 attached to the base plan (bought through that offer's token), on the App
 Store the StoreKit 2 introductory free trial confirmed by
-`isIntroductoryOfferEligible`. The membership page then shows "N days free,
+`isIntroductoryOfferEligible`. For Motion+ the server must also have the shared
+trial on offer (`MotionTrialGate`). The membership page then shows "N days free,
 then {store price} per month/year" and the trial renewal/cancellation terms;
 without a store trial nothing about a trial is shown. No price or trial length
 is hard-coded.

@@ -30,8 +30,8 @@ class FlutterPurchaseAdapter implements PurchaseAdapter {
   final InAppPurchase _billing;
   final Future<bool> Function(String productId)? _introductoryOfferEligible;
 
-  /// One Motion+ free trial per Motion account. Without a gate the stores'
-  /// own eligibility applies unchanged.
+  /// Whether a Motion+ free trial is available (the server decides). Without a
+  /// gate the stores' own eligibility applies unchanged.
   final MotionTrialGate? _trialGate;
   bool _motionPlusTrialAvailable = true;
   final _offers = <(String, String), ProductDetails>{};
@@ -268,7 +268,7 @@ class FlutterPurchaseAdapter implements PurchaseAdapter {
     if (!started) throw StateError('The store did not start the purchase');
   }
 
-  /// App Store: once the account used its Motion+ trial, the purchase carries
+  /// App Store: when no Motion+ trial is available, the purchase carries
   /// the server-signed `allowIntroductoryOffer=false` so Apple does not apply
   /// the trial again in another app. Without a denial (no gate, trial still
   /// available, no app transaction ID) Apple's own eligibility applies.

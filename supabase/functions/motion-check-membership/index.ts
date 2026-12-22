@@ -22,7 +22,8 @@ import {
 import { noteAppDay } from "../_shared/motion_app_day.ts";
 import { recommendedMinVersion } from "../_shared/motion_recommended_version.ts";
 import { reviewGrantIsActive } from "../_shared/motion_review_access.ts";
-import { motionPlusTrialUsed } from "../_shared/motion_trial_ledger.ts";
+import { motionPlusTrialWithheld } from "../_shared/motion_trial_ledger.ts";
+import { newPurchaseAnswer } from "../_shared/motion_purchase_age.ts";
 
 function response(error: string, status: number): Response {
   return Response.json({ error }, { status });
@@ -35,6 +36,7 @@ Deno.serve(async (request: Request) => {
     return response("unauthorized", 401);
   }
   let appId: MotionAppId;
+  let newPurchase = false;
   try {
     const raw = await request.text();
     if (raw.length > 200) return response("invalid_request", 400);
@@ -44,6 +46,7 @@ Deno.serve(async (request: Request) => {
       !("appId" in body) || !isMotionAppId(body.appId)
     ) return response("invalid_request", 400);
     appId = body.appId;
+    newPurchase = "newPurchase" in body && body.newPurchase === true;
   } catch {
     return response("invalid_request", 400);
   }
@@ -91,6 +94,13 @@ Deno.serve(async (request: Request) => {
     CHECK_MEMBERSHIP_RATE,
   );
   if (refused) return refused;
+  // May a new purchase start (O2-046)? A question of its own: a paying person
+  // does not wait for an answer about another purchase or for a store.
+  if (newPurchase) {
+    return Response.json({
+      newPurchase: await newPurchaseAnswer(admin, data.user.id),
+    });
+  }
   // The app this account is used in (O2-054); a failure changes nothing here.
   await noteAppDay(admin, data.user.id, appId);
   // Advisory field of the 200 answers (OST-204); null adds nothing.
@@ -158,15 +168,16 @@ Deno.serve(async (request: Request) => {
     },
   );
   if (!answer.ok) return response(answer.error, 503);
-  // One Motion+ free trial per account (read after the refresh above, which
+  // No shared trial is on offer unless it is switched on (O2-051). Then: one
+  // Motion+ free trial per account (read after the refresh above, which
   // records a newly verified trial). Unknown → no trial is offered; a row that
   // could not be verified (OST-118), or whose trial could not be recorded
   // (O2-047-F), also means no trial is offered.
-  const trialUsed = await motionPlusTrialUsed(admin, data.user.id);
+  const withheld = await motionPlusTrialWithheld(admin, data.user.id);
   return Response.json({
     active: answer.active,
     anyActive: answer.anyActive,
-    motionPlusTrialAvailable: trialUsed === false && !answer.anyFailed,
+    motionPlusTrialAvailable: withheld === false && !answer.anyFailed,
     ...advisory,
   });
 });

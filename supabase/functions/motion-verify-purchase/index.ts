@@ -26,6 +26,7 @@ import { INCOMPLETE_VERIFICATION } from "../_shared/motion_membership_ttl.ts";
 import { admitPurchase } from "../_shared/motion_test_purchase.ts";
 import { recordMotionPlusTrial } from "../_shared/motion_trial_ledger.ts";
 import { resolveOstinatoRestore } from "../_shared/motion_ostinato_restore.ts";
+import { newPurchaseAnswer } from "../_shared/motion_purchase_age.ts";
 
 type PurchaseRequest = StoreEvidence & {
   store: "apple" | "google";
@@ -133,11 +134,21 @@ Deno.serve(async (request: Request) => {
   );
   if (refused) return refused;
 
+  // O2-046: may this account make a NEW purchase? Asked only of a version that
+  // says nobody pressed "Restore purchases"; "allowed" while the rule is off.
+  const mayBuy = body.restoreRequested === false
+    ? await newPurchaseAnswer(admin, data.user.id)
+    : "allowed";
+
   let verified;
   try {
     verified = body.store === "apple"
       ? await verifyApplePurchase(body)
-      : await verifyGooglePurchase(body);
+      // Not acknowledged before the rule is met. A purchase that already has
+      // its row is acknowledged by the next membership refresh.
+      : await verifyGooglePurchase(body, {
+        acknowledge: mayBuy === "allowed",
+      });
   } catch (error) {
     // Never treat provider timeouts, configuration faults or invalid signed
     // data as an unverified but usable purchase.
@@ -229,6 +240,17 @@ Deno.serve(async (request: Request) => {
     return Response.json({ error: "purchase_account_conflict" }, {
       status: 409,
     });
+  }
+  // O2-046: a purchase without a row that would give a right counts as new. It
+  // stays unfinished in the app; the same event is accepted once an age is
+  // stated. A purchase with a row and an ended one pass as before.
+  if (
+    !existing && mayBuy !== "allowed" &&
+    (row.state === "active" || row.state === "grace")
+  ) {
+    return mayBuy === "unavailable"
+      ? Response.json({ error: "verification_write_failed" }, { status: 503 })
+      : Response.json({ error: "purchase_age_required" }, { status: 409 });
   }
   // A Motion+ purchase that started a free trial is recorded once per
   // account, before the entitlement row (O2-047-F): a row with a fresh

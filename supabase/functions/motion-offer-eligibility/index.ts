@@ -7,7 +7,7 @@ import {
   OFFER_ELIGIBILITY_RATE,
   rateLimitRefusal,
 } from "../_shared/motion_edge_rate_limit.ts";
-import { motionPlusTrialUsed } from "../_shared/motion_trial_ledger.ts";
+import { motionPlusTrialWithheld } from "../_shared/motion_trial_ledger.ts";
 
 // POST {appId, productId, appTransactionId} with the Motion bearer token.
 // → {trialAvailable: true} or {trialAvailable: false,
@@ -38,9 +38,9 @@ Deno.serve(createOfferEligibilityHandler({
       ? rateLimitRefusal(c.admin, userId, OFFER_ELIGIBILITY_RATE)
       : Promise.resolve(null);
   },
-  trialUsed(userId) {
+  trialWithheld(userId) {
     const c = clients();
-    return c ? motionPlusTrialUsed(c.admin, userId) : Promise.resolve(null);
+    return c ? motionPlusTrialWithheld(c.admin, userId) : Promise.resolve(null);
   },
   signDenial: (appId, productId, appTransactionId) =>
     signIntroductoryOfferDenial(appId, productId, appTransactionId),

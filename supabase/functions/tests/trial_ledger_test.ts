@@ -136,7 +136,7 @@ function deps(overrides: Partial<OfferEligibilityDeps> = {}) {
   const calls = { sign: 0 };
   const d: OfferEligibilityDeps = {
     authenticate: (token) => Promise.resolve(token === "token" ? userId : null),
-    trialUsed: () => Promise.resolve(true),
+    trialWithheld: () => Promise.resolve(true),
     signDenial: () => {
       calls.sign++;
       return "signed.jws.value";
@@ -162,7 +162,7 @@ Deno.test("eligibility: a used trial gets a signed denial for Motion+", async ()
 });
 
 Deno.test("eligibility: an unused trial signs nothing", async () => {
-  const { d, calls } = deps({ trialUsed: () => Promise.resolve(false) });
+  const { d, calls } = deps({ trialWithheld: () => Promise.resolve(false) });
   const response = await createOfferEligibilityHandler(d)(request(valid));
   const body = await response.json();
   assert(response.status === 200 && body.trialAvailable === true, "available");
@@ -188,7 +188,7 @@ Deno.test("eligibility: auth, product and failure guards", async () => {
     ],
     [request({ ...valid, appId: "other" }), {}, 400],
     [request({ ...valid, appTransactionId: "x y" }), {}, 400],
-    [request(valid), { trialUsed: () => Promise.resolve(null) }, 503],
+    [request(valid), { trialWithheld: () => Promise.resolve(null) }, 503],
     [
       request(valid),
       {

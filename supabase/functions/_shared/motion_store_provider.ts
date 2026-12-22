@@ -471,13 +471,21 @@ export function googleFreeTrial(
 
 export async function verifyGooglePurchase(
   evidence: StoreEvidence,
+  options?: GoogleLookupOptions,
 ): Promise<ProviderVerifiedPurchase[]> {
-  const found = await lookupGooglePurchase(evidence);
+  const found = await lookupGooglePurchase(evidence, options);
   return found.kind === "claims" ? found.claims : [];
+}
+
+export interface GoogleLookupOptions {
+  /** False: a pending purchase is not acknowledged (O2-046), so Play pays it
+   * back after three days unless a later lookup acknowledges it. */
+  acknowledge?: boolean;
 }
 
 export async function lookupGooglePurchase(
   evidence: StoreEvidence,
+  { acknowledge = true }: GoogleLookupOptions = {},
 ): Promise<StoreLookup> {
   const token = evidence.verificationData;
   if (!token || token.length > 4096) return LOOKUP_ABSENT;
@@ -540,6 +548,7 @@ export async function lookupGooglePurchase(
     });
   }
   if (
+    acknowledge &&
     record.acknowledgementState === "ACKNOWLEDGEMENT_STATE_PENDING" &&
     GOOGLE_ACKNOWLEDGEABLE_STATES.has(state)
   ) {

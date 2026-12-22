@@ -18,7 +18,7 @@ Beş uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı ça�
 |---|---|---|---|---|
 | `check-membership` | `motion-check-membership` | `index.ts:87-92` | devam eder | `store_rate_limit_test.ts:499`, `:544` |
 | `verify-purchase` | `motion-verify-purchase` | `index.ts:86-91` | devam eder | `store_rate_limit_test.ts:526` |
-| `offer-eligibility` | `motion-offer-eligibility` | `_shared/motion_offer_eligibility.ts:71-72` (bağlantı: `motion-offer-eligibility/index.ts:35-40`) | devam eder | `store_rate_limit_test.ts:1017` |
+| `offer-eligibility` | `motion-offer-eligibility` | `_shared/motion_offer_eligibility.ts:72-73` (bağlantı: `motion-offer-eligibility/index.ts:35-40`) | devam eder | `store_rate_limit_test.ts:1017` |
 | `delete-account` | `motion-delete-account` | `index.ts:72-77` | devam eder | `store_rate_limit_test.ts:1017` |
 | `ostinato-progress` | `motion-ostinato-progress` | `index.ts`, `handle` içinde, gövde okunmadan önce | devam eder | `ostinato_progress_test.ts`, test 24 |
 
@@ -31,7 +31,7 @@ Sınırlayıcı tek başına bozulursa dört uç da normal yanıtını verir. So
 |---|---|---|---|---|---|
 | `check-membership` | 90 | normal yanıt | 503 `membership_unavailable`, mağazaya sorulmaz | 503 `server_unavailable` | sorulan uygulamanın ya da Motion+'ın satırı doğrulanamadıysa ve `active` başka satırdan doğru olmuyorsa, ya da iptal edilmemiş satırların (en az bir tane varsa) hiçbiri doğrulanamadıysa 503 `store_unavailable`; yoksa 200 |
 | `verify-purchase` | 30 | normal yanıt | mağaza satın almayı doğruladıysa 503 `verification_write_failed`, yazma yok, yeniden denenebilir; doğrulamadıysa 403 `purchase_not_verified` | 401 `unauthorized` | 503 `store_unavailable` |
-| `offer-eligibility` | 30 | normal yanıt | 503 `server_unavailable`, imza yok | 401 `unauthorized` | mağazaya sormaz |
+| `offer-eligibility` | 30 | normal yanıt | deneme teklifi kapalıyken (O2-051) defter okunmaz: 200 imzalı ret (imza anahtarı yoksa 503 `store_not_configured`); açıkken 503 `server_unavailable`, imza yok | 401 `unauthorized` | mağazaya sormaz |
 | `delete-account` | 5 | normal yanıt | silme sürer (silmeyi Auth yapar) | 401 `unauthorized`; silme adımında hata: 500 `deletion_failed`, makbuz yok, deneme kotadan düşer | mağazaya sormaz |
 
 Auth da aynı Postgres'i kullanır: veritabanının kendisi tümden durursa beklenen, Auth sütunundaki yanıtlardır (çıkarım, denenmedi). 503 ya da bağlantı hatasında veritabanı istemcisi okumayı 1, 2 ve 4 saniye sonra yineler; yanıt yaklaşık 7 saniye gecikir.

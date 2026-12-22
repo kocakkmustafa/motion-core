@@ -21,3 +21,13 @@ class MotionPurchaseRestoreRequired extends FunctionsHttpException {
   const MotionPurchaseRestoreRequired({super.details, super.reasonPhrase})
     : super(status: 409);
 }
+
+/// A new purchase needs a stated age first (O2-046). Nothing is granted,
+/// cached or finished. This package does not try again by itself: the app keeps
+/// the event and sends it again after the age is stated (or the person presses
+/// "Restore purchases"). The server gives this answer only to a request with
+/// `restoreRequested: false`.
+class MotionPurchaseAgeRequired extends FunctionsHttpException {
+  const MotionPurchaseAgeRequired({super.details, super.reasonPhrase})
+    : super(status: 409);
+}

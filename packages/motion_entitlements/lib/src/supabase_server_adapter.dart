@@ -45,21 +45,29 @@ class SupabasePurchaseServerAdapter implements ServerAdapter {
       final details = error.details;
       if (error.status == 409 &&
           details is Map &&
-          (details['error'] == 'purchase_account_conflict' ||
-              details['error'] == 'purchase_restore_required') &&
+          const {
+            'purchase_account_conflict',
+            'purchase_restore_required',
+            'purchase_age_required',
+          }.contains(details['error']) &&
           supabase.auth.currentUser?.id == userId &&
           identical(supabase.auth.currentSession, initiatingSession) &&
           supabase.auth.currentSession?.accessToken == token) {
-        if (details['error'] == 'purchase_restore_required') {
-          throw MotionPurchaseRestoreRequired(
+        final reason = error.reasonPhrase;
+        throw switch (details['error']) {
+          'purchase_restore_required' => MotionPurchaseRestoreRequired(
             details: details,
-            reasonPhrase: error.reasonPhrase,
-          );
-        }
-        throw MotionPurchaseAccountConflict(
-          details: details,
-          reasonPhrase: error.reasonPhrase,
-        );
+            reasonPhrase: reason,
+          ),
+          'purchase_age_required' => MotionPurchaseAgeRequired(
+            details: details,
+            reasonPhrase: reason,
+          ),
+          _ => MotionPurchaseAccountConflict(
+            details: details,
+            reasonPhrase: reason,
+          ),
+        };
       }
       rethrow;
     }
