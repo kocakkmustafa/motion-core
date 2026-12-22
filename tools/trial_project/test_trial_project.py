@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import io
 import os
 import re
@@ -239,6 +240,12 @@ class KitTest(unittest.TestCase):
             code, out = self.run_kit("check")
         self.assertEqual((code, len(out.splitlines())), (1, 1), out)
 
+    def test_an_answer_that_breaks_off_is_a_short_failure(self) -> None:
+        api = target.Api.from_environment(self.env)
+        with mock.patch.object(api._opener, "open", side_effect=http.client.IncompleteRead(b"x")), \
+                self.assertRaisesRegex(target.Failure, "no answer"):
+            api.read("/functions")
+
     def test_wrong_arguments_are_not_repeated(self) -> None:
         out = io.StringIO()
         with contextlib.redirect_stderr(out), self.assertRaises(SystemExit) as caught:
@@ -440,13 +447,15 @@ class KitTest(unittest.TestCase):
 
     def test_the_receipts_of_all_made_up_ids_go(self) -> None:
         # Also of an account that a test deleted itself: its id comes back.
-        ids = people.all_ids()
-        self.assertEqual(len(set(ids)), len(ids))
-        self.assertEqual(len(ids), people.LOAD_MAX + sum(map(len, people.GROUPS.values())))
-        for number, _ in enumerate(people.GROUPS["O2-045"], 1):
-            self.assertIn(people.account_id("O2-045", number), ids)
-        self.assertIn(people.account_id("O2-102", people.LOAD_MAX), ids)
-        self.assertIn(people.account_id("O2-045", 2), people.REMOVE)
+        seeded = people.seed(list(people.GROUPS), PASSWORD, 3)
+        ids = set(re.findall(r"\('(0a220000-[0-9a-f-]{27})', '", seeded))
+        self.assertEqual(ids, set(people.named_ids()))
+        self.assertEqual(len(ids), sum(map(len, people.GROUPS.values())))
+        for made in ids:
+            self.assertIn(f"'{made}'", people.REMOVE)
+        self.assertIn(f"select {people.LOAD_ID}, ", seeded)
+        self.assertIn(f"select {people.LOAD_ID} from generate_series(1, {people.LOAD_MAX}) n", people.REMOVE)
+        self.assertLess(len(people.REMOVE), 4000)  # one request, small
 
     # ---------------------------------------------------------- the source
     def tree(self) -> Path:

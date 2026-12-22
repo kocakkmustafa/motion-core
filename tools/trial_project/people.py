@@ -87,7 +87,7 @@ def seed(rows: list[str], password: str, load_people: int) -> str:
         if row not in GROUPS:
             raise Refusal(f"no made-up accounts for {row}; known: {', '.join(GROUPS)}")
         if row == "O2-102":
-            values = (f"select '{account_id(row, 0)[:24]}' || lpad(n::text, 12, '0'), "
+            values = (f"select {LOAD_ID}, "
                       f"'load-' || lpad(n::text, 4, '0'), '{ADULT}' "
                       f"from generate_series(1, {load_people}) n")
         else:
@@ -98,10 +98,12 @@ def seed(rows: list[str], password: str, load_people: int) -> str:
     return "\n".join(sql)
 
 
-def all_ids() -> list[str]:
-    """Every id this file can make."""
-    return [account_id(row, n) for row, names in GROUPS.items()
-            for n in range(1, (LOAD_MAX if row == "O2-102" else len(names)) + 1)]
+def named_ids() -> list[str]:
+    return [account_id(row, n) for row, names in GROUPS.items() for n in range(1, len(names) + 1)]
+
+
+# The numbered ids of O2-102, made by the database.
+LOAD_ID = f"'{account_id('O2-102', 0)[:24]}' || lpad(n::text, 12, '0')"
 
 
 # The receipts of deleted accounts go too: they are made by a trigger and would
@@ -112,6 +114,7 @@ def all_ids() -> list[str]:
 REMOVE = f"""
 delete from auth.users u where {MADE_UP};
 delete from public.motion_deleted_account_receipts r
-  using unnest(array['{"','".join(all_ids())}']) as made_up(id)
+  using (select unnest(array['{"','".join(named_ids())}']) as id
+         union all select {LOAD_ID} from generate_series(1, {LOAD_MAX}) n) as made_up
   where r.user_id_digest = encode(sha256(convert_to(made_up.id, 'UTF8')), 'hex');
 """

@@ -202,6 +202,13 @@ def run(out_dir: Path) -> None:
         db.psql("delete from auth.users;")
 
         db.psql("insert into auth.users (id, email) values (gen_random_uuid(), 'someone@example.org');")
+        for made, name in (("table public.other_thing (n int)", "table public.other_thing"),
+                           ("function public.other_thing() returns int language sql as 'select 1'",
+                            "function public.other_thing()")):
+            db.psql(f"create {made};")
+            command(f"a foreign {name.split()[0]} stops the emptying", 2, "empty", "--yes", "--other-accounts", "1",
+                    says="not from this kit")
+            db.psql(f"drop {name};")
         command("an account that is not ours stops the emptying", 2, "empty", "--yes",
                 says="1 accounts are not made up")
         command("emptying", 0, "empty", "--yes", "--other-accounts", "1")

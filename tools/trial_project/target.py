@@ -8,6 +8,7 @@ and a missing value is a refusal.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import subprocess
@@ -137,7 +138,7 @@ class Api:
                 raw = answer.read()
         except urllib.error.HTTPError as error:
             raise Failure(f"{step}: status {error.code}{self._reason(error)}") from None
-        except (urllib.error.URLError, OSError) as error:
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as error:
             raise Failure(f"{step}: no answer ({type(error).__name__})") from None
         if not raw:
             return None
