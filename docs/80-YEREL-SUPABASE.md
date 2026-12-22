@@ -69,8 +69,8 @@ Aynı yerel yığını, aynı bekçileri (bağlı dizin, sabit portlar, colima s
 
 | Adım | Ne yapılır |
 |---|---|
-| A · boş | `db reset --local --no-seed` → 20/20 göç; sürüm listesi, katalog envanteri, şema dökümü, `supabase/tests/*.sql` |
-| B · önceki sürüm | `db reset --version 20261029120000` → 11/11; envanter; `previous_version_sample.sql` (o sürümdeki 7 `public` tablosunun hepsine ve `auth.users`a kişisiz satır: sabit `0a210000-…` UUID'ler, e-posta yok, özetler yer tutucu kelimelerin sha256'sı; biri yaş tetikleyicisinden geçer); parmak izi; `supabase migration up --local` → 20/20; parmak izi; envanter; döküm; örnek silinir (`previous_version_sample_cleanup.sql`, kalan satır 0 olmalı: SQL testleri tablo sahibi olarak satır sayar ve eski bildirimleri temizler, yabancı satır onları bozar); SQL testleri |
+| A · boş | `db reset --local --no-seed` → 21/21 göç; sürüm listesi, katalog envanteri, şema dökümü, `supabase/tests/*.sql` |
+| B · önceki sürüm | `db reset --version 20261029120000` → 11/11; envanter; `previous_version_sample.sql` (o sürümdeki 7 `public` tablosunun hepsine ve `auth.users`a kişisiz satır: sabit `0a210000-…` UUID'ler, e-posta yok, özetler yer tutucu kelimelerin sha256'sı; biri yaş tetikleyicisinden geçer); parmak izi; `supabase migration up --local` → 21/21; parmak izi; envanter; döküm; örnek silinir (`previous_version_sample_cleanup.sql`, kalan satır 0 olmalı: SQL testleri tablo sahibi olarak satır sayar ve eski bildirimleri temizler, yabancı satır onları bozar); SQL testleri |
 | Negatif kontroller | B'ye önce bir fazladan indeks, sonra bir fazladan yetki (`grant`); her biri kendinden önceki duruma göre hem dökümde hem envanterde fark üretmeli (karşılaştırma kör değil) |
 | Sözleşme kapısı | `contract_check.py` çıktısı ve izlenen `tools/consumer_contract/*` + `test_consumer_contract.py` dosyalarının sha256'ları önce ve sonra aynı, iki çıkış kodu 0. Bu kapı dosya tabanlıdır ve veritabanına bakmaz: yalnız "statik kapı yeşil, kapı dosyalarına dokunulmadı" der. Veritabanı tarafındaki sözleşme kanıtı aşağıdaki eklemeli denetim ve sunucu sözleşmesi satırıdır |
 
@@ -80,7 +80,7 @@ Aynı yerel yığını, aynı bekçileri (bağlı dizin, sabit portlar, colima s
 
 **Bilinen sınırlar:**
 - İki yol aynı yerel Supabase sürümünün `auth`/`storage` tabanından başlar; platform şemasının canlıdakiyle aynı olduğu kanıtlanmaz. `pg_cron` yerelde kurulu değildir; zamanlama işlevleri iki yolda da yalnız tanımlanır.
-- Şema dökümü ve envanter şunları görmez: roller ve rol üyelikleri, `ALTER ROLE/DATABASE … SET` ayarları, göçlerin yazdığı yapılandırma ya da tohum satırları (ör. `storage.buckets`, `cron.job`), nesne yorumları. Bugünkü 20 göçte bunların hiçbiri yok; böyle bir göç eklenirse bu kanıt genişletilmeden yeşil kalabilir.
+- Şema dökümü ve envanter şunları görmez: roller ve rol üyelikleri, `ALTER ROLE/DATABASE … SET` ayarları, göçlerin yazdığı yapılandırma ya da tohum satırları (ör. `storage.buckets`, `cron.job`), nesne yorumları. Bugünkü 21 göçte bunların hiçbiri yok; böyle bir göç eklenirse bu kanıt genişletilmeden yeşil kalabilir.
 - Eklemeli denetim önceki sürümden sona şunları kırmızı saymaz: yetki ve politika daralması (güvenlik göçleri istemci yetkisini bilerek daraltır, ör. `20261204110000`), yeni ya da sıkılaşan CHECK/UNIQUE, düşen sütun varsayılanı, işlev gövdesi. A = B eşitliği de bunları yakalamaz, çünkü iki yol aynı göçleri uygular. İstemcinin hâlâ yazıp okuyabildiğini yalnız SQL testlerinin kapsadığı davranışlar gösterir; `docs/85` kapısı dosya tabanlıdır, veritabanı davranışını kanıtlamaz.
 - Göçlerin içindeki zamana bağlı değerler (ör. `created_at default now()` ile doldurulan eski satırlar) veri olduğu için karşılaştırmaya girmez.
 - Sunucu-içi işlevlerin (istemciye kapalı) imzası sonraki göçte değişebilir (`20261117100000`, `motion_store_age_declaration`); son biçimleri A = B eşitliğiyle kapsanır.
