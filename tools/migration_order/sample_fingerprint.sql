@@ -6,7 +6,7 @@
 -- One line per table: fp|<table>|<rows>|<md5 of the ordered rows>.
 select 'fp|' || t || '|' || n || '|' || coalesce(h, '-') from (
   select 'auth.users' as t, count(*) as n,
-         md5(string_agg(row(id, aud, role, raw_user_meta_data, created_at, updated_at)::text, ',' order by id)) as h
+         md5(string_agg(row(instance_id, id, aud, role, raw_app_meta_data, raw_user_meta_data, created_at, updated_at)::text, ',' order by id)) as h
     from auth.users where id::text like '0a210000-%'
   union all
   select 'motion_profiles', count(*), md5(string_agg(row(user_id, display_name, created_at, updated_at)::text, ',' order by user_id))

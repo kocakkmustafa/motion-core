@@ -196,7 +196,7 @@ def _git(root: Path, *args: str) -> str:
     r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
     if r.returncode != 0:
         raise ValueError(f"git {' '.join(args[:2])} failed ({r.stderr.strip()[:200]}); "
-                         "the frozen pins must be in the clone (CI: actions/checkout with fetch-depth: 0)")
+                         "if a pin is missing, the clone is shallow (CI: actions/checkout with fetch-depth: 0)")
     return r.stdout
 
 
