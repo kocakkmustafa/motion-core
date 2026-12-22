@@ -337,6 +337,24 @@ begin
        where link_digest = md5(repeat('s', 43)) and status = 'approved') then
     raise exception 'an approval was used where none is needed';
   end if;
+  -- The device decides by its own date: on the first UTC day of the new month
+  -- a child west of UTC is still 12. One day of slack, not two.
+  insert into public.motion_device_consents (device_token_digest, status,
+      link_digest, locale, created_at, expires_at)
+    select encode(sha256(convert_to(repeat(t, 43), 'UTF8')), 'hex'),
+        'approved', md5(t), 'en',
+        (date_trunc('month', now() at time zone 'utc') + interval '1 month'
+          + make_interval(days => d, mins => 30)) at time zone 'utc', now()
+      from (values ('t', 0), ('u', 1)) v (t, d);
+  set constraints all deferred;
+  perform pg_temp.signup(28, 156, repeat('t', 43));
+  perform pg_temp.signup(29, 156, repeat('u', 43));
+  if (select string_agg(right(user_id::text, 2), ' ')
+        from public.motion_parental_consents
+        where user_id in (pg_temp.uid(28), pg_temp.uid(29)))
+     is distinct from '28' then
+    raise exception 'the day of slack at the 13th birthday';
+  end if;
   -- Under 13 nothing changed: with an approval yes, without one no.
   set constraints all deferred;
   perform pg_temp.signup(25, 132, repeat('s', 43));

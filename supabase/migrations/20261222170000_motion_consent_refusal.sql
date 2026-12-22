@@ -20,6 +20,24 @@
 
 set local lock_timeout = '5s';
 
+-- 0) Only on top of the earlier migrations. Without them, "create or replace"
+--    below would CREATE these functions, open to every role.
+do $$
+declare
+  f text;
+begin
+  foreach f in array array[
+    'public.motion_consent_no_revive()',
+    'public.motion_consent_request_claim(uuid, text, text, text, text, timestamptz, integer)',
+    'public.motion_consent_housekeeping()',
+    'public.motion_store_age_declaration(uuid, text, text, text, text)'] loop
+    if to_regprocedure(f) is null then
+      raise exception 'an earlier migration is missing: %', f;
+    end if;
+  end loop;
+end;
+$$;
+
 -- 1) Final means final. Same function as for a withdrawal; the message names
 --    the status, and stays motion_consent_withdrawn for a withdrawn row.
 create or replace function public.motion_consent_no_revive()
@@ -170,9 +188,9 @@ $$;
 -- 4) The declaration at sign-up: as in 20261222150000, except that an approval
 --    given on the device also counts for a child who was under 13 when the
 --    parent was asked and is 13 now. Before, it was lost, and the parent was
---    asked a second time. An older brother or sister on the same device cannot
---    use it: at the time of the request they were 13 or older already. (Two
---    children under 13 on one device are not told apart, as before.)
+--    asked a second time. A brother or sister on the same device who was 13
+--    or older at the request cannot use it. (Children who were both under 13
+--    are not told apart, as before.)
 create or replace function public.motion_store_age_declaration(
   p_user_id uuid,
   p_birth_year_month text,

@@ -47,7 +47,7 @@ IN 18 (DPDP); ID 18; SA 18; AE 18; TR 18; AU 16; CH 16; diğer → 16.
 
 Bir Yula Lab hesabı beş uygulamada ortaktır; bir velinin reddi tek başına ortak
 hesabı silmez, önce erişimi kısıtlar. Davranış `MOTION_CONSENT_REFUSAL` ayarına
-bağlıdır: yalnız tam `keep` değeri açar. **Durum: kapalı, canlıya uygulanmadı.**
+bağlıdır: yalnız tam `keep` değeri açar; varsayılan kapalıdır.
 
 | | Kapalı (varsayılan) | Açık (`keep`) |
 |---|---|---|
@@ -75,20 +75,30 @@ bağlıdır: yalnız tam `keep` değeri açar. **Durum: kapalı, canlıya uygula
 - Anahtar açılmadan yarım kalmış bir ret, anahtar açıldıktan sonra aynı bağlantıyla
   silme olmadan tamamlanır. Bağlantısının süresi dolmuşsa kayıt `denied` ve kısıtlı
   kalır; anahtar açıkken yeni istek almaz, kapalıyken bugünkü gibi alabilir. Bakım
-  işi bu kayda bilerek dokunmaz: o veliye "hesap silinir" denmişti.
+  işi bu kaydın durumunu ve bağlantısını bilerek değiştirmez (o veliye "hesap
+  silinir" denmişti); yalnız veli adresinin özetini siler.
 - **Bağlantı, postasının sözünü tutar:** "silinmez" diyen bağlantı (`kept-` ile
   başlar) ayar kapatılsa da hesabı silmez. "Silinir" diyen eski bağlantı da ayar
   açıkken silmez. `view` yanıtındaki `refusal` alanı (`kept` / `deleted`) sayfaya
-  hangisinin geçerli olduğunu söyler.
-- **Açmadan önce iki koşul:** veli sayfası "hesap silinir" sözünü bırakmış olmalı
+  hangisinin geçerli olduğunu söyler; sayfa bu değeri `decide` ile geri gönderirse,
+  arada ayar kapansa da "silinmez" sözü tutulur. Saklanan ret `refusal: kept` ile
+  yanıtlanır.
+- **Sıra:** `20261222170000` migration'ı (eskiler eksikse kendini durdurur), sonra
+  işlevin yeni sürümü her yerde, en son ayar. Migration yokken ayar açılırsa aynı
+  anda gelen yeni istek reddi ezebilir.
+- **Açmadan önce iki koşul daha:** veli sayfası "hesap silinir" sözünü bırakmış olmalı
   (site, `refusal` alanı) ve bakım işi zamanlanmış olmalı (cihaz reddinin 30 günü ve
   özetlerin silinmesi ona bağlıdır).
+- **Geri dönüş:** önce yalnız ayar kapatılır. İşlevin eski sürümü `kept-` sözünü
+  bilmez ve retle hesabı siler: son `kept-` bağlantısının üstünden 7 gün geçmeden
+  eski sürüm yayımlanmaz.
 - Cihaz onayı, istek günü 13 yaşından küçük olup kayıt sırasında 13'ü geçmiş ve
   ülkesi yine onay isteyen çocukta da sayılır (eskiden veliye ikinci kez sorulurdu).
-  Aynı cihazdaki daha büyük kardeş bu onayı kullanamaz: istek günü zaten 13
-  yaşındaydı. **Bilinen sınır:** aynı cihazdaki 13 yaşından küçük iki çocuk ayırt
-  edilemez, çünkü istek sırasında çocuğun adı ya da doğum tarihi alınmaz; onay bir
-  kez ve tek hesapta kullanılır.
+  Aynı cihazda istek günü 13 ya da üstü olan kardeş bu onayı kullanamaz (saat
+  dilimi için bir gün pay vardır; yinelenen istekte ilk isteğin günü sayılır).
+  **Bilinen sınır:** aynı cihazda istek günü 13'ten küçük iki çocuk ayırt edilemez,
+  çünkü istek sırasında çocuğun adı ya da doğum tarihi alınmaz; onay bir kez ve tek
+  hesapta kullanılır.
 
 **Kullanılamayan bağlantı (O2-041):** bilinmeyen, bozuk, süresi dolmuş, yeni
 postayla değişmiş ya da kullanılmış bağlantı `view` ve `decide` için hep aynı
@@ -150,7 +160,7 @@ bir istek varsa onun kaydı kendi kararına kadar durur.
 
 **Yanıtsız kalan istek (O2-056).** `motion_consent_housekeeping()` süresi geçen ve
 karara bağlanmış her kayıttan (hesap ve cihaz) özeti siler; eski kayıtlar da ilk
-koşuda temizlenir. Söz, bu iş canlıda zamanlanmışsa doğrudur; bugün kapalıdır.
+koşuda temizlenir. Söz, bu iş zamanlanmışsa doğrudur.
 
 **Anahtar ve değişimi.** `MOTION_CONSENT_DIGEST_KEY` (en az 32 karakter) ve isteğe
 bağlı `MOTION_CONSENT_DIGEST_KEY_PREVIOUS`; değerleri yalnız kurucu girer.
