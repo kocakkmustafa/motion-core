@@ -14,8 +14,9 @@ enum MotionSessionMigrationOutcome {
   /// The primary store already held the (newest) session.
   alreadyMigrated,
 
-  /// The old record was copied to the primary store, verified by a read-back,
-  /// and only then removed from the legacy store.
+  /// The old record was copied to the primary store and verified by a
+  /// read-back. The legacy copy stays until a later launch has read a session
+  /// from the primary store.
   migrated,
 
   /// Neither store held a session.
@@ -29,13 +30,20 @@ enum MotionSessionMigrationOutcome {
   fellBackToLegacy,
 }
 
-/// Moves the Supabase session from a [legacy] store to a [primary] store once,
+/// Moves the Supabase session from a [legacy] store to a [primary] store,
 /// without losing it. Pure Dart: the caller supplies both [LocalStorage]
 /// implementations (OST-058: Core ships no platform code; the host app brings
 /// its Keychain-backed store).
 ///
-/// Order of safety: the record is written to [primary], read back and compared
-/// BEFORE [legacy] is cleared. Any [primary] failure switches this instance to
+/// Order of safety: the record is written to [primary], read back and compared.
+/// [legacy] is cleared only by a LATER launch that has read a usable session
+/// from [primary]: only that proves the copy lasts. Until then every new record
+/// is written to [legacy] too, so an older session never comes back from it; a
+/// sign-out clears both. A session that starts with no old copy present is
+/// written to [primary] only. "Launch" means a new instance in a new process:
+/// create one instance per process.
+///
+/// Any [primary] failure switches this instance to
 /// [legacy] for the rest of the run instead of dropping the session. Because a
 /// fallback write can leave [primary] holding an older (possibly revoked)
 /// session, when both stores hold a usable session the one with the later
@@ -62,6 +70,11 @@ class MotionMigratingSessionStorage extends LocalStorage {
   /// False only when the legacy store failed to initialize. A single failed
   /// legacy read does not set it, so sign-out still clears the legacy copy.
   bool _legacyUsable = true;
+
+  /// True while [legacy] still holds the copy this instance moved to [primary].
+  /// Deliberately not reset by [initialize]: a second call in the same run is
+  /// not a later launch.
+  bool _legacyCopyKept = false;
   int _removeGeneration = 0;
   MotionSessionMigrationOutcome? _outcome;
 
@@ -149,7 +162,10 @@ class MotionMigratingSessionStorage extends LocalStorage {
         // Fallback write after a primary failure: legacy is the newer session.
         return _copyToPrimary(legacyRecord);
       }
-      if (legacyRecord != null || legacyGarbage) await _removeLegacyQuietly();
+      final keep = _legacyCopyKept && legacyRecord == primaryRecord;
+      if (!keep && (legacyRecord != null || legacyGarbage)) {
+        await _removeLegacyQuietly();
+      }
       return MotionSessionMigrationOutcome.alreadyMigrated;
     }
 
@@ -166,7 +182,8 @@ class MotionMigratingSessionStorage extends LocalStorage {
     return MotionSessionMigrationOutcome.nothingToMigrate;
   }
 
-  /// Write to primary, read back, compare; only then clear legacy.
+  /// Write to primary, read back, compare. Legacy keeps its copy; the next
+  /// launch finds primary populated and removes it.
   Future<MotionSessionMigrationOutcome> _copyToPrimary(String record) async {
     try {
       await primary.persistSession(record);
@@ -181,9 +198,7 @@ class MotionMigratingSessionStorage extends LocalStorage {
       _fallBackTo('primary_write_failed');
       return MotionSessionMigrationOutcome.fellBackToLegacy;
     }
-    // Verified. Only now does the old copy go; a failure here is harmless
-    // (the next launch finds primary populated and removes it).
-    await _removeLegacyQuietly();
+    _legacyCopyKept = true;
     _emit('migrated');
     return MotionSessionMigrationOutcome.migrated;
   }
@@ -222,6 +237,7 @@ class MotionMigratingSessionStorage extends LocalStorage {
   Future<void> _removeLegacyQuietly() async {
     try {
       await legacy.removePersistedSession();
+      _legacyCopyKept = false;
     } catch (_) {
       _emit('legacy_cleanup_failed');
     }
@@ -262,8 +278,23 @@ class MotionMigratingSessionStorage extends LocalStorage {
   Future<void> persistSession(String persistSessionString) async {
     final generation = _removeGeneration;
     if (!_fallback) {
+      var legacyStale = false;
+      if (_legacyCopyKept && _legacyUsable) {
+        // The kept copy follows the session, so it can never bring back an
+        // older one.
+        try {
+          await legacy.persistSession(persistSessionString);
+        } catch (_) {
+          legacyStale = true;
+          _emit('legacy_update_failed');
+        }
+        // A sign-out that started meanwhile wins.
+        if (generation != _removeGeneration) return;
+      }
       try {
         await primary.persistSession(persistSessionString);
+        // No kept copy is better than an outdated one.
+        if (legacyStale) await _removeLegacyQuietly();
         return;
       } catch (_) {
         // A sign-out that started meanwhile wins: never write the old
@@ -282,6 +313,8 @@ class MotionMigratingSessionStorage extends LocalStorage {
     _removeGeneration++;
     // Sign-out must clear both copies. Legacy is always attempted; a primary
     // failure is reported to the caller only after that.
+    final legacyCopyKept = _legacyCopyKept;
+    _legacyCopyKept = false; // a sign-in from here on goes to primary only
     Object? primaryError;
     StackTrace? primaryStack;
     try {
@@ -295,6 +328,8 @@ class MotionMigratingSessionStorage extends LocalStorage {
       try {
         await legacy.removePersistedSession();
       } catch (_) {
+        // The old copy is still there: the next sign-in must replace it.
+        _legacyCopyKept = legacyCopyKept;
         // Reported by the primary error below when there is one; otherwise
         // the legacy failure itself is the one to surface.
         if (primaryError == null) rethrow;

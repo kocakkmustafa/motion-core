@@ -40,8 +40,10 @@ Additive, opt-in store subscription shortcut in the account deletion dialog. Def
 
 Additive, opt-in session storage. Defaults keep Supabase's own storage exactly.
 
+- O2-058-T1: `MotionMigratingSessionStorage` keeps the old copy one launch longer: the first later launch that reads a usable session from the primary store removes it. Until then a refresh or a new sign-in is written to both stores; a sign-out clears both. New event code `legacy_update_failed`. No signature changes. Consumer tests that expect the old store to be empty right after the move must expect it after the next launch. A host creates one instance per process.
+
 - `MotionAccountRuntime.initialize(..., LocalStorage? sessionStorage)`: null (default) leaves Supabase's default storage untouched; only a host that passes one changes where the session is persisted.
-- New pure-Dart `MotionMigratingSessionStorage(primary:, legacy:, onEvent:)` and `MotionSessionMigrationOutcome`: moves a session from the old store to the host's store once (write, read back, compare, only then clear the old copy), discards a corrupt old record, and falls back to the old store when the new one fails so a session is never lost. Core adds no platform dependency; the host supplies the `LocalStorage` (for example Keychain-backed).
+- New pure-Dart `MotionMigratingSessionStorage(primary:, legacy:, onEvent:)` and `MotionSessionMigrationOutcome`: moves a session from the old store to the host's store once (write, read back, compare; O2-058-T1 above says when the old copy is cleared), discards a corrupt old record, and falls back to the old store when the new one fails so a session is never lost. Core adds no platform dependency; the host supplies the `LocalStorage` (for example Keychain-backed).
 - When both stores hold a usable session (a fallback write can leave the primary copy older, even revoked), the later `expires_at` wins; a garbage record never overrides a usable one; a sign-out that starts while a persist is failing wins; `primary_remove_failed` is reported.
 - `motionLegacySessionKey(url)`: the key Supabase's default storage uses (`sb-<first host label>-auth-token`), for hosts that build their own legacy store.
 - Not covered: the PKCE code verifier (short-lived, single use) keeps its Supabase default storage.
