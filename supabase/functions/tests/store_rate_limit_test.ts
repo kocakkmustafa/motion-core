@@ -1164,3 +1164,416 @@ Deno.test("OST-199: a body stream that breaks answers 400 invalid_request on del
     "parental-consent body",
   );
 });
+
+// ------------------------------------------------------------------- O2-047
+// Storage failure on the four account endpoints. One step (or the whole
+// database, or Auth) fails in three ways: an error answer, an unavailable
+// answer, no connection. Contract pinned here:
+//   * the quota store alone never decides: all four endpoints go on (fail-open)
+//     and give their normal answer;
+//   * every later step fails closed: no membership, purchase, trial offer or
+//     deletion receipt is ever claimed from a step that failed;
+//   * the failing step's own message is full of private values here, and none
+//     of them reaches an error answer or a log line.
+type Step =
+  | "auth"
+  | "slot"
+  | "review"
+  | "rowRead"
+  | "rowWrite"
+  | "ledgerRead"
+  | "ledgerWrite"
+  | "receipt"
+  | "authDelete"
+  | "store";
+
+function stepOf(url: URL, method: string): Step | null {
+  const path = url.pathname;
+  if (url.hostname === "androidpublisher.googleapis.com") return "store";
+  if (path === "/auth/v1/user") return "auth";
+  if (path.startsWith("/auth/v1/admin/users/")) return "authDelete";
+  if (path.endsWith("/rpc/motion_edge_rate_slot")) return "slot";
+  if (path.endsWith("/rpc/motion_marker_account_deleted")) return "receipt";
+  if (path.endsWith("/motion_store_review_access")) return "review";
+  if (path.endsWith("/motion_entitlements")) {
+    return method === "GET" ? "rowRead" : "rowWrite";
+  }
+  if (path.endsWith("/motion_trial_ledger")) {
+    return method === "GET" ? "ledgerRead" : "ledgerWrite";
+  }
+  return null;
+}
+
+const APPLE_TRANSACTION = "1000000000000047";
+const PRIVATE_VALUES = [
+  USER_A,
+  USER_B,
+  MARKER_A,
+  "tok-a",
+  "a1@example.invalid",
+  "purchase-token-1",
+  "stored-token",
+  APPLE_TRANSACTION,
+  OFFER.appTransactionId,
+  "fixture-server",
+  "fixture-access",
+  "MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT",
+  "MOTION_APPLE_IAP",
+];
+const SPILL = `Key (user_id, token)=(${PRIVATE_VALUES.join(", ")})`;
+
+type Fault = () => Response;
+const databaseError = (status: number, code: string): Fault => () =>
+  Response.json({ message: SPILL, details: SPILL, hint: SPILL, code }, {
+    status,
+  });
+const FAULTS: Record<string, Fault> = {
+  "error answer": databaseError(500, "XX000"),
+  "unavailable answer": databaseError(503, "PGRST001"),
+  "no connection": () => {
+    throw new TypeError(`error sending request for url (${SPILL})`);
+  },
+};
+const DATABASE_STEPS: Step[] = [
+  "slot",
+  "review",
+  "rowRead",
+  "rowWrite",
+  "ledgerRead",
+  "ledgerWrite",
+  "receipt",
+];
+
+type Seen = {
+  status: number;
+  body: Record<string, unknown>;
+  logged: string[];
+  steps: Step[];
+  /** Milliseconds the client library would have waited between read retries. */
+  waited: number;
+};
+
+/**
+ * One call while the given steps answer something else than the fixture above.
+ * Every console method is recorded, the retry waits of the database client are
+ * skipped (and added up), and no private value may appear in a log line or in
+ * an answer that is not a 200.
+ */
+async function callWith(
+  answers: Partial<Record<Step, Fault>>,
+  call: () => Promise<Response>,
+): Promise<Seen> {
+  const steps: Step[] = [];
+  const logged: string[] = [];
+  let waited = 0;
+  const base = globalThis.fetch;
+  const realTimeout = globalThis.setTimeout;
+  const methods = ["debug", "info", "log", "warn", "error", "trace"] as const;
+  const realConsole = methods.map((name) => console[name]);
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input instanceof Request ? input.url : input));
+    const step = stepOf(url, init?.method ?? "GET");
+    if (step) steps.push(step);
+    const answer = step ? answers[step] : undefined;
+    return answer ? answer() : await base(input, init);
+  }) as typeof fetch;
+  globalThis.setTimeout = ((work: () => void, ms?: number) => {
+    waited += ms ?? 0;
+    return realTimeout(work, 0);
+  }) as typeof setTimeout;
+  for (const name of methods) {
+    console[name] = (...args: unknown[]) => {
+      logged.push(
+        args.map((a) => typeof a === "string" ? a : Deno.inspect(a)).join(" "),
+      );
+    };
+  }
+  let response: Response;
+  let text: string;
+  try {
+    response = await call();
+    text = await response.text();
+  } finally {
+    globalThis.fetch = base;
+    globalThis.setTimeout = realTimeout;
+    methods.forEach((name, i) => console[name] = realConsole[i]);
+  }
+  const visible = [...logged];
+  if (response.status !== 200) {
+    visible.push(text, JSON.stringify([...response.headers]));
+  }
+  for (const value of PRIVATE_VALUES) {
+    assert(
+      !visible.some((line) => line.includes(value)),
+      `a private value reached an answer or a log line (HTTP ${response.status})`,
+    );
+  }
+  return {
+    status: response.status,
+    body: JSON.parse(text),
+    logged,
+    steps,
+    waited,
+  };
+}
+
+function playPurchase(line: Record<string, unknown> = {}, marker = MARKER_A) {
+  return () =>
+    Response.json({
+      subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
+      externalAccountIdentifiers: { obfuscatedExternalAccountId: marker },
+      lineItems: [{
+        productId: "jablab_individual",
+        expiryTime: new Date(Date.now() + 86_400_000).toISOString(),
+        offerDetails: { basePlanId: "monthly", offerTags: [] },
+        ...line,
+      }],
+    });
+}
+
+function refusedWith(seen: Seen, status: number, error: string, label: string) {
+  same(
+    { status: seen.status, body: seen.body },
+    { status, body: { error } },
+    label,
+  );
+}
+
+const callCheck = () => checkMembership("tok-a");
+const callPurchase = () => verifyPurchase("tok-a");
+const callOffer = () => offerEligibility("tok-a");
+const callDelete = () => deleteAccount("tok-a");
+const ENDPOINTS: [string, () => Promise<Response>][] = [
+  ["check-membership", callCheck],
+  ["verify-purchase", callPurchase],
+  ["offer-eligibility", callOffer],
+  ["delete-account", callDelete],
+];
+
+for (const [endpoint, call] of ENDPOINTS) {
+  Deno.test(`O2-047: ${endpoint} gives its normal answer when only the quota store fails`, async () => {
+    const withoutTimes = (seen: Seen) => {
+      const { expiresAt: _e, lastVerifiedAt: _l, ...rest } = seen.body;
+      return { status: seen.status, body: rest, steps: seen.steps };
+    };
+    reset();
+    playAnswer = playPurchase();
+    const healthy = await callWith({}, call);
+    assert(healthy.status === 200, `healthy: ${healthy.status}`);
+    same(healthy.logged, [], "healthy: no log line");
+    for (const [kind, fault] of Object.entries(FAULTS)) {
+      reset();
+      playAnswer = playPurchase();
+      const seen = await callWith({ slot: fault }, call);
+      same(withoutTimes(seen), withoutTimes(healthy), `${kind}: same answer`);
+      same(seen.logged, [UNAVAILABLE_LINE(endpoint)], `${kind}: one line`);
+      assert(seen.waited === 0, `${kind}: the quota call is not repeated`);
+    }
+  });
+}
+
+Deno.test("O2-047: the whole database fails: nothing is granted, offered or written; deletion depends on Auth alone", async () => {
+  for (const [kind, fault] of Object.entries(FAULTS)) {
+    const down = Object.fromEntries(
+      DATABASE_STEPS.map((step) => [step, fault]),
+    );
+
+    reset();
+    withStoredRow();
+    const check = await callWith(down, callCheck);
+    refusedWith(check, 503, "membership_unavailable", `${kind}: membership`);
+    assert(!check.steps.includes("store"), `${kind}: the store is not asked`);
+
+    reset();
+    playAnswer = playPurchase();
+    const purchase = await callWith(down, callPurchase);
+    refusedWith(purchase, 503, "verification_write_failed", `${kind}: buy`);
+    assert(!purchase.steps.includes("rowWrite"), `${kind}: no write tried`);
+
+    reset();
+    const offer = await callWith(down, callOffer);
+    refusedWith(offer, 503, "server_unavailable", `${kind}: offer`);
+
+    // The client library repeats a failed READ (1 + 2 + 4 s) before it gives
+    // up. The first failed read ends the call, so the waits never add up.
+    for (const seen of [check, purchase, offer]) {
+      assert(seen.waited <= 7000, `${kind}: waited ${seen.waited} ms`);
+    }
+
+    reset();
+    const deletion = await callWith(down, callDelete);
+    same(
+      { status: deletion.status, body: deletion.body, steps: deletion.steps },
+      {
+        status: 200,
+        body: { deleted: true, userId: USER_A },
+        steps: ["auth", "slot", "authDelete"],
+      },
+      `${kind}: deletion`,
+    );
+  }
+});
+
+Deno.test("O2-047: Auth fails: every endpoint refuses, takes no slot and does nothing", async () => {
+  // Today's answers, kept for the released clients: check-membership says 503
+  // (OST-155), the other three 401.
+  const refusals: Record<string, [number, string]> = {
+    "check-membership": [503, "server_unavailable"],
+    "verify-purchase": [401, "unauthorized"],
+    "offer-eligibility": [401, "unauthorized"],
+    "delete-account": [401, "unauthorized"],
+  };
+  for (const [kind, fault] of Object.entries(FAULTS)) {
+    for (const [endpoint, call] of ENDPOINTS) {
+      reset();
+      playAnswer = playPurchase();
+      const seen = await callWith({ auth: fault }, call);
+      refusedWith(seen, ...refusals[endpoint], `${kind}: ${endpoint}`);
+      same(seen.steps, ["auth"], `${kind}: ${endpoint} stops at Auth`);
+    }
+  }
+});
+
+Deno.test("O2-047: check-membership never answers active from a step that failed", async () => {
+  for (const [kind, fault] of Object.entries(FAULTS)) {
+    // The store confirms the subscription; one database step fails.
+    for (const step of ["review", "rowRead", "rowWrite"] as const) {
+      reset();
+      withStoredRow();
+      playAnswer = playPurchase();
+      const seen = await callWith({ [step]: fault }, callCheck);
+      refusedWith(seen, 503, "membership_unavailable", `${kind}: ${step}`);
+    }
+    // The trial ledger is no membership evidence: the answer stays, and an
+    // unknown trial is not offered.
+    reset();
+    withStoredRow();
+    playAnswer = playPurchase();
+    const ledger = await callWith({ ledgerRead: fault }, callCheck);
+    same(
+      { status: ledger.status, body: ledger.body },
+      {
+        status: 200,
+        body: {
+          active: true,
+          anyActive: true,
+          motionPlusTrialAvailable: false,
+        },
+      },
+      `${kind}: ledger`,
+    );
+    // The store cannot be asked: refused, although a row is stored.
+    reset();
+    withStoredRow();
+    const store = await callWith({ store: fault }, callCheck);
+    refusedWith(store, 503, "store_unavailable", `${kind}: store`);
+    same(store.logged, [], `${kind}: a store failure logs nothing`);
+  }
+});
+
+Deno.test("O2-047: verify-purchase confirms nothing until every write is stored, and a retry then succeeds", async () => {
+  const trial = {
+    productId: "jablab_motion_plus",
+    offerDetails: { basePlanId: "monthly", offerTags: ["motion-plus-trial"] },
+  };
+  const buyTrial = () =>
+    verifyPurchase("tok-a", { ...PURCHASE, productId: "jablab_motion_plus" });
+  const writeFaults = {
+    ...FAULTS,
+    "unique key taken": databaseError(409, "23505"),
+  };
+  for (const [kind, fault] of Object.entries(writeFaults)) {
+    for (const step of ["rowRead", "rowWrite", "ledgerWrite"] as const) {
+      reset();
+      playAnswer = playPurchase(trial);
+      const seen = await callWith({ [step]: fault }, buyTrial);
+      refusedWith(seen, 503, "verification_write_failed", `${kind}: ${step}`);
+      same(seen.logged, [], `${kind}: ${step} logs nothing`);
+      const retry = await callWith(
+        { ledgerWrite: () => new Response(null, { status: 201 }) },
+        buyTrial,
+      );
+      assert(retry.status === 200, `${kind}: ${step} retry ${retry.status}`);
+      assert(retry.steps.includes("ledgerWrite"), "the trial is recorded");
+    }
+  }
+});
+
+Deno.test("O2-047: an Ostinato restore answers unavailable when the owner or the deletion receipt cannot be read", async () => {
+  const restore = () =>
+    verifyPurchase("tok-a", {
+      ...PURCHASE,
+      originatingAppId: "ostinato",
+      productId: "ostinato_individual",
+    });
+  const otherMarker = await sha256Hex(USER_B);
+  for (const [kind, fault] of Object.entries(FAULTS)) {
+    for (const step of ["rowRead", "receipt"] as const) {
+      reset();
+      playAnswer = playPurchase(
+        { productId: "ostinato_individual" },
+        otherMarker,
+      );
+      const seen = await callWith({ [step]: fault }, restore);
+      refusedWith(seen, 503, "verification_write_failed", `${kind}: ${step}`);
+      assert(seen.steps.includes(step), `${kind}: ${step} was reached`);
+      assert(!seen.steps.includes("rowWrite"), `${kind}: ${step} no write`);
+    }
+  }
+});
+
+Deno.test("O2-047: a store failure on verify-purchase leaks neither the receipt nor a setting name", async () => {
+  for (const [kind, fault] of Object.entries(FAULTS)) {
+    reset();
+    const seen = await callWith({ store: fault }, callPurchase);
+    refusedWith(seen, 503, "store_unavailable", kind);
+    same(seen.logged, [], `${kind}: no log line`);
+  }
+  reset();
+  const apple = await callWith({}, () =>
+    verifyPurchase("tok-a", {
+      originatingAppId: "jablab",
+      store: "apple",
+      productId: "com.yulalab.jablab.individual.monthly",
+      verificationData: "",
+      transactionId: APPLE_TRANSACTION,
+    }));
+  refusedWith(apple, 503, "store_not_configured", "Apple keys missing");
+  same(apple.logged, [], "Apple keys missing: no log line");
+});
+
+Deno.test("O2-047: offer-eligibility never offers a trial it could not check or a denial it could not sign", async () => {
+  for (const [kind, fault] of Object.entries(FAULTS)) {
+    reset();
+    const seen = await callWith({ ledgerRead: fault }, callOffer);
+    refusedWith(seen, 503, "server_unavailable", kind);
+  }
+  reset();
+  const unsigned = await callWith(
+    { ledgerRead: () => Response.json([{ user_id: USER_A }]) },
+    callOffer,
+  );
+  refusedWith(unsigned, 503, "store_not_configured", "signing key missing");
+  same(unsigned.logged, [], "signing key missing: no log line");
+});
+
+Deno.test("O2-047: a deletion that Auth did not confirm gives no receipt and still counts against the quota", async () => {
+  for (const [kind, fault] of Object.entries(FAULTS)) {
+    reset();
+    for (let i = 1; i <= DELETE_LIMIT; i++) {
+      const seen = await callWith({ authDelete: fault }, callDelete);
+      refusedWith(seen, 500, "deletion_failed", `${kind}: attempt ${i}`);
+      same(seen.logged, [], `${kind}: no log line`);
+    }
+    const over = await callWith({}, callDelete);
+    refusedWith(over, 429, "rate_limited", `${kind}: over the quota`);
+    assert(!over.steps.includes("authDelete"), `${kind}: Auth is not asked`);
+    clock += WINDOW_SECONDS * 1000;
+    const later = await callWith({}, callDelete);
+    same(
+      { status: later.status, body: later.body },
+      { status: 200, body: { deleted: true, userId: USER_A } },
+      `${kind}: the next window deletes`,
+    );
+  }
+});

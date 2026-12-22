@@ -23,6 +23,18 @@ Dört uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı ça
 
 Kodda kayıtlı gerekçe tektir (`_shared/motion_edge_rate_limit.ts:62-67` yorumu): uçlar zaten aynı veritabanına bağlıdır ve bozuk bir sınırlayıcı ödeme yapan müşteriyi kilitlememelidir. Dört uç aynı işlevi kullandığı için davranış dördünde de aynıdır. Hesap silme yolunun kesilmemesi için ayrı bir gerekçe kodda yazılı değildir.
 
+### Depo arızasında bugünkü yanıtlar (O2-047)
+Sınırlayıcı tek başına bozulursa dört uç da normal yanıtını verir. Sonraki adımlar kapalı tarafa düşer: başarısız bir adımdan üyelik, satın alma, deneme teklifi ya da silme makbuzu çıkmaz. Sabitleyen testler: `store_rate_limit_test.ts` içindeki `O2-047` testleri (hata yanıtı, 503 ve bağlantı yok; her biri ayrı), gerçek veritabanında `tests/local/store_rate_limit_local_test.ts`.
+
+| Uç | Kota (10 dk) | Yalnız sınırlayıcı bozuk | Bütün veritabanı bozuk | Auth yanıt vermiyor | Mağaza yanıt vermiyor |
+|---|---|---|---|---|---|
+| `check-membership` | 90 | normal yanıt | 503 `membership_unavailable`, mağazaya sorulmaz | 503 `server_unavailable` | 503 `store_unavailable` (taze ya da başka geçerli satır yoksa) |
+| `verify-purchase` | 30 | normal yanıt | 503 `verification_write_failed`, yazma yok; yeniden denenebilir | 401 `unauthorized` | 503 `store_unavailable` |
+| `offer-eligibility` | 30 | normal yanıt | 503 `server_unavailable`, teklif ve imza yok | 401 `unauthorized` | mağazaya sormaz |
+| `delete-account` | 5 | normal yanıt | silme sürer (yalnız Auth'a bağlıdır) | 401 `unauthorized`; silme adımında hata: 500 `deletion_failed`, makbuz yok, deneme kotadan düşer | mağazaya sormaz |
+
+Hata yanıtları yalnız sabit `error` kodunu taşır; kimlik, e-posta, belirteç, satın alma belirteci ve ayar adı ne yanıta ne günlüğe girer. Deneme defteri okunamazsa `check-membership` yanıtı sürer, `motionPlusTrialAvailable` `false` olur.
+
 Kapsam dışı: iki uç (`motion-observe`, `motion-parental-consent`) bu işlevi çağırmaz ve bu satırı yazmaz; sınırları kendi veritabanı çağrılarındadır ve o çağrı hata verdiğinde istek sürmez.
 - `motion-observe` kimliksizdir: `motion-observe/index.ts:65-72` ve `_shared/motion_observation.ts:244-247` (yanıt 503, gözlem kaydedilmez, ayrı bir `motion_observation_failed` satırı yazılır).
 - `motion-parental-consent` içinde belirteç isteyen "request" eylemi (`handleRequest`, satır 270; belirteç denetimi 276-296): günlük e-posta sınırı çağrısı hata verirse yanıt 503'tür (`motion-parental-consent/index.ts:376-379`). Aynı ucun öbür eylemleri bu belgenin konusu değildir.
