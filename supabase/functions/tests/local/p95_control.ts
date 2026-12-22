@@ -40,6 +40,8 @@ function controlThread() {
     const get = async (path: string, key: string, bearer: string) => {
       const response = await fetch(`${data.apiUrl}${path}`, {
         headers: { apikey: key, Authorization: `Bearer ${bearer}` },
+        // A request that never answers must not hold up the end of the run.
+        signal: AbortSignal.timeout(10_000),
       });
       await response.arrayBuffer();
       return response.status === 200;

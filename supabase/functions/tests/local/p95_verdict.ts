@@ -14,7 +14,10 @@
 //
 // The control (p95_control.ts) is a fixed series of small requests to the same
 // local stack that contains no code of the function, recorded while the calls
-// run. No call is ever removed from the p95, whatever the control says.
+// run. What a round takes beyond its time on a calm computer (a fixed figure,
+// not the median of the same run: load that lasts all run would hide in that)
+// is what the computer cost. No call is ever removed from the p95, whatever
+// the control says.
 
 export type CallSample = {
   /** The simulated person who made the call. */
@@ -27,7 +30,9 @@ export type CallSample = {
   ms: number;
   status: number;
   active: boolean;
-  /** Store lookups this call made, and how many it had to make. */
+  /** The answer says that no stored row failed to verify. */
+  allVerified: boolean;
+  /** Store lookups ANSWERED during this call, and how many it needed. */
   lookups: number;
   expectedLookups: number;
 };
@@ -36,12 +41,27 @@ export type ControlSample = { start: number; ms: number; ok: boolean };
 
 export type Rules = {
   limitMs: number;
+  /** One store round trip; no full answer can be quicker. */
+  storeMs: number;
+  /** One control round on a calm computer. */
+  controlCalmMs: number;
   minCalls: number;
   minPeople: number;
   minControls: number;
 };
 
-export type AnswerKind = "full" | "refused" | "cached" | "partial" | "error";
+export type AnswerKind =
+  | "full"
+  | "refused"
+  | "cached"
+  | "partial"
+  | "early"
+  | "error";
+
+/** A control round this close to its calm time is ordinary jitter. */
+const CONTROL_JITTER_MS = 50;
+/** Timers may round down by a moment. */
+const TIMER_SLACK_MS = 2;
 
 export type Verdict = {
   verdict: "FAST" | "SLOW_CODE" | "BUSY_COMPUTER" | "NOT_A_MEASUREMENT";
@@ -68,11 +88,15 @@ export function percentile(values: number[], p: number): number {
   return sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
 }
 
-export function answerKind(call: CallSample): AnswerKind {
+export function answerKind(call: CallSample, storeMs: number): AnswerKind {
   if (call.status === 429) return "refused";
   if (call.status !== 200 || !call.active) return "error";
-  if (call.lookups === call.expectedLookups) return "full";
-  return call.lookups === 0 ? "cached" : "partial";
+  if (call.lookups === 0) return "cached";
+  if (call.lookups !== call.expectedLookups || !call.allVerified) {
+    return "partial";
+  }
+  // Quicker than the store: the answer did not wait for it.
+  return call.ms < storeMs - TIMER_SLACK_MS ? "early" : "full";
 }
 
 type Span = { start: number; ms: number };
@@ -103,12 +127,12 @@ export function judge(
     refused: 0,
     cached: 0,
     partial: 0,
+    early: 0,
     error: 0,
   };
-  for (const call of calls) kinds[answerKind(call)]++;
+  for (const call of calls) kinds[answerKind(call, rules.storeMs)]++;
   const times = calls.map((call) => call.ms);
   const controlTimes = controls.map((control) => control.ms);
-  const controlP50 = percentile(controlTimes, 0.5);
   const over = calls.filter((call) => call.ms > rules.limitMs);
   // A slow call is explained when a control round in flight at the same moment
   // lost at least the time by which the call missed the limit.
@@ -116,7 +140,8 @@ export function judge(
     over.filter((call) =>
       !controls.some((control) =>
         overlap(call, control) &&
-        control.ms - controlP50 >= call.ms - rules.limitMs
+        control.ms - rules.controlCalmMs >=
+          Math.max(CONTROL_JITTER_MS, call.ms - rules.limitMs)
       )
     ).length;
   const result: Verdict = {
@@ -130,7 +155,7 @@ export function judge(
     moments: countMoments(over),
     unexplained,
     controls: controls.length,
-    controlP50,
+    controlP50: percentile(controlTimes, 0.5),
     controlP95: percentile(controlTimes, 0.95),
     controlMax: Math.max(0, ...controlTimes),
   };
@@ -139,7 +164,15 @@ export function judge(
   if (calls.length < rules.minCalls) {
     invalid.push(`${calls.length} calls, at least ${rules.minCalls} needed`);
   }
-  for (const kind of ["refused", "cached", "partial", "error"] as const) {
+  for (
+    const kind of [
+      "refused",
+      "cached",
+      "partial",
+      "early",
+      "error",
+    ] as const
+  ) {
     if (kinds[kind] > 0) {
       invalid.push(`${kinds[kind]} of ${calls.length} calls are "${kind}"`);
     }

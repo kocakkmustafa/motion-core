@@ -8,8 +8,9 @@
 //   * a random pause before every call. Three people without a pause fall into
 //     step, so one pause of the computer hits three calls at once and three of
 //     60 calls already ARE the p95;
-//   * every single call must have done the whole work: 200, member, one store
-//     lookup per stored row. Refused, cached or failed calls void the run;
+//   * every single call must have done the whole work: 200, member, every
+//     stored row verified by one answered store lookup. Refused, cached or
+//     failed calls void the run;
 //   * a control thread says whether the computer was slow at that moment
 //     (p95_control.ts, p95_verdict.ts). Only the verdict FAST is green.
 //
@@ -29,7 +30,6 @@ import {
 } from "./support.ts";
 import { sharedNow, startControl } from "./p95_control.ts";
 import {
-  answerKind,
   type CallSample,
   describe,
   judge,
@@ -59,6 +59,8 @@ const CALLS_PER_PERSON = 5; // per row count: 15 in all, far below the limit
 const ROW_COUNTS = [1, 5, 10];
 const RULES: Rules = {
   limitMs: 500,
+  storeMs: STORE_LATENCY_MS,
+  controlCalmMs: 150,
   minCalls: 100,
   minPeople: 20,
   minControls: 20,
@@ -108,9 +110,9 @@ guard.stub(PLAY, async (url) => {
   const token = decodeURIComponent(url.pathname.split("/").pop() ?? "");
   const purchase = purchases.get(token);
   if (!purchase) return new Response(null, { status: 404 });
-  purchase.person.lookups++;
   if (storeDown) return new Response(null, { status: 503 });
   await wait(STORE_LATENCY_MS);
+  purchase.person.lookups++; // counted when answered, not when asked
   return Response.json({
     subscriptionState: "SUBSCRIPTION_STATE_ACTIVE",
     externalAccountIdentifiers: {
@@ -155,12 +157,17 @@ async function growRows(person: Person, count: number): Promise<void> {
   }
 }
 
-/** Makes the stored rows too old to answer: the next call asks the store. */
-async function makeStale(person: Person): Promise<void> {
+async function stampRows(person: Person, verifiedAt: string): Promise<void> {
   await rest(env, "PATCH", `motion_entitlements?user_id=eq.${person.user.id}`, {
-    verified_at: staleTime(),
+    verified_at: verifiedAt,
   });
 }
+
+/** Makes the stored rows too old to answer: the next call asks the store. */
+const makeStale = (person: Person) => stampRows(person, staleTime());
+/** Verified this moment: the stored rows answer, the store is not asked. */
+const makeFresh = (person: Person) =>
+  stampRows(person, new Date().toISOString());
 
 function ask(accessToken: string): Promise<Response> {
   return handler(
@@ -178,7 +185,7 @@ function ask(accessToken: string): Promise<Response> {
 /** Creates the people, runs the work, deletes every one of them again. */
 async function withPeople(
   count: number,
-  work: (people: Person[], controlUser: TestUser) => Promise<void>,
+  work: (people: Person[]) => Promise<void>,
 ): Promise<void> {
   const users: TestUser[] = [];
   let failed = true;
@@ -196,9 +203,7 @@ async function withPeople(
         busy: false,
       });
     }
-    const controlUser = await createTestUser(env);
-    users.push(controlUser);
-    await work(people, controlUser);
+    await work(people);
     failed = false;
   } finally {
     const deleted = await Promise.allSettled(
@@ -216,7 +221,8 @@ async function withPeople(
 type Measure = {
   label: string;
   people: Person[];
-  controlUser: TestUser;
+  /** Signs in for the control only; makes no membership call. */
+  controlPerson: Person;
   callsPerPerson: number;
   rules: Rules;
   /** Before each call, outside the timing; the default makes the rows stale. */
@@ -230,7 +236,11 @@ async function measure(options: Measure): Promise<Verdict> {
   const calls: CallSample[] = [];
   const total = people.length * options.callsPerPerson;
   let next = 0;
-  const stopControl = startControl(env, options.controlUser, STORE_LATENCY_MS);
+  const stopControl = startControl(
+    env,
+    options.controlPerson.user,
+    STORE_LATENCY_MS,
+  );
   const worker = async () => {
     while (next < total) {
       const index = next++ % people.length;
@@ -245,7 +255,10 @@ async function measure(options: Measure): Promise<Verdict> {
         const start = sharedNow();
         await options.extraWork?.();
         const response = await ask(person.user.accessToken);
-        const body = await response.json() as { active?: boolean };
+        const body = await response.json() as {
+          active?: boolean;
+          motionPlusTrialAvailable?: boolean;
+        };
         calls.push({
           person: index,
           account: person.account,
@@ -254,6 +267,9 @@ async function measure(options: Measure): Promise<Verdict> {
           ms: sharedNow() - start,
           status: response.status,
           active: body.active === true,
+          // Nobody here had a trial, so the function withholds it only when
+          // some row could not be verified.
+          allVerified: body.motionPlusTrialAvailable === true,
           lookups: person.lookups - before,
           expectedLookups: person.rows,
         });
@@ -265,10 +281,11 @@ async function measure(options: Measure): Promise<Verdict> {
   const outcomes = await Promise.allSettled(
     Array.from({ length: IN_FLIGHT }, worker),
   );
-  const controls = await stopControl();
-  for (const outcome of outcomes) {
+  const [control] = await Promise.allSettled([stopControl()]);
+  for (const outcome of [...outcomes, control]) {
     if (outcome.status === "rejected") throw outcome.reason;
   }
+  const controls = control.status === "fulfilled" ? control.value : [];
   const verdict = judge(calls, controls, options.rules);
   console.log(
     `${new Date().toISOString()} ${describe(options.label, verdict)}`,
@@ -277,7 +294,7 @@ async function measure(options: Measure): Promise<Verdict> {
 }
 
 Deno.test(`O2-101 membership p95 <= ${RULES.limitMs} ms, one session per person, 1, 5 and 10 rows`, async () => {
-  await withPeople(PEOPLE, async (people, controlUser) => {
+  await withPeople(PEOPLE + 1, async ([controlPerson, ...people]) => {
     const verdicts: Verdict[] = [];
     for (const rowCount of ROW_COUNTS) {
       for (const person of people) await growRows(person, rowCount);
@@ -285,7 +302,7 @@ Deno.test(`O2-101 membership p95 <= ${RULES.limitMs} ms, one session per person,
         await measure({
           label: `rows ${rowCount}`,
           people,
-          controlUser,
+          controlPerson,
           callsPerPerson: CALLS_PER_PERSON,
           rules: RULES,
         }),
@@ -297,9 +314,11 @@ Deno.test(`O2-101 membership p95 <= ${RULES.limitMs} ms, one session per person,
     );
     if (red.length > 0) throw new Error(red.join("\n"));
     // Rows are asked in parallel: one after the other would add about 900 ms
-    // for ten rows. The median, because a pause of the computer moves it less.
+    // for ten rows. The median, because a pause of the computer moves it less;
+    // what the control lost between the two blocks is the computer's share.
     const [one, , ten] = verdicts.map((v) => v.p50);
-    if (ten > one + 3 * STORE_LATENCY_MS) {
+    const load = verdicts[2].controlP50 - verdicts[0].controlP50;
+    if (ten > one + 3 * STORE_LATENCY_MS + Math.max(0, load)) {
       throw new Error(
         `the median grows with the rows: ${one.toFixed(0)} ms for 1, ${
           ten.toFixed(0)
@@ -311,7 +330,7 @@ Deno.test(`O2-101 membership p95 <= ${RULES.limitMs} ms, one session per person,
 });
 
 Deno.test("O2-101 false positive: a run of real refusals, cached answers or errors is not a measurement", async () => {
-  await withPeople(EXAMPLE_PEOPLE, async (people, controlUser) => {
+  await withPeople(EXAMPLE_PEOPLE + 1, async ([controlPerson, ...people]) => {
     for (const person of people) await growRows(person, 1);
     const example = (
       label: string,
@@ -321,7 +340,7 @@ Deno.test("O2-101 false positive: a run of real refusals, cached answers or erro
       measure({
         label: `bad example, ${label}`,
         people,
-        controlUser,
+        controlPerson,
         callsPerPerson: 10,
         rules: EXAMPLE_RULES,
         ...change,
@@ -341,12 +360,7 @@ Deno.test("O2-101 false positive: a run of real refusals, cached answers or erro
     } finally {
       storeDown = false;
     }
-    // One real answer writes a fresh row; after it nobody makes the row stale.
-    for (const person of people) {
-      await (await ask(person.user.accessToken)).body?.cancel();
-    }
-    const nothing = () => Promise.resolve();
-    await example("stored rows answer", { prepare: nothing }, "cached");
+    await example("stored rows answer", { prepare: makeFresh }, "cached");
     // Use up the limit of each account through the real quota function.
     for (const person of people) {
       let seconds: unknown = 0;
@@ -365,7 +379,7 @@ Deno.test("O2-101 false positive: a run of real refusals, cached answers or erro
 });
 
 Deno.test("O2-101 slow code is red: 600 ms of extra work per call", async () => {
-  await withPeople(EXAMPLE_PEOPLE, async (people, controlUser) => {
+  await withPeople(EXAMPLE_PEOPLE + 1, async ([controlPerson, ...people]) => {
     for (const person of people) await growRows(person, 1);
     const waits = () => wait(600);
     // Blocks the whole test process; the control thread must not feel it.
@@ -383,7 +397,7 @@ Deno.test("O2-101 slow code is red: 600 ms of extra work per call", async () => 
       const verdict = await measure({
         label: `bad example, slow code that ${label}`,
         people,
-        controlUser,
+        controlPerson,
         callsPerPerson: 10,
         rules: EXAMPLE_RULES,
         extraWork,
@@ -392,6 +406,8 @@ Deno.test("O2-101 slow code is red: 600 ms of extra work per call", async () => 
       // On a very busy computer the name may be BUSY_COMPUTER; never a pass.
       const red = ["SLOW_CODE", "BUSY_COMPUTER"].includes(verdict.verdict);
       assertEquals(red, true, `${label}: red, not ${verdict.verdict}`);
+      // In the test's own thread half the rounds would wait for a 600 ms block.
+      assertEquals(verdict.controlP50 < 600, true, "the control runs apart");
     }
   });
 });
@@ -424,38 +440,26 @@ Deno.test(`O2-101 shared account: its sessions share one limit of ${ACCOUNT_LIMI
     assertEquals(new Set(ids.map((id) => id.account)).size, 1, "accounts");
     assertEquals(new Set(ids.map((id) => id.session)).size, 3, "sessions");
 
-    const kind = async (person: Person, token: string) => {
-      const before = person.lookups;
-      const response = await ask(token);
+    // Rows verified this moment: whether the store is asked plays no part.
+    await makeFresh(shared);
+    for (let i = 0; i < ACCOUNT_LIMIT; i++) {
+      const response = await ask(tokens[i % tokens.length]);
       const body = await response.json() as { active?: boolean };
-      const seconds = Number(response.headers.get("Retry-After"));
-      if (response.status === 429 && !(seconds >= 1 && seconds <= 600)) {
-        throw new Error(`Retry-After ${seconds}`);
-      }
-      return answerKind({
-        person: 0,
-        ...identity(token),
-        start: 0,
-        ms: 1,
-        status: response.status,
-        active: body.active === true,
-        lookups: person.lookups - before,
-        expectedLookups: 0,
-      });
-    };
-    // One full answer, then the stored row answers: each still uses the limit.
-    await (await ask(tokens[0])).body?.cancel();
-    const allowed = [];
-    for (let i = 1; i < ACCOUNT_LIMIT; i++) {
-      allowed.push(await kind(shared, tokens[i % tokens.length]));
+      assertEquals(
+        [response.status, body.active],
+        [200, true],
+        `call ${i + 1} of the account`,
+      );
     }
-    assertEquals(
-      allowed.filter((k) => k === "refused").length,
-      0,
-      `refusals among the first ${ACCOUNT_LIMIT} calls of three sessions`,
-    );
     for (const token of tokens) {
-      assertEquals(await kind(shared, token), "refused", "after the limit");
+      const response = await ask(token);
+      assertEquals(
+        [response.status, await response.json()],
+        [429, { error: "rate_limited" }],
+        "every session after the limit",
+      );
+      const seconds = Number(response.headers.get("Retry-After"));
+      assertEquals(seconds >= 1 && seconds <= 600, true, "Retry-After");
     }
     assertEquals(
       await rest(

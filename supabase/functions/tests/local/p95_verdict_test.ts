@@ -15,6 +15,8 @@ import { assertEquals } from "./support.ts";
 
 const RULES: Rules = {
   limitMs: 500,
+  storeMs: 100,
+  controlCalmMs: 150,
   minCalls: 100,
   minPeople: 20,
   minControls: 20,
@@ -30,6 +32,7 @@ function goodCalls(change: (i: number) => Partial<CallSample> = () => ({})) {
     ms: 180,
     status: 200,
     active: true,
+    allVerified: true,
     lookups: 1,
     expectedLookups: 1,
     ...change(i),
@@ -78,7 +81,10 @@ Deno.test("O2-101 false positive: only refusals, cached answers or errors", () =
     ["error", { ms: 15, status: 401, active: false, lookups: 0 }],
     ["error", { ms: 30, status: 503, active: false }],
     ["error", { ms: 30, active: false }],
-    ["partial", { ms: 40, expectedLookups: 10 }],
+    ["partial", { ms: 140, expectedLookups: 10 }],
+    ["partial", { ms: 140, allVerified: false }],
+    // Asked the store, but answered without waiting for it.
+    ["early", { ms: 60 }],
   ];
   for (const [kind, change] of rejected) {
     expectRejected(
@@ -186,7 +192,7 @@ Deno.test("O2-101 busy computer: a pause that hits calls and control alike", () 
 });
 
 Deno.test("O2-101 a pause elsewhere, or one too short, does not excuse the code", () => {
-  // Round 5 runs at 0.8 s; round 50 at 8.0 s loses 249 ms, 250 are needed.
+  // Round 5 runs at 0.8 s; round 50 at 8.0 s lost 249 ms, 250 are needed.
   for (const [round, ms] of [[5, 700], [50, 399]]) {
     expectVerdict(
       judge(
@@ -209,6 +215,30 @@ Deno.test("O2-101 busy computer: the control alone breaks the limit", () => {
     ),
     "BUSY_COMPUTER",
     "the control alone has a p95 of 650 ms",
+  );
+});
+
+Deno.test("O2-101 busy computer: steady load from the first call to the last", () => {
+  const steady = (callMs: number) =>
+    judge(
+      goodCalls(() => ({ ms: callMs })),
+      goodControls(() => ({ ms: 400 })),
+      RULES,
+    );
+  // Every round lost 250 ms: that explains 600 ms, but not 800.
+  expectVerdict(steady(600), "BUSY_COMPUTER", "0 of 100 slow calls");
+  expectVerdict(steady(800), "SLOW_CODE", "100 of 100 slow calls");
+});
+
+Deno.test("O2-101 ordinary jitter of the control does not excuse a small miss", () => {
+  expectVerdict(
+    judge(
+      goodCalls(() => ({ ms: 510 })),
+      goodControls((i) => i % 3 === 0 ? { ms: 162 } : {}),
+      RULES,
+    ),
+    "SLOW_CODE",
+    "100 of 100 slow calls",
   );
 });
 
