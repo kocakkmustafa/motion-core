@@ -76,6 +76,14 @@ jobs:
       - name: SQL testi (motion_trial_ledger.sql)
         run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_trial_ledger.sql
 
+      - name: Every SQL test file has its own step
+        run: |
+          grep -E '^        run: tools/local_supabase/run_local_suite\.sh sql supabase/tests/[^ ]+\.sql$' .github/workflows/rls.yml | sed 's/.* //' | sort > "$RUNNER_TEMP/listed"
+          git ls-files -z ':(icase)supabase/tests/*.sql' | tr '\0' '\n' | sort > "$RUNNER_TEMP/present"
+          [ -s "$RUNNER_TEMP/listed" ] || { echo "FAIL: no SQL test step was recognised; update this step with them"; exit 1; }
+          diff "$RUNNER_TEMP/listed" "$RUNNER_TEMP/present" || { echo "FAIL: '<' has a step but is not in the repo, '>' is in the repo but never runs"; exit 1; }
+          echo "OK: $(wc -l < "$RUNNER_TEMP/listed") SQL test files, each with its own step"
+
       - name: Yığını durdur
         if: always()
         run: tools/local_supabase/run_local_suite.sh down
