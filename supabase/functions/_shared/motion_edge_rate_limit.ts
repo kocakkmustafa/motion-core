@@ -5,6 +5,7 @@
 // or store call, so a refused call costs the stores and the database nothing.
 // One fixed window per (account, endpoint); see
 // migrations/20261202150000_motion_edge_rate_limit.sql.
+import { noteHealth } from "./motion_health_note.ts";
 
 export interface RateLimit {
   /** Stored with the counter; at most 40 characters. */
@@ -99,6 +100,8 @@ export async function rateLimitRefusal(
       event: "motion_rate_limit_unavailable",
       endpoint: rate.endpoint,
     }));
+    // For the health alarm (O2-099); does nothing while that is off.
+    noteHealth("limiter");
     return null;
   }
   if (seconds === 0) return null;

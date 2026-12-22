@@ -90,6 +90,11 @@ yoktur" denemez; satır zamanının saate yuvarlanması, günlüğe erişimi ola
 birinin bir satırı bir isteğe eşlemesini zorlaştırmak içindir. Gizlilik etiketi
 bu ayrımı yansıtmalıdır.
 
+**Aynı sayaç tablosundaki alarm satırları (O2-099):** `n:` ve `h:` ile başlayan
+satırlar sağlık alarmınındır: arızanın adı ve zamanı, kişi ya da cihaz bağı yok.
+Alarm kapalıyken yazılmaz. `h:` satırları (en çok on kadar) alarmın durumudur ve
+günlük temizliğe girmez (`docs/94-SAGLIK-ALARMI.md`).
+
 ## Hız tavanları (TAHMİN, ölçülmedi)
 
 UTC günü başına cihaz başı **50** olay; genel tavan ikidir ve birbirinden

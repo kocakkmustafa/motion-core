@@ -3,13 +3,13 @@
 **Statü:** taslak · maliyet 0 USD · canlı okuma bu belgeyle yapılmadı (aşağıdaki "Doğrulanmadı" listesi). Amaç: edge hız sınırlayıcısının kendisi çalışmadığında yazılan tek satırı haftalık turda okumak; sayaç, eşik ve alarm yolu yazılı olsun.
 
 ## 1. Olay nedir
-Kod: `supabase/functions/_shared/motion_edge_rate_limit.ts`, işlev `rateLimitRefusal` (satır 76).
-- Sınırlayıcı çağrısı `admin.rpc("motion_edge_rate_slot", ...)` (satır 83-88). Çağrının süre sınırı 3 saniyedir (`RATE_SLOT_TIMEOUT_MS`, satır 60): o sürede tamamlanmayan yanıt da hata sayılır. Hata dönerse `seconds` boş kalır (satır 89); çağrı istisna fırlatırsa yine boş kalır (satır 90-92).
-- Satır yazılır (satır 93-102) şu durumlarda: `seconds` bir sayı değilse, tam sayı değilse ya da 0'dan küçükse. Yani RPC hatası, ağ hatası, süre aşımı ve geçersiz yanıt aynı sayılır. Testler: `supabase/functions/tests/store_rate_limit_test.ts:544` (null, metin, kesirli, negatif, nesne, boolean, ağ hatası) ve aynı dosyada adı `O2-047-F: a quota store that does not answer in time` ile başlayan test (süre aşımı).
-- Satır: `console.error(JSON.stringify({event: "motion_rate_limit_unavailable", endpoint: rate.endpoint}))` (satır 98-101). Yalnız iki alan: `event` ve `endpoint`.
-- `endpoint` sabit bir sabittir: `RateLimit.endpoint` değerleri satır 26, 31, 44, 49'daki dört `export const` içinde, beşincisi `_shared/motion_ostinato_progress.ts` içinde (`OSTINATO_PROGRESS_RATE`) yazılıdır. Satıra kullanıcı kimliği, IP, belirteç ya da istek gövdesi girmez (satır 96-97 yorumu aynı şeyi söyler; test: `store_rate_limit_test.ts:336-337` satırın tam metnini sabitler).
-- Çağıran ne yapar: işlev `null` döner (satır 102); çağıran `if (refused) return refused;` ile devam eder, istek sürer. Bu, kodda kayıtlı karardır (satır 69-74 yorumu: "fail-open", ödeme yapan müşteri kilitlenmesin).
-- Sınır aşıldığında (`seconds > 0`) yazılan satır bu değildir; o durum 429 `rate_limited` yanıtıdır (satır 105-108) ve bu sayaca girmez.
+Kod: `supabase/functions/_shared/motion_edge_rate_limit.ts`, işlev `rateLimitRefusal` (satır 77).
+- Sınırlayıcı çağrısı `admin.rpc("motion_edge_rate_slot", ...)` (satır 84-89). Çağrının süre sınırı 3 saniyedir (`RATE_SLOT_TIMEOUT_MS`, satır 61): o sürede tamamlanmayan yanıt da hata sayılır. Hata dönerse `seconds` boş kalır (satır 90); çağrı istisna fırlatırsa yine boş kalır (satır 91-93).
+- Satır yazılır (satır 94-105) şu durumlarda: `seconds` bir sayı değilse, tam sayı değilse ya da 0'dan küçükse. Yani RPC hatası, ağ hatası, süre aşımı ve geçersiz yanıt aynı sayılır. Testler: `supabase/functions/tests/store_rate_limit_test.ts:544` (null, metin, kesirli, negatif, nesne, boolean, ağ hatası) ve aynı dosyada adı `O2-047-F: a quota store that does not answer in time` ile başlayan test (süre aşımı).
+- Satır: `console.error(JSON.stringify({event: "motion_rate_limit_unavailable", endpoint: rate.endpoint}))` (satır 99-102). Yalnız iki alan: `event` ve `endpoint`.
+- `endpoint` sabit bir sabittir: `RateLimit.endpoint` değerleri satır 27, 32, 45, 50'daki dört `export const` içinde, beşincisi `_shared/motion_ostinato_progress.ts` içinde (`OSTINATO_PROGRESS_RATE`) yazılıdır. Satıra kullanıcı kimliği, IP, belirteç ya da istek gövdesi girmez (satır 97-98 yorumu aynı şeyi söyler; test: `store_rate_limit_test.ts:336-337` satırın tam metnini sabitler).
+- Çağıran ne yapar: işlev `null` döner (satır 105); çağıran `if (refused) return refused;` ile devam eder, istek sürer. Bu, kodda kayıtlı karardır (satır 70-75 yorumu: "fail-open", ödeme yapan müşteri kilitlenmesin).
+- Sınır aşıldığında (`seconds > 0`) yazılan satır bu değildir; o durum 429 `rate_limited` yanıtıdır (satır 108-111) ve bu sayaca girmez.
 
 ## 2. Sınırlayıcıyı kullanan uçlar
 Beş uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı çağırır; yani satır yalnız doğrulanmış istekte yazılır. Beklenen karar: sınırlayıcı yokken istek devam eder; hiçbir uçta sınırlayıcı yüzünden reddedilmez (aynı veritabanı arızası sonraki adımda yine 503 verebilir, örnek `motion-check-membership/index.ts:105`).
@@ -22,7 +22,7 @@ Beş uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı ça�
 | `delete-account` | `motion-delete-account` | `index.ts:72-77` | devam eder | `store_rate_limit_test.ts:1017` |
 | `ostinato-progress` | `motion-ostinato-progress` | `index.ts`, `handle` içinde, gövde okunmadan önce | devam eder | `ostinato_progress_test.ts`, test 24 |
 
-Kodda kayıtlı gerekçe tektir (`_shared/motion_edge_rate_limit.ts:69-74` yorumu): uçlar zaten aynı veritabanına bağlıdır ve bozuk bir sınırlayıcı ödeme yapan müşteriyi kilitlememelidir. Beş uç aynı işlevi kullandığı için davranış beşinde de aynıdır. `ostinato-progress` için (O2-083, henüz yayında değil; 10 dakikada 60, tahmin) ek dayanak: hesap başına kayıt sınırları sayaca bağlı değildir. Yanıtları `docs/sync/O2-082-D-progress-table-and-service.md` bölüm 3'tedir; aşağıdaki O2-047 tablosu yalnız ilk dört ucu anlatır. Hesap silme yolunun kesilmemesi için ayrı bir gerekçe kodda yazılı değildir.
+Kodda kayıtlı gerekçe tektir (`_shared/motion_edge_rate_limit.ts:70-75` yorumu): uçlar zaten aynı veritabanına bağlıdır ve bozuk bir sınırlayıcı ödeme yapan müşteriyi kilitlememelidir. Beş uç aynı işlevi kullandığı için davranış beşinde de aynıdır. `ostinato-progress` için (O2-083, henüz yayında değil; 10 dakikada 60, tahmin) ek dayanak: hesap başına kayıt sınırları sayaca bağlı değildir. Yanıtları `docs/sync/O2-082-D-progress-table-and-service.md` bölüm 3'tedir; aşağıdaki O2-047 tablosu yalnız ilk dört ucu anlatır. Hesap silme yolunun kesilmemesi için ayrı bir gerekçe kodda yazılı değildir.
 
 ### Depo arızasında bugünkü yanıtlar (O2-047)
 Sınırlayıcı tek başına bozulursa dört uç da normal yanıtını verir. Sonraki adımların bugünkü yanıtları tablodadır. "Hata" üç biçimdir: hata yanıtı, 503, bağlantı kurulamaması; sınırlayıcının hiç yanıt vermemesi de denenir (3 saniye sonra hata sayılır, istek sürer; O2-047-F), öbür adımlarda yanıt vermeyen çağrı denenmedi. Sabitleyen testler: `store_rate_limit_test.ts` içindeki `O2-047` testleri. Gerçek veritabanında yalnız kotanın eşzamanlı isteklerde tutması, kota işlevinin hata vermesi (`tests/local/store_rate_limit_local_test.ts`) ve reddedilen deneme kaydı (`tests/local/membership_rows_local_test.ts`) denenir.
@@ -68,7 +68,7 @@ Panelde zaman aralığı seçici ayrıca vardır; sorgudaki 7 günlük süzgeç 
 Bu bölüm bir öneridir; koddan çıkmaz, kurucu kararı ister.
 - Normal: bir haftada 0 satır. Herhangi bir satır, sınırlayıcı deposuna o hafta en az bir kez ulaşılamadığı ya da deponun geçersiz yanıt verdiği anlamına gelir.
 - Basamaklar: haftada 1-9 satır: haftalık kayda not düş. 10 ya da daha çok satır, ya da art arda iki veya daha çok günde satır: olay say ve tüketen uygulamanın olay (incident) kılavuzunu aç.
-- Bugün otomatik alarm yoktur. Haftalık okuma bir gelenektir, zamanlanmış iş değildir; unutulursa kimse uyarılmaz.
+- Otomatik alarm O2-099 ile yazıldı ve kapalı gelir: `docs/94-SAGLIK-ALARMI.md`. Açılana kadar haftalık okuma bir gelenektir, zamanlanmış iş değildir; unutulursa kimse uyarılmaz. Alarm açıkken aynı arıza ayrıca on dakikada en çok bir satırla sayılır; bu belgedeki günlük satırı değişmez.
 - Fonksiyon günlüklerinin saklama süresi plana bağlıdır: doğrulanmadı. Süre 7 günden kısaysa haftalık tur satırları kaçırabilir.
 - Satırlar hız sınırlayıcının hatasıdır; 429 oranı ayrı bir göstergedir ve bu belgenin konusu değildir.
 
