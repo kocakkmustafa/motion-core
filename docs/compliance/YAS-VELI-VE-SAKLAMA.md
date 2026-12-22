@@ -282,8 +282,10 @@ Bir hesabın aynı üründeki satın almaları tek satırı paylaşır
 - Hak veren satın alma, ödemesi askıda olandan; o da bitmiş olandan önce gelir.
 - İkisi de hak veriyorsa gerçek olan denemeden, yenilenen iptal edilmişten önce
   gelir; eşitse bitişi geç olan kalır.
+- Deneme satın alması, ödemesi askıda olan gerçek bir hakkın da yerine geçmez.
 - Mağaza kayıtlı olan için yanıt veremezse, hak veren yeni bir gerçek satın alma
-  yine yazılır: yeni ödeyen kişi başka bir satın almanın yanıtını beklemez.
+  yine yazılır: yeni ödeyen kişi başka bir satın almanın yanıtını beklemez. İptal
+  edilmiş ve daha erken biten bir satın alma ise kayıtlı olanın yerine geçmez.
 
 Yanıt gönderilen satın almayı anlatır, eskisi gibi. **Sınır:** tek satır iki süren
 aboneliği birden tutamaz; geride kalan, kalan bittiğinde "Satın alımları geri

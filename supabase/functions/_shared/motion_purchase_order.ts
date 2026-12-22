@@ -8,9 +8,10 @@
 //   one that has ended.
 // - Of two that give access: a real one before a test one (O2-048), one that
 //   renews before a canceled one, then the later end.
+// - A test purchase never takes the place of a real one that may come back.
 // - When the store cannot answer about the stored purchase, a real purchase
-//   that gives access is stored all the same: a person who has just paid never
-//   waits for an answer about another purchase.
+//   that renews or ends later is stored all the same: a person who has just paid
+//   never waits for an answer about another purchase.
 //
 // The write names the row and the state it decided about, so a change in
 // between (a parallel request, a store notification) is noticed and the
@@ -37,6 +38,8 @@ export type StoreRightResult =
 
 const KEY = "user_id,app_id,store,product_id";
 const MAX_ATTEMPTS = 3;
+/** After this long past its end a stored purchase is not expected back. */
+const LONG_ENDED_MS = 45 * 24 * 60 * 60 * 1000;
 
 function givesAccess(
   row: { state?: string; expires_at: string },
@@ -65,6 +68,19 @@ function heldStays(
   const heldEnds = held.state === "canceled";
   if (heldEnds !== (incoming.state === "canceled")) return !heldEnds;
   return Date.parse(held.expiresAt) >= Date.parse(incoming.expiresAt);
+}
+
+/** The store cannot answer about the stored purchase: does it stay? */
+function unknownStays(
+  held: { state?: string; expires_at: string },
+  incoming: ProviderVerifiedPurchase,
+  granting: boolean,
+  now: Date,
+): boolean {
+  // Nothing is won by replacing a right nobody can judge now.
+  if (!granting) return true;
+  return incoming.state === "canceled" && givesAccess(held, now) &&
+    Date.parse(held.expires_at) >= Date.parse(incoming.expiresAt);
 }
 
 /** Stores a verified right whose purchase has no row yet. */
@@ -101,15 +117,20 @@ export async function storeNewRight(
         ) continue;
         const heldRank = rank(current.granting, current.claim);
         const newRank = rank(granting, purchase);
+        const realMayReturn = heldRank > 0 && purchase.testPurchase &&
+          !current.claim?.testPurchase;
         if (
-          heldRank > newRank ||
+          heldRank > newRank || realMayReturn ||
           (heldRank === 2 && newRank === 2 && current.claim &&
             heldStays(current.claim, purchase))
         ) return { ok: true, kept: true };
-      } else if (!granting) {
-        // Nothing is won by replacing a right nobody can judge now.
+      } else if (unknownStays(held, purchase, granting, now)) {
         return { ok: true, kept: true };
-      } else if (purchase.testPurchase) {
+      } else if (
+        purchase.testPurchase &&
+        Date.parse(held.expires_at) > now.getTime() - LONG_ENDED_MS
+      ) {
+        // It may be a paid right: a test purchase waits for the answer.
         return { ok: false };
       }
     }

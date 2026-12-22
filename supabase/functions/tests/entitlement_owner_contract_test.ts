@@ -1314,6 +1314,37 @@ testJourney(
   },
 );
 
+journey(
+  "without an answer about a longer right a canceled purchase does not replace it",
+  async () => {
+    const owner = await signUp();
+    const long = buys(owner);
+    play.get(long)!.expiryTime = inDays(300);
+    await ownerBuys(owner, long);
+    play.get(long)!.state = "SUBSCRIPTION_STATE_SOMETHING_NEW";
+    const short = buys(owner);
+    play.get(short)!.state = "SUBSCRIPTION_STATE_CANCELED";
+    play.get(short)!.expiryTime = inDays(2);
+    same((await sendsPurchase(owner, short)).status, 200, "the short one");
+    same(rights(), [[owner.id, long, "active"]], "the long one stays");
+  },
+);
+
+testJourney(
+  "a purchase of an earlier review does not keep the next reviewer out",
+  async () => {
+    const account = await signUp();
+    reviewer(account);
+    const earlier = testBuys(account);
+    same((await sendsPurchase(account, earlier)).status, 200, "last review");
+    stored(earlier, { state: "expired", expires_at: inDays(-70) });
+    play.get(earlier)!.state = "SUBSCRIPTION_STATE_SOMETHING_NEW";
+    const next = testBuys(account);
+    same((await sendsPurchase(account, next)).status, 200, "this review");
+    same(rights(), [[account.id, next, "active"]], "it counts");
+  },
+);
+
 testJourney(
   "a test purchase never takes the place of a paid right",
   async () => {
@@ -1331,6 +1362,10 @@ testJourney(
     play.get(paid)!.state = "SUBSCRIPTION_STATE_SOMETHING_NEW";
     same((await sendsPurchase(account, test)).status, 503, "tried again");
     same(rights(), [[account.id, paid, "active"]], "and still stays");
+    // Its payment is on hold: it may come back.
+    play.get(paid)!.state = "SUBSCRIPTION_STATE_ON_HOLD";
+    same((await sendsPurchase(account, test)).status, 200, "on hold");
+    same(rights(), [[account.id, paid, "expired"]], "not given up either");
   },
 );
 
