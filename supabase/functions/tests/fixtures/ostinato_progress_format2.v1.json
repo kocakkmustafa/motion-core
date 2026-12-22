@@ -1,0 +1,141 @@
+{
+  "about": "Shared example of the Ostinato progress wire format 2 (O2-083). The app and this server use the same file: every operation is accepted, and a pull returns the payload equal in value. Shares are whole millionths, instants whole UTC milliseconds. All values are made up.",
+  "operations": [
+    {
+      "operationId": "00000000-0000-4000-8000-000000000001",
+      "courseId": "gtr",
+      "lessonId": "gtr-s1-m02-02",
+      "generation": 3,
+      "deleted": false,
+      "format": 2,
+      "deviceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "baseTag": null,
+      "payload": {
+        "updatedAt": 1798000000000,
+        "runsBase": 4,
+        "runsByDevice": {
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa": 2,
+          "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb": 7
+        },
+        "bestAccuracyMillionths": 844900,
+        "bestHeardMillionths": 1000000,
+        "bestBpm": 90,
+        "bests": [
+          {
+            "criteria": 1,
+            "passed": true,
+            "bpm": 90,
+            "correct": 29,
+            "different": 2,
+            "unheard": 1,
+            "at": 1798000000000
+          }
+        ],
+        "lastRunAt": 1798000000000,
+        "passed": { "at": 1797000000000, "bpm": 60, "criteria": null },
+        "completed": { "at": 1798000000000, "bpm": 90, "criteria": 1 },
+        "check": {
+          "evidence": "test_pass",
+          "at": 1798000000000,
+          "criteria": 1
+        },
+        "parts": [
+          { "index": 0, "passed": true, "at": 1797000000000, "criteria": null },
+          { "index": 2, "passed": false, "at": 1798000000000, "criteria": 1 }
+        ]
+      }
+    },
+    {
+      "operationId": "00000000-0000-4000-8000-000000000002",
+      "courseId": "ear",
+      "lessonId": "ear-s1-m01-01",
+      "generation": 0,
+      "deleted": false,
+      "format": 2,
+      "deviceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "baseTag": null,
+      "payload": {
+        "updatedAt": 1798000000000,
+        "runsBase": 0,
+        "runsByDevice": {},
+        "bests": [],
+        "parts": []
+      }
+    },
+    {
+      "operationId": "00000000-0000-4000-8000-000000000003",
+      "courseId": "pno",
+      "lessonId": "pno-s1-m01-01",
+      "generation": 0,
+      "deleted": false,
+      "format": 2,
+      "deviceId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "baseTag": null,
+      "payload": {
+        "updatedAt": 1798000000000,
+        "runsBase": 0,
+        "runsByDevice": { "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb": 1 },
+        "bestAccuracyMillionths": null,
+        "bestHeardMillionths": 0,
+        "bestBpm": null,
+        "bests": [],
+        "lastRunAt": 1798000000000,
+        "passed": null,
+        "completed": null,
+        "check": {
+          "evidence": "self_report",
+          "at": 1798000000000,
+          "criteria": null
+        },
+        "parts": []
+      }
+    },
+    {
+      "operationId": "00000000-0000-4000-8000-000000000004",
+      "courseId": "voc",
+      "lessonId": "voc-s1-m01-01",
+      "generation": 1,
+      "deleted": true,
+      "format": 2,
+      "deviceId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "baseTag": null,
+      "payload": null
+    },
+    {
+      "operationId": "00000000-0000-4000-8000-000000000005",
+      "courseId": "gtr",
+      "lessonId": "gtr-s1-m02-03",
+      "generation": 0,
+      "deleted": false,
+      "format": 2,
+      "deviceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "baseTag": null,
+      "payload": {
+        "updatedAt": 1798000000000,
+        "runsBase": 0,
+        "runsByDevice": {},
+        "bests": [],
+        "check": { "evidence": "drill_pass", "at": 1798000000000 },
+        "parts": []
+      }
+    },
+    {
+      "operationId": "00000000-0000-4000-8000-000000000006",
+      "courseId": "gtr",
+      "lessonId": "gtr-s1-m01-01",
+      "generation": 0,
+      "deleted": false,
+      "format": 2,
+      "deviceId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "baseTag": null,
+      "payload": {
+        "updatedAt": 1798000000000,
+        "runsBase": 0,
+        "runsByDevice": {},
+        "bests": [],
+        "check": { "evidence": "tuner_check", "at": 1798000000000 },
+        "parts": []
+      }
+    }
+  ]
+}
