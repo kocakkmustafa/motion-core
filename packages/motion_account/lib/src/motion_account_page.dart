@@ -346,10 +346,15 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
 
   /// Owner-scoped status read. Failure shows nothing extra: the server's RLS
   /// still closes restricted writes, and no unobserved state is invented.
-  Future<void> _loadAgeStatus() async {
+  ///
+  /// [keepShown] is for a refresh by hand: what the page shows stays until the
+  /// new answer is here, and stays when the read fails. Otherwise a tap without
+  /// a connection would take a waiting child's form away. An account change
+  /// always starts from nothing.
+  Future<void> _loadAgeStatus({bool keepShown = false}) async {
     final generation = ++_ageStatusGeneration;
     final userId = widget.account.currentUser?.id;
-    _ageStatus = null;
+    if (!keepShown) _ageStatus = null;
     _ageStatusFailed = false;
     if (userId == null) return;
     try {
@@ -366,7 +371,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
     } catch (_) {
       // Unknown status: keep the page usable; enforcement is server-side.
       if (mounted && generation == _ageStatusGeneration) {
-        setState(() => _ageStatusFailed = true);
+        setState(() => _ageStatusFailed = _ageStatus == null);
       }
     }
   }
@@ -1075,7 +1080,9 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
       ];
     }
     if (!_restricted) return const [];
-    // A refusal and a withdrawal are final: no form that can only fail.
+    // A refusal and a withdrawal are the parent's word: this page offers no
+    // new request. The server may still accept one while a refusal waits for
+    // its clean-up; that way is not offered here.
     if (status.consent == MotionParentalConsent.denied ||
         status.consent == MotionParentalConsent.withdrawn) {
       return [
@@ -1137,7 +1144,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
   /// without leaving the page.
   Future<void> _refreshAccount() async {
     await _run(() async => widget.onRetryIdentity?.call());
-    if (mounted) await _loadAgeStatus();
+    if (mounted) await _loadAgeStatus(keepShown: true);
   }
 
   Widget _profile(User user) => Column(

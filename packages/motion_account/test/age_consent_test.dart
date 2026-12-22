@@ -795,6 +795,31 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('a refresh without a connection keeps the waiting page', (
+      tester,
+    ) async {
+      final account = _AgeAccount(
+        userId: 'teen-a',
+        status: MotionAgeStatus(
+          declaration: _born(2012, 9, 'DE'),
+          consent: MotionParentalConsent.none,
+        ),
+      );
+      await _pump(tester, account);
+      await tester.pump();
+      await tester.enterText(_displayName, 'Teen');
+      account.status = null; // The read fails from here on.
+      await tester.ensureVisible(find.text('Refresh account'));
+      await tester.tap(find.text('Refresh account'));
+      // Closed in every frame: while the read runs and after it failed.
+      for (var i = 0; i < 4; i++) {
+        await tester.pump();
+        expect(find.text('Send approval request'), findsOneWidget);
+        expect(_saveProfile(tester).onPressed, isNull);
+      }
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('a refusal or a withdrawal shows no form that can only fail', (
       tester,
     ) async {
