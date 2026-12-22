@@ -105,6 +105,34 @@ bağlıdır: yalnız tam `keep` değeri açar. **Durum: kapalı, canlıya uygula
   edilemez, çünkü istek sırasında çocuğun adı ya da doğum tarihi alınmaz; onay bir
   kez ve tek hesapta kullanılır.
 
+### Veliye ilk postada bilgi ve onayı geri alma (O2-057)
+
+İki ayar, ikisi de varsayılan olarak kapalı; kapalıyken posta ve yanıtlar aynıdır.
+
+| Ayar | Açan değer | Ne yapar |
+|---|---|---|
+| `MOTION_CONSENT_NOTICE` | `on` | İki veli postası da kim olduğumuzu ve bizdeki kopyanın 30 gün sonra silindiğini söyler; hesap postası ayrıca adresin nereden geldiğini ve ne kadar tutulduğunu yazar |
+| `MOTION_CONSENT_WITHDRAW` | `link` | Postadaki bağlantı onaydan sonra da açılır ve onayı geri alır; posta bunu söyler. Kapalıyken (`NOTICE` açıksa) posta destek adresini ve 30 günü yazar |
+
+- **`view` sözleşmesi, ayar açıkken:** onaylı bağlantı `200 {"status":"approved",
+  "teenEmail","decidedAt","locale"}`, geri alınmış olan `200 {"status":"withdrawn",
+  "decidedAt","locale"}` döner; cihaz bağlantısında e-posta yerine `"subject":"device"`
+  vardır. Bekleyen bağlantının yanıtı aynıdır, öbür bütün bağlantılar `410` alır.
+  Sayfa `approved` görünce "onayı geri al" düğmesini gösterir ve
+  `{"action":"withdraw","token"}` gönderir (`withdrawn` · `409` · `404` · `503`).
+  Bu bağlantının süresi yoktur: hesap durduğu sürece geri alabilir. `decide` onunla
+  hiçbir şey yapamaz.
+- **Geri alınca** hesap yeniden kısıtlanır. Hesap, yaş beyanı ve satın alma kaydı
+  durur; onayın günü `approved_at`, geri almanın günü `decided_at` sütunundadır
+  (migration `20261222190000`). Geri alma son karardır.
+- **`NOTICE` açılmadan önce iki iş çalışıyor olmalı:** `motion_consent_housekeeping()`
+  canlıda zamanlanmış (yanıtsız isteğin özeti) ve gönderilen postaların 30 gün
+  kuralı posta kutusunda kurulmuş. Yoksa posta tutulmayan bir söz verir.
+- **`WITHDRAW` açılmadan önce** onay sayfası yeni iki yanıtı tanımalıdır. Geri
+  kapatılırsa gönderilmiş postaların sözü bozulur: kapatmak yerine düzelt, zorunluysa
+  destek adresine gelen istekleri elle işle.
+- Kanıt: `parental_consent_contract_test.ts`, `motion_age_consent.sql`.
+
 **Kullanılamayan bağlantı (O2-041):** bilinmeyen, bozuk, süresi dolmuş, yeni
 postayla değişmiş ya da kullanılmış bağlantı `view` ve `decide` için hep aynı
 nötr yanıtı alır: `410 {"status":"expired"}`; hiçbir kayıt değişmez. (Eskiden

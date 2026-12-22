@@ -9,6 +9,10 @@ import {
   deviceConsentEmail,
   deviceConsentLocales,
 } from "../_shared/motion_device_consent_copy.ts";
+import {
+  consentNotices,
+  type NoticeMode,
+} from "../_shared/motion_consent_notice.ts";
 import { deviceConsentDrafts } from "../_shared/motion_device_consent_drafts.ts";
 import { FakeSmtp } from "./fake_smtp.ts";
 import {
@@ -531,6 +535,8 @@ function reset() {
   Deno.env.delete("MOTION_CONSENT_DIGEST_KEY");
   Deno.env.delete("MOTION_CONSENT_DIGEST_KEY_PREVIOUS");
   Deno.env.delete("MOTION_CONSENT_REFUSAL");
+  Deno.env.delete("MOTION_CONSENT_NOTICE");
+  Deno.env.delete("MOTION_CONSENT_WITHDRAW");
   counterFaults = 0;
   authCalls = 0;
 }
@@ -3787,6 +3793,216 @@ Deno.test("O2-056: the mail says what a refusal does, in every language", async 
     ),
     "the sent mail follows the switch",
   );
+});
+
+// O2-057: what the first mail tells the parent, and taking an approval back.
+const NOTICE_MODES: NoticeMode[] = [
+  { notice: false, takeBackByLink: false },
+  { notice: true, takeBackByLink: false },
+  { notice: true, takeBackByLink: true },
+  { notice: false, takeBackByLink: true },
+];
+
+Deno.test("O2-057: the notice only adds paragraphs, in fourteen languages and both mails", () => {
+  assert(
+    Object.keys(consentNotices).sort().join() ===
+      [...consentLocales].sort().join(),
+    "fourteen languages",
+  );
+  const values = { link: "L", expiresAt: "D" };
+  for (const locale of consentLocales) {
+    const own = consentNotices[locale];
+    for (const [field, text] of Object.entries(own)) {
+      assert(
+        text.trim() === text && !/[{}]|\n/.test(text) &&
+          (locale === "en" ||
+            text !== consentNotices.en[field as keyof typeof own]),
+        `${locale} ${field}: own text`,
+      );
+      assert(!/\bMotion\b/.test(text), `${locale} ${field}: Yula Lab`);
+    }
+    assert(own.who.includes("Yula Lab"), `${locale}: who`);
+    assert(own.copy.includes("30"), `${locale}: 30 days for our copy`);
+    assert(
+      own.takeBackSupport.includes("support@yulalab.com") &&
+        own.takeBackSupport.includes("30"),
+      `${locale}: the way through support`,
+    );
+    for (const kind of ["account", "device"] as const) {
+      const mail = (mode?: NoticeMode) =>
+        (kind === "account"
+          ? consentEmail(locale, values, "kept", mode)
+          : deviceConsentEmail(locale, values, mode)).text.split("\n\n");
+      const words = consentNotices[
+        kind === "account" || deviceConsentLocales.includes(locale)
+          ? locale
+          : "en"
+      ];
+      const plain = mail();
+      for (const mode of NOTICE_MODES) {
+        const label = `${kind}/${locale}/${JSON.stringify(mode)}`;
+        const got = mail(mode);
+        const added = got.filter((part) => !plain.includes(part));
+        assert(
+          got.filter((part) => plain.includes(part)).join() === plain.join(),
+          `${label}: the mail itself is unchanged`,
+        );
+        const back = mode.takeBackByLink
+          ? words.takeBackLink
+          : words.takeBackSupport;
+        const expected = [
+          ...(mode.notice ? [words.who] : []),
+          ...(mode.notice || mode.takeBackByLink ? [back] : []),
+        ];
+        assert(
+          added.length === expected.length &&
+            added.every((part, i) => part.startsWith(expected[i])),
+          `${label}: ${added.length} paragraphs added`,
+        );
+        const all = added.join();
+        assert(
+          all.includes(words.source) === (mode.notice && kind === "account"),
+          `${label}: where the address came from`,
+        );
+        assert(all.includes(words.copy) === mode.notice, `${label}: copy`);
+        assert(
+          all.includes(words.effect) === (expected.length > 0 && back !== "" &&
+            (mode.notice || mode.takeBackByLink)),
+          `${label}: what taking back does`,
+        );
+        const link = got.findIndex((part) => part.endsWith("\nL"));
+        if (mode.notice) {
+          assert(got[link - 1] === added[0], `${label}: before the link`);
+        }
+        if (expected.length > 0) {
+          assert(got[link + 2] === added.at(-1), `${label}: after the link`);
+        }
+      }
+    }
+  }
+});
+
+Deno.test("O2-057: the sent mail follows the switches; only the exact values count", async () => {
+  const en = consentNotices.en;
+  for (
+    const [notice, withdraw, who, back] of [
+      [null, null, false, null],
+      ["true", "on", false, null],
+      ["", "", false, null],
+      ["on", null, true, en.takeBackSupport],
+      ["on", "link", true, en.takeBackLink],
+      [null, "link", false, en.takeBackLink],
+    ] as const
+  ) {
+    for (const send of [accountLink, deviceLinkToken]) {
+      reset();
+      if (notice !== null) Deno.env.set("MOTION_CONSENT_NOTICE", notice);
+      if (withdraw !== null) Deno.env.set("MOTION_CONSENT_WITHDRAW", withdraw);
+      await send();
+      const text = mails[0].text.replaceAll("\r\n", "\n");
+      const label = `${send.name} ${notice}/${withdraw}`;
+      assert(text.includes(en.who) === who, `${label}: who`);
+      for (const sentence of [en.takeBackLink, en.takeBackSupport]) {
+        assert(text.includes(sentence) === (sentence === back), label);
+      }
+    }
+  }
+});
+
+Deno.test("O2-057: off, an approved link stays a used link", async () => {
+  reset();
+  const token = await accountLink();
+  await post({ action: "decide", token, decision: "approve" });
+  await expectDeadLink("approved, switch off", token);
+  reset();
+  const other = await deviceLinkToken();
+  await post({ action: "decide", token: other, decision: "approve" });
+  await expectDeadLink("device approved, switch off", other);
+});
+
+Deno.test("O2-057: on, the link of the mail shows the approval and takes it back; the records stay", async () => {
+  reset();
+  Deno.env.set("MOTION_CONSENT_WITHDRAW", "link");
+  const token = await accountLink();
+  const first = await (await post({ action: "view", token })).json();
+  assert(first.status === "pending", "before the decision as always");
+  await post({ action: "decide", token, decision: "approve" });
+  // Long after the seven days of the decision.
+  stored!.expires_at = new Date(Date.now() - 90 * 86_400_000).toISOString();
+  const before = JSON.stringify(stored);
+  const view = await post({ action: "view", token });
+  assert(view.status === 200, `status ${view.status}`);
+  const shown = await view.json();
+  assert(
+    JSON.stringify(Object.keys(shown).sort()) ===
+      JSON.stringify(["decidedAt", "locale", "status", "teenEmail"]),
+    `fields ${Object.keys(shown)}`,
+  );
+  assert(shown.status === "approved", "the page can offer it");
+  assert(shown.teenEmail === "t***@example.invalid", "masked");
+  assert(JSON.stringify(stored) === before, "looking changes nothing");
+  // The used link still decides nothing.
+  for (const decision of ["approve", "deny"]) {
+    const again = await post({ action: "decide", token, decision });
+    assert(again.status === 410, `${decision} after the approval`);
+  }
+  const taken = await post({ action: "withdraw", token });
+  assert((await taken.json()).status === "withdrawn", "taken back");
+  assert(stored!.status === "withdrawn", "limited again, row kept");
+  assert(typeof stored!.decided_at === "string", "with its day");
+  assert(deleted.length === 0, "no account is deleted");
+  assert(decisions.at(-1)!.status === "withdrawn", "one trace");
+  const after = await (await post({ action: "view", token })).json();
+  assert(
+    after.status === "withdrawn" && !("teenEmail" in after),
+    "the page can say that it is done, without the address",
+  );
+});
+
+Deno.test("O2-057: on, the device link too, until the approval is used or 30 days old", async () => {
+  reset();
+  Deno.env.set("MOTION_CONSENT_WITHDRAW", "link");
+  const token = await deviceLinkToken();
+  await post({ action: "decide", token, decision: "approve" });
+  const shown = await (await post({ action: "view", token })).json();
+  assert(
+    shown.status === "approved" && shown.subject === "device",
+    "approved device",
+  );
+  await post({ action: "withdraw", token });
+  assert(deviceRows[0].status === "withdrawn", "taken back");
+  const after = await (await post({ action: "view", token })).json();
+  assert(after.status === "withdrawn", "shown");
+
+  reset();
+  Deno.env.set("MOTION_CONSENT_WITHDRAW", "link");
+  const old = await deviceLinkToken();
+  await post({ action: "decide", token: old, decision: "approve" });
+  deviceRows[0].created_at = ago(31 * 24 * 60);
+  await expectDeadLink("an approval nobody used", old);
+});
+
+Deno.test("O2-057: on, no other link answers", async () => {
+  reset();
+  Deno.env.set("MOTION_CONSENT_WITHDRAW", "link");
+  const token = await accountLink();
+  await post({ action: "decide", token, decision: "approve" });
+  for (const bad of [UNKNOWN_LINK, "short", "", 7, null, undefined]) {
+    await expectDeadLink(`bad link ${bad}`, bad);
+  }
+  // A refusal has no way back here, kept or not.
+  reset();
+  keepRefused();
+  Deno.env.set("MOTION_CONSENT_WITHDRAW", "link");
+  const refused = await accountLink();
+  await post({ action: "decide", token: refused, decision: "deny" });
+  await expectDeadLink("kept refusal", refused);
+  // An outage is not a used link.
+  reset();
+  Deno.env.set("MOTION_CONSENT_WITHDRAW", "link");
+  readFault = true;
+  const outage = await post({ action: "view", token: "y".repeat(43) });
+  assert(outage.status === 503, `outage ${outage.status}`);
 });
 
 Deno.test({

@@ -3,6 +3,8 @@
 // English and Turkish only; other locales fall back to English until reviewed
 // translations exist. Placeholders: {link}, {expiresAt}.
 
+import { type NoticeMode, withConsentNotice } from "./motion_consent_notice.ts";
+
 type Copy = { subject: string; text: string };
 
 const deviceCopy: Record<string, Copy> = {
@@ -23,14 +25,19 @@ export const deviceConsentLocales = Object.keys(deviceCopy);
 export function deviceConsentEmail(
   locale: string,
   values: { link: string; expiresAt: string },
+  mode: NoticeMode = { notice: false, takeBackByLink: false },
 ): Copy {
   const language = locale.split("-")[0].toLowerCase();
-  const chosen = deviceCopy[locale] ?? deviceCopy[language] ?? deviceCopy.en;
+  const key = [locale, language].find((name) => name in deviceCopy) ?? "en";
+  const chosen = deviceCopy[key];
   // Replace each placeholder once; inserted values are never re-expanded.
   const fill = (text: string) =>
     text.replace(
       /\{(link|expiresAt)\}/g,
       (_, name: "link" | "expiresAt") => values[name],
     );
-  return { subject: chosen.subject, text: fill(chosen.text) };
+  return {
+    subject: chosen.subject,
+    text: fill(withConsentNotice(chosen.text, key, mode, "device")),
+  };
 }

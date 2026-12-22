@@ -953,4 +953,88 @@ begin
 end;
 $test$;
 
+-- O2-057: a parent takes the approval back: limited again, the day of the
+-- approval and of the withdrawal stay, and so do account and membership.
+do $test$
+declare
+  who uuid := pg_temp.o57(16);
+  approved timestamptz := now() - interval '40 days';
+  back timestamptz := now() - interval '1 day';
+  raw text := repeat('e', 43);
+  kid uuid := pg_temp.o57(31);
+  c record;
+  paid text;
+begin
+  if not public.motion_account_restricted(who) then
+    raise exception 'the case must start restricted';
+  end if;
+  insert into public.motion_parental_consents
+      (user_id, status, parent_email_digest, token_digest, manage_digest,
+       expires_at, approved_at)
+    values (who, 'pending', repeat('b', 64), repeat('e1', 32),
+      repeat('e1', 32), now() + interval '7 days', now());
+  if (select approved_at from public.motion_parental_consents
+      where user_id = who) is not null then
+    raise exception 'a request carries the day of an approval';
+  end if;
+  update public.motion_parental_consents set status = 'approved',
+      token_digest = null, parent_email_digest = null, decided_at = approved
+    where user_id = who;
+  if public.motion_account_restricted(who) then
+    raise exception 'the approval did not open the account';
+  end if;
+  select string_agg(e::text, '|') into paid from public.motion_entitlements e
+    where e.user_id = who;
+  update public.motion_parental_consents set status = 'withdrawn',
+      parent_email_digest = null, decided_at = back, approved_at = null
+    where user_id = who;
+  select * into c from public.motion_parental_consents where user_id = who;
+  if c.approved_at is distinct from approved or c.decided_at <> back then
+    raise exception 'the records of the approval did not stay: %', c;
+  end if;
+  if not public.motion_account_restricted(who) then
+    raise exception 'the account is not limited again';
+  end if;
+  if not exists (select 1 from auth.users where id = who)
+     or not exists (select 1 from public.motion_age_declarations
+       where user_id = who)
+     or paid is null or paid is distinct from (select string_agg(e::text, '|')
+       from public.motion_entitlements e where e.user_id = who) then
+    raise exception 'a withdrawal removed something';
+  end if;
+  begin
+    update public.motion_parental_consents set status = 'approved'
+      where user_id = who;
+    raise exception 'a withdrawn approval came back';
+  exception when check_violation then null;
+  end;
+
+  -- The device way: the approval comes with the sign-up.
+  insert into public.motion_device_consents (device_token_digest, status,
+      parent_email_digest, link_digest, expires_at, decided_at)
+    values (encode(sha256(convert_to(raw, 'UTF8')), 'hex'), 'approved', null,
+      repeat('e2', 32), now() + interval '7 days', now());
+  insert into auth.users (id, instance_id, aud, role, email,
+      encrypted_password, raw_user_meta_data, created_at, updated_at)
+    values (kid, '00000000-0000-0000-0000-000000000000', 'authenticated',
+      'authenticated', 'o2057-31@motion.test', 'x', jsonb_build_object(
+        'motion_age', jsonb_build_object('birth_year_month',
+          to_char(current_date - interval '10 years', 'YYYY-MM'),
+          'country', 'DK', 'policy_version', '2026-12-22.1',
+          'device_consent_token', raw)), now(), now());
+  select * into c from public.motion_parental_consents where user_id = kid;
+  if c.status is distinct from 'approved' or c.approved_at is null then
+    raise exception 'the device approval has no day: %', c;
+  end if;
+
+  -- No client reads the column.
+  if has_column_privilege('authenticated', 'public.motion_parental_consents',
+       'approved_at', 'select')
+     or has_column_privilege('anon', 'public.motion_parental_consents',
+       'approved_at', 'select') then
+    raise exception 'a client can read approved_at';
+  end if;
+end;
+$test$;
+
 rollback;

@@ -193,6 +193,14 @@
    "veri_kaybi_riski": "yok",
    "veri_kaybi_aciklama": "Yalnız işlev tanımları; hiçbir satır değişmez, hiçbir hesap silinmez.",
    "uygulamalara_etkisi": "Var olan hesaplar ve bugünkü uygulama sürümleri aynı sonucu alır (test: motion_age_consent.sql). Yeni sonuç yalnız '2026-12-22.1' tablosunu soran sürümlerde görülür; migration o sürümden önce uygulanır."
+  },
+  {
+   "dosya": "20261222190000_motion_consent_approved_at.sql",
+   "ne_degisir": "motion_parental_consents tablosuna boş olabilen approved_at sütunu ve onu dolduran tetikleyici eklenir: veli onayını geri alınca onayın günü silinmez, geri almanın günüyle (decided_at) yan yana durur. Uygulama anında onaylı olan satırlara karar günü yazılır. Onaysız hesap kurallarının parmak izi değiştiği için 30 günlük bekleme baştan başlar.",
+   "geri_alma": "Yeni migration: onay ya da ret yazılamıyorsa yalnız motion_consent_keep_approval tetikleyicisini kaldır. Sütunu düşürme: geri alınmış onayların tek kanıtıdır.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Yalnız ekleme; var olan sütun ve satır silinmez. (Sonradan sütunu düşürmek onay günlerini kaybettirir.)",
+   "uygulamalara_etkisi": "Yok: istemciler sütunu okuyamaz, tablo ve yanıt biçimi aynıdır."
   }
  ]
 }
