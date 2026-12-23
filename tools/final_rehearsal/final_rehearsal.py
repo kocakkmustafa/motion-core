@@ -15,7 +15,8 @@ clients  accounts are made by the client code of every released app on the
 Without --part all three run. Local only: the two scripts and the guards of
 run_local_suite.sh refuse anything else, and no function reaches a real store
 or mail server. Heavy; one stack at a time (docs/80-YEREL-SUPABASE.md).
-Exit codes: 0 green, 1 a check is red, 2 refused before anything started.
+Exit codes: 0 green, 1 a check is red, 2 refused before anything started,
+128 + n stopped by signal n, after the clean-up.
 """
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ import argparse
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -35,6 +37,9 @@ sys.path[:0] = [str(ROOT / "tools/trial_project"), str(ROOT / "tools/migration_o
 import local_run  # noqa: E402
 from migration_order_compare import PREVIOUS_VERSION  # noqa: E402
 
+# No proxy sees a request to this computer.
+ENV = {**local_run.CLEAN, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 PARTS = ("chain", "access", "clients")
 PACKAGES = ("motion_account", "motion_entitlements", "motion_platform_signals")
 CLIENTS = HERE / "released_clients.v1.json"
@@ -47,6 +52,7 @@ BUYS = "a new account buys, another account cannot take it"
 USE = [
     KEEPS,
     "a purchase made before still counts, for its own app",
+    "a trial used before stays used",
     "an older account states its age once",
     "an older teenager asks a parent, the parent approves",
     BUYS,
@@ -57,6 +63,26 @@ USE = [
 
 class Refused(Exception):
     pass
+
+
+def stop(number: int, _frame: object) -> None:
+    """Leave through every clean-up; a second signal does not cut it short."""
+    for one in SIGNALS:
+        signal.signal(one, signal.SIG_IGN)
+    raise SystemExit(128 + number)
+
+
+def call(*command: str, cwd: Path = ROOT, env: dict[str, str] = ENV) -> subprocess.CompletedProcess:
+    """subprocess.run, but a stopped run lets the child clean up and waits for it."""
+    child = subprocess.Popen(command, cwd=cwd, env=env, text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        out, err = child.communicate()
+    except BaseException:
+        child.terminate()
+        child.communicate()
+        raise
+    return subprocess.CompletedProcess(command, child.returncode, out, err)
 
 
 def git(*args: str) -> str:
@@ -114,15 +140,35 @@ class Stack:
 
     started = False
 
+    @staticmethod
+    def take_lock() -> None:
+        lock = local_run.LOCK
+        try:
+            lock.mkdir()
+            return
+        except FileExistsError:
+            pass
+        try:
+            os.kill(int((lock / "pid").read_text()), 0)
+        except ProcessLookupError:  # its owner is gone
+            (lock / "pid").unlink()
+            lock.rmdir()
+            lock.mkdir()
+        except (OSError, ValueError):
+            raise Refused(f"{lock} exists and its owner is not known") from None
+        else:
+            raise Refused(f"another run holds {lock}")
+
     def __enter__(self) -> None:
         try:
-            local_run.LOCK.mkdir()
-        except FileExistsError:
-            raise Refused(f"another run holds {local_run.LOCK}") from None
+            local_run.suite("check")
+        except local_run.Red as error:
+            raise Refused(str(error)) from None
+        self.take_lock()
         try:
             (local_run.LOCK / "pid").write_text(str(os.getpid()))
             running = subprocess.run(["supabase", "status"], cwd=ROOT, capture_output=True,
-                                     env={**local_run.CLEAN, "DOCKER_HOST": local_run.DOCKER})
+                                     env={**ENV, "DOCKER_HOST": local_run.DOCKER})
             if running.returncode == 0:
                 raise Refused("a local stack is already running")
             self.started = True
@@ -154,10 +200,9 @@ class Rehearsal:
 
     # ------------------------------------------------- the two older scripts
     def script(self, title: str, log: str, *command: str) -> None:
-        done = subprocess.run(["bash", *command], cwd=ROOT, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, text=True)
-        (self.out / log).write_text(done.stdout, encoding="utf-8")
-        told = [x for x in done.stdout.splitlines() if re.match(r"(PASS|FAIL|REJECT|WARN)\b", x)]
+        done = call("bash", *command, env={**ENV, "LOCAL_SUITE_ROOT": str(ROOT)})
+        (self.out / log).write_text(done.stdout + done.stderr, encoding="utf-8")
+        told = [x for x in (done.stdout + done.stderr).splitlines() if re.match(r"(PASS|FAIL|REJECT|WARN)\b", x)]
         if done.returncode:
             for more in sorted((self.out / log.removesuffix(".log")).glob("deno-*.log")):
                 told += failed_deno_tests(more.read_text(encoding="utf-8"))
@@ -187,28 +232,29 @@ class Rehearsal:
         return package
 
     def flutter(self, package: Path, log: str, more: dict[str, str], *args: str) -> subprocess.CompletedProcess:
-        done = subprocess.run(["flutter", *args], cwd=package, capture_output=True, text=True,
-                              env={**local_run.CLEAN, **more})
+        done = call("flutter", *args, cwd=package, env={**ENV, **more})
         (self.out / f"{log}.log").write_text(done.stdout + done.stderr, encoding="utf-8")
         return done
 
     def journey(self, title: str, package: Path, app: str, phase: str, state: str,
-                red: tuple[str, ...] = ()) -> None:
+                red: str = "", because: str = "") -> None:
+        """`red`: the one test that must fail, and `because`: what its failure says."""
         log = f"{state}-{phase}"
         done = self.flutter(package, log, {
             **self.keys, "REHEARSAL_PHASE": phase, "REHEARSAL_APP": app,
             "REHEARSAL_STATE": str(self.out / f"{state}.json"),
         }, "test", "--machine", "test/released_client_test.dart")
         expected = MAKE if phase == "make" else USE
-        faults = judge(read_results(done.stdout), expected, list(red))
+        faults = judge(read_results(done.stdout), expected, [red] if red else [])
+        if because not in done.stdout:
+            faults = f"{faults}\nred for another reason than: {because}".strip()
         if (done.returncode != 0) != bool(red):
             faults = f"{faults}\nexit code {done.returncode}".strip()
-        self.check(f"{title}: {len(expected) - len(red)} of {len(expected)} tests must be green",
+        self.check(f"{title}: {len(expected) - bool(red)} of {len(expected)} tests must be green",
                    not faults, faults and f"{faults}\nsee {log}.log")
 
     def supabase(self, *args: str) -> str:
-        done = subprocess.run(["supabase", *args], cwd=ROOT, capture_output=True, text=True,
-                              env={**local_run.CLEAN, "DOCKER_HOST": local_run.DOCKER})
+        done = call("supabase", *args, env={**ENV, "DOCKER_HOST": local_run.DOCKER})
         if done.returncode:
             raise local_run.Red(f"supabase {args[0]} {args[1]}: {done.stderr[-1500:]}")
         return done.stdout
@@ -230,12 +276,26 @@ class Rehearsal:
         nobody = "00000000-0000-4000-8000-000000000000"
         self.wait_for(f"{local_run.API}/rest/v1/rpc/motion_was_account_deleted?p_user_id={nobody}", 60)
 
+    def warm_up(self, db: local_run.Local) -> None:
+        """The first call of a function loads its packages; a client waits 10 seconds only."""
+        for name, body, refusal in (("motion-check-membership", {"appId": "ostinato"}, 401),
+                                    ("motion-delete-account", {}, 400)):
+            for _ in range(3):
+                try:
+                    code = db.post(f"/functions/v1/{name}", body)[0]
+                except OSError:
+                    code = 0
+                if code == refusal:
+                    break
+            else:
+                raise local_run.Red(f"{name} does not start: {code or 'no answer'}")
+
     def stand_in(self, broken: str = "") -> subprocess.Popen:
         with open(self.out / f"stand-in{broken and '-'}{broken}.log", "w", encoding="utf-8") as log:
             process = subprocess.Popen(
                 ["deno", "run", "--allow-env", "--allow-net=127.0.0.1", str(STAND_IN)],
                 cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
-                env={**local_run.CLEAN, **self.keys, "REHEARSAL_BREAK": broken, "NO_COLOR": "1"})
+                env={**ENV, **self.keys, "REHEARSAL_BREAK": broken, "NO_COLOR": "1"})
         try:
             self.wait_for(f"{STAND_IN_URL}/auth/v1/health", 120)
             if process.poll() is not None:
@@ -278,6 +338,7 @@ class Rehearsal:
         self.check(f"clients: the other {len(files) - len(old)} migrations, with these accounts in place",
                    versions() == files)
 
+        self.warm_up(db)
         first = released()[0]
         package, app = packages[first["commit"]], first["run_as"]
         service = self.stand_in()
@@ -292,7 +353,7 @@ class Rehearsal:
             db.psql("alter table public.motion_profiles rename column display_name to shown_name;")
             self.ready()
             self.journey("control 1, a renamed column is seen", package, app, "use",
-                         "control-database", red=(KEEPS,))
+                         "control-database", red=KEEPS, because="42703")
             db.psql("alter table public.motion_profiles rename column shown_name to display_name;")
             self.ready()
         finally:
@@ -302,7 +363,7 @@ class Rehearsal:
         service = self.stand_in("purchase-answer")
         try:
             self.journey("control 2, a renamed field of an answer is seen", package, app, "use",
-                         "control-service", red=(BUYS,))
+                         "control-service", red=BUYS, because="the client accepts the answer")
         finally:
             service.terminate()
             service.wait()
@@ -313,6 +374,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", required=True, type=Path)
     parser.add_argument("--part", action="append", choices=PARTS)
     args = parser.parse_args(argv)
+    for one in SIGNALS:
+        signal.signal(one, stop)
     parts = [p for p in PARTS if p in (args.part or PARTS)]
     out = args.out_dir.resolve()
     try:
@@ -326,6 +389,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             for part in parts:
                 getattr(run, part)()
+        except Refused as error:
+            if not run.checks:
+                raise
+            run.check(f"{part} could start", False, str(error))
         except (local_run.Red, local_run.DatabaseError, subprocess.SubprocessError, OSError) as error:
             run.check("the run came to its end", False, str(error)[-3000:])
         finally:

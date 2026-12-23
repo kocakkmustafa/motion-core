@@ -1,6 +1,6 @@
 // The functions of this tree with a made-up store and a made-up mail server
-// (O2-105). The local edge runtime cannot reach a store, so a purchase and a
-// parent's mail need this: the real handlers run here in-process against the
+// (O2-105). The local edge runtime cannot reach a store, so purchases, trials and
+// a parent's mail need this: the real handlers run here in-process against the
 // real local database, every other path goes on to the local stack unchanged.
 // 127.0.0.1 only; support.ts refuses every other host. Started by
 // final_rehearsal.py:
@@ -30,8 +30,27 @@ for (
     MOTION_MAIL_FROM: "Motion <no-reply@example.invalid>",
     MOTION_CONSENT_PAGE_URL: "https://example.invalid/consent",
     MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT: await fixtureGoogleServiceAccount(),
+    MOTION_APPLE_IAP_PRIVATE_KEY: await madeUpAppleKey(),
+    MOTION_APPLE_IAP_KEY_ID: "TESTKEY123",
+    MOTION_APPLE_IAP_ISSUER_ID: "00000000-0000-0000-0000-000000000000",
   })
 ) Deno.env.set(name, value);
+
+/** A new key at every start; it signs only what the test client reads. */
+async function madeUpAppleKey(): Promise<string> {
+  const pair = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"],
+  );
+  const der = new Uint8Array(
+    await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+  );
+  const label = "PRIVATE KEY-----";
+  return `-----BEGIN ${label}\n${
+    btoa(String.fromCharCode(...der))
+  }\n-----END ${label}\n`;
+}
 
 const guard = installFetchGuard();
 
@@ -64,6 +83,12 @@ guard.stub("androidpublisher.googleapis.com", async (url) => {
 const verifyPurchase = await loadHandler(
   () => import("../../supabase/functions/motion-verify-purchase/index.ts"),
 );
+const checkMembership = await loadHandler(
+  () => import("../../supabase/functions/motion-check-membership/index.ts"),
+);
+const offerEligibility = await loadHandler(
+  () => import("../../supabase/functions/motion-offer-eligibility/index.ts"),
+);
 const parentalConsent = await loadHandler(
   () => import("../../supabase/functions/motion-parental-consent/index.ts"),
 );
@@ -82,6 +107,8 @@ const functions = new Map<string, Handler>([
       ? renamed
       : verifyPurchase,
   ],
+  ["/functions/v1/motion-check-membership", checkMembership],
+  ["/functions/v1/motion-offer-eligibility", offerEligibility],
   ["/functions/v1/motion-parental-consent", parentalConsent],
 ]);
 
