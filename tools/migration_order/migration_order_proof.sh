@@ -129,6 +129,7 @@ echo "$$" >"$LOCK_DIR/pid"
 LOCK_HELD=1
 finish() {
   local rc=$?
+  trap '' INT TERM HUP # a second signal does not cut the clean-up short
   if [ "$STACK_STARTED" = 1 ]; then
     STACK_STARTED=0
     if ! logged down in_root supabase stop; then
