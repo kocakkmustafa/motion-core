@@ -17,14 +17,26 @@ MADE_UP = f"(u.id::text like '0a220000-%' and u.email like '%@{DOMAIN}')"
 LOAD_MAX = 5000
 
 ADULT, TEEN = "34 years", "14 years"
-# row: (name, age). Germany asks for a parent's approval below 16.
-GROUPS: dict[str, list[tuple[str, str]]] = {
+NO_AGE = None  # an account that never stated one
+# row: (name, age). Germany asks for a parent's approval below 16. One account
+# for each case of cases.v1.json: what a case leaves behind spoils no other.
+GROUPS: dict[str, list[tuple[str, str | None]]] = {
     "O2-045": [("teen-approve", TEEN), ("teen-deny", TEEN), ("teen-repeat", TEEN),
                ("teen-withdraw", TEEN), ("teen-expired", TEEN)],
     "O2-049": [("buyer-android", ADULT), ("buyer-apple", ADULT), ("other", ADULT)],
     "O2-090": [("person-a", ADULT), ("person-b", ADULT)],
     "O2-102": [],  # numbered accounts, see seed()
     "O2-106": [("member", ADULT), ("free", ADULT), ("teen-approved", TEEN)],
+    "O2-107": [(f"{name}-{store}", age) for store in ("apple", "google") for name, age in (
+        ("buy", ADULT), ("end", ADULT), ("refund", ADULT), ("notice", ADULT), ("reinstall", ADULT),
+        ("deleted", ADULT), ("heir", ADULT), ("owner", ADULT), ("stranger", ADULT),
+        ("no-age", NO_AGE), ("wait", ADULT), ("declined", ADULT),
+        ("gone", ADULT), ("late", ADULT))],
+    "O2-108": [("approve", TEEN), ("refuse", TEEN), ("withdraw", TEEN), ("expired", TEEN),
+               ("used", TEEN), ("replaced", TEEN), ("no-age-adult", NO_AGE),
+               ("no-age-teen", NO_AGE), ("no-age-child", NO_AGE)],
+    "O2-109": [("offline", ADULT), ("again", ADULT), ("deleted", ADULT), ("next", ADULT),
+               ("backup", ADULT)],
 }
 
 
@@ -41,9 +53,10 @@ insert into auth.users (instance_id, id, aud, role, email, encrypted_password,
 select '00000000-0000-0000-0000-000000000000', v.id::uuid, 'authenticated', 'authenticated',
     '{row.lower()}-' || v.name || '@{DOMAIN}', p.hash, now(),
     '{{"provider":"email","providers":["email"]}}'::jsonb,
-    jsonb_build_object('motion_age', jsonb_build_object('country', 'DE',
+    case when v.age is null then '{{}}'::jsonb else
+      jsonb_build_object('motion_age', jsonb_build_object('country', 'DE',
       'birth_year_month', to_char(now() - v.age::interval - interval '6 months', 'YYYY-MM'),
-      'policy_version', 'trial-made-up')),
+      'policy_version', 'trial-made-up')) end,
     now(), now(), '', '', '', ''
 from ({values}) as v(id, name, age), made_up_password p;
 insert into auth.identities (provider_id, user_id, identity_data, provider,
@@ -54,13 +67,18 @@ from auth.users u where u.id::text like '{account_id(row, 0)[:14]}%';
 """
 
 
+# row: number of the account whose link ran out, and that link. Of no use: it is
+# made up, stands only in the trial project and is out of date there from the start.
+EXPIRED_LINK = {"O2-045": (5, "made-up-link"), "O2-108": (4, "made-up-expired-link-" + "a" * 20)}
+
+
 def _data(row: str) -> str:
-    if row == "O2-045":  # a question to a parent that ran out yesterday
+    if row in EXPIRED_LINK:  # a question to a parent that ran out yesterday
         return f"""
 insert into public.motion_parental_consents
     (user_id, status, parent_email_digest, token_digest, requested_at, expires_at)
-values ('{account_id(row, 5)}', 'pending', encode(sha256('made-up-parent'), 'hex'),
-    encode(sha256('made-up-link'), 'hex'), now() - interval '8 days', now() - interval '1 day');
+values ('{account_id(row, EXPIRED_LINK[row][0])}', 'pending', encode(sha256('made-up-parent'), 'hex'),
+    encode(sha256('{EXPIRED_LINK[row][1]}'), 'hex'), now() - interval '8 days', now() - interval '1 day');
 """
     if row == "O2-106":
         return f"""
@@ -92,7 +110,7 @@ def seed(rows: list[str], password: str, load_people: int) -> str:
                       f"from generate_series(1, {load_people}) n")
         else:
             values = "values " + ", ".join(
-                f"('{account_id(row, n)}', '{name}', '{age}')"
+                f"('{account_id(row, n)}', '{name}', " + (f"'{age}')" if age else "null)")
                 for n, (name, age) in enumerate(GROUPS[row], 1))
         sql.append(_person(row, values) + _data(row))
     return "\n".join(sql)

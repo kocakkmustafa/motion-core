@@ -28,6 +28,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cases  # noqa: E402
 import people  # noqa: E402
 import source  # noqa: E402
 import target  # noqa: E402
@@ -115,6 +116,50 @@ class Local:
                 return error.code, {}
 
 
+def look_at_the_cases(db: Local, command) -> None:
+    """Every case starts as its list says, and no end is reached yet. Then the
+    ends of some cases, written by hand, one for each kind of fact."""
+    command("cases: every start is as listed", 0, "look", "all", "before")
+    with_stages = [c for c in cases.load()["cases"] if c["stages"]]
+    same = sum(c.get("unchanged", False) for c in with_stages)
+    command("cases: no end holds before its steps", 1, "look", "all", "after",
+            says=f"as expected: {same} of {len(with_stages)}")
+    known = cases.ids()
+
+    def right(case_id: str, who: str, store: str, state: str, days: int) -> None:
+        db.psql("insert into public.motion_entitlements (user_id, app_id, store, product_id, "
+                "original_transaction_id, state, expires_at, verified_at) values "
+                f"('{known[who]}', 'ostinato', '{store}', 'made.up.product', 'made-up-{case_id}', '{state}', "
+                f"now() + interval '{days} days', now());")
+
+    def progress(who: str, lesson: str, deleted: bool) -> None:
+        payload = "null" if deleted else "'{}'"
+        db.psql("insert into public.motion_ostinato_progress (user_id, course_id, lesson_id, generation, deleted, "
+                "version_tag, seq, device_id, written_at, format, payload_chars, payload) values "
+                f"('{known[who]}', 'guitar', '{lesson}', 0, {deleted}, 'made-up', 1, gen_random_uuid(), now(), 2, "
+                f"{0 if deleted else 2}, {payload});")
+
+    def consent(who: str, status: str) -> None:
+        db.psql("insert into public.motion_parental_consents (user_id, status, requested_at, expires_at, decided_at) "
+                f"values ('{known[who]}', '{status}', now(), now() + interval '7 days', now());")
+
+    right("buy", "O2-107/buy-apple", "apple", "active", 1)
+    right("end", "O2-107/end-apple", "apple", "expired", -1)
+    right("notice", "O2-107/notice-google", "google", "active", -1)
+    right("refund", "O2-107/refund-google", "google", "revoked", 1)
+    consent("O2-108/approve", "approved")
+    consent("O2-108/refuse", "denied")
+    progress("O2-109/offline", "one", False)
+    progress("O2-109/offline", "two", False)
+    progress("O2-109/backup", "one", True)
+    db.psql(f"delete from auth.users where id = '{known['O2-109/deleted']}';")
+    command("cases: time alone is no message of the store", 1, "look", "notice-google", "after",
+            says="membership is google out of date")
+    for case_id in ("buy-apple", "end-apple", "refund-google", "approve", "refuse", "offline", "backup", "deleted"):
+        command(f"cases: the end of {case_id} is seen", 0, "look", case_id, "after")
+        command(f"cases: {case_id} is not at its start any more", 1, "look", case_id, "before")
+
+
 def run(out_dir: Path) -> None:
     listing = str(out_dir / "schema-list.txt")
     suite("up")
@@ -178,6 +223,7 @@ def run(out_dir: Path) -> None:
         command("made-up accounts", 0, "seed", *people.GROUPS)
         total = 1001 + sum(len(names) for names in people.GROUPS.values())
         expect(f"{total} accounts", db.psql("select count(*) from auth.users;").strip() == str(total))
+        look_at_the_cases(db, command)
         tokens = {}
         for name in ("o2-045-teen-approve", "o2-049-other", "o2-090-person-a", "o2-102-load-1000",
                      "o2-106-member", "o2-106-free"):

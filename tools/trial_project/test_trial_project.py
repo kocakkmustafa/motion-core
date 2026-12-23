@@ -15,6 +15,7 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+import cases  # noqa: E402
 import people  # noqa: E402
 import source  # noqa: E402
 import target  # noqa: E402
@@ -38,6 +39,7 @@ class Database:
                       "trigger|auth.users.motion_t|EXECUTE FUNCTION motion_x()",
                       "trigger|auth.users.of_the_provider|EXECUTE FUNCTION auth.x()"]
         self.jobs: list[dict] = []
+        self.held: list[dict] = []
         self.executed: list[str] = []
         self.fail_on = ""
         self.error = ""
@@ -60,6 +62,8 @@ class Database:
                 self.applied = []
             self.state["has_history"] = True
             return []
+        if sql.startswith("with made_up("):
+            return self.held
         if "from cron.job" in sql:
             return self.jobs
         if "as foreign_objects" in sql:
@@ -422,6 +426,10 @@ class KitTest(unittest.TestCase):
             self.assertEqual(self.run_kit("setting", *args)[0], code, args)
         self.assertEqual(self.provider.secrets,
                          {"MOTION_OBSERVE_MODE": "all", "MOTION_CONSENT_REFUSAL": "keep"})
+        # The kit adds the project; nobody can name another one.
+        self.assertEqual(self.run_kit("setting", "MOTION_TEST_PURCHASES", f"made-up:{LIVE}")[0], 2)
+        self.assertEqual(self.run_kit("setting", "MOTION_TEST_PURCHASES", "made-up")[0], 0)
+        self.assertEqual(self.provider.secrets.pop("MOTION_TEST_PURCHASES"), f"made-up:{TRIAL}")
         self.run_kit("setting", "MOTION_CONSENT_REFUSAL", "off")
         self.run_kit("setting", "MOTION_OBSERVE_MODE", "off")
         self.assertEqual(self.provider.secrets, {})
@@ -449,6 +457,7 @@ class KitTest(unittest.TestCase):
         # Also of an account that a test deleted itself: its id comes back.
         seeded = people.seed(list(people.GROUPS), PASSWORD, 3)
         ids = set(re.findall(r"\('(0a220000-[0-9a-f-]{27})', '", seeded))
+        self.assertIn("'no-age-teen', null)", seeded)
         self.assertEqual(ids, set(people.named_ids()))
         self.assertEqual(len(ids), sum(map(len, people.GROUPS.values())))
         for made in ids:
@@ -456,6 +465,71 @@ class KitTest(unittest.TestCase):
         self.assertIn(f"select {people.LOAD_ID}, ", seeded)
         self.assertIn(f"select {people.LOAD_ID} from generate_series(1, {people.LOAD_MAX}) n", people.REMOVE)
         self.assertLess(len(people.REMOVE), 4000)  # one request, small
+
+    # ----------------------------------------------------------- the cases
+    def test_the_cases_are_whole(self) -> None:
+        known, accounts, settings = cases.load(), cases.ids(), source.settings()
+        self.assertEqual(set(known["rows"]), {"O2-106", "O2-107", "O2-108", "O2-109"})
+        for row in known["rows"].values():
+            for name, value in row["settings"].items():
+                self.assertIn(value, settings[name]["on"])
+        used: list[str] = []
+        self.assertEqual(len({c["id"] for c in known["cases"]}), len(known["cases"]))
+        for case in known["cases"]:
+            with self.subTest(case["id"]):
+                stages = [cases.stage(case, name) for name in case["stages"]]
+                looks = [s["look"] for s in case["steps"] if "look" in s]
+                self.assertEqual(set(looks), set(case["stages"]))
+                self.assertTrue(all(("do" in s) != ("look" in s) for s in case["steps"]))
+                if not stages:
+                    self.assertTrue(case["id"].startswith("device-"))
+                    continue
+                self.assertEqual((looks[0], looks[-1]), ("before", "after"))
+                for facts in stages:
+                    self.assertEqual(set(facts), set(stages[0]))
+                    self.assertLessEqual(set(facts), set(accounts))
+                    self.assertTrue(all(set(f) == set(cases.FRESH) for f in facts.values()))
+                # A check that already holds before the first step shows nothing.
+                self.assertEqual(stages[0] == stages[-1], case.get("unchanged", False))
+                used += stages[0]
+        self.assertEqual(len(used), len(set(used)))  # no case spoils another
+        mine = {who for who in accounts if who[:6] in known["rows"]} - {"O2-106/member"}
+        self.assertEqual(set(used), mine)
+
+    def test_look_only_reads_and_proves_the_target(self) -> None:
+        self.assertEqual(self.run_kit("look", "buy-apple", "before")[0], 2)  # not filled by the kit
+        self.db.state["is_ours"] = True
+        self.provider.log.clear()
+        self.db.held = [{"who": "O2-107/buy-apple", **cases.FRESH}]
+        code, out = self.run_kit("look", "buy-apple", "before")
+        self.assertEqual((code, "as expected: 1 of 1" in out), (0, True), out)
+        self.assertEqual(self.provider.log[0], ("GET", "/v1/projects"))
+        self.assertEqual(self.db.executed, [])
+        self.assertEqual({p.rsplit("/", 1)[1] for _, p in self.provider.log}, {"projects", "query"})
+        code, out = self.run_kit("look", "buy-apple", "after")
+        self.assertEqual(code, 1)
+        self.assertIn("O2-107/buy-apple: membership is none, expected apple running", out)
+        for wrong in (("buy-apple", "bought"), ("nothing", "before"), ("all", "nothing"),
+                      ("device-child-refused", "before")):
+            self.assertEqual(self.run_kit("look", *wrong)[0], 2, wrong)
+        self.db.held = []
+        self.assertEqual(self.run_kit("look", "buy-apple", "before")[0], 1)
+        self.provider.projects.append({"id": OTHER, "ref": OTHER, "status": "ACTIVE_HEALTHY"})
+        self.assertEqual(self.run_kit("look", "buy-apple", "before")[0], 2)
+
+    def test_the_cases_are_listed_without_a_network(self) -> None:
+        code, out = self.run_kit("cases", **{target.TARGET_ENV: None})
+        self.assertEqual((code, len(out.splitlines())), (0, len(cases.load()["cases"])))
+        self.assertIn("look heir-google deleted", self.run_kit("cases", "heir-google")[1])
+        self.assertEqual(self.run_kit("cases", "nothing")[0], 2)
+        self.assertEqual(self.provider.log, [])
+
+    def test_one_of_several_allowed_answers_counts(self) -> None:
+        case = cases.find("refund-google")
+        for held, lines in (("google ended", 0), ("google revoked", 0), ("google running", 1),
+                            ("google out of date", 1), ("none", 1)):
+            rows = [{"who": "O2-107/refund-google", **cases.FRESH, "membership": held}]
+            self.assertEqual(len(cases.compare(cases.stage(case, "after"), rows)), lines, held)
 
     # ---------------------------------------------------------- the source
     def tree(self) -> Path:
