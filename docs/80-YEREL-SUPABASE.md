@@ -86,6 +86,24 @@ Aynı yerel yığını, aynı bekçileri (bağlı dizin, sabit portlar, colima s
 - Göçlerin içindeki zamana bağlı değerler (ör. `created_at default now()` ile doldurulan eski satırlar) veri olduğu için karşılaştırmaya girmez.
 - Sunucu-içi işlevlerin (istemciye kapalı) imzası sonraki göçte değişebilir (`20261117100000`, `motion_store_age_declaration`); son biçimleri A = B eşitliğiyle kapsanır.
 
+## Son prova (O2-105)
+**Soru:** mağazadaki uygulamaların istemci kodu, bütün göçlerden sonra bugünkü servisle çalışır mı; zincir ve bütün erişim testleri aynı ağaçta yeşil mi?
+
+```
+python3 tools/final_rehearsal/final_rehearsal.py --out-dir <yeni-dizin> [--part chain] [--part access] [--part clients]
+```
+Bölüm verilmezse üçü sırayla koşar; yığını kendisi açar ve kapatır, kilit ve bekçiler yukarıdakilerle aynıdır. Commit'lenmemiş değişiklikte başlamaz. Çıkış: 0 yeşil · 1 kırmızı · 2 başlamadı. Sonuç `result.json` içindedir ve commit'i yazar.
+
+| Bölüm | Ne koşar |
+|---|---|
+| `chain` | Göç sırası kanıtı (yukarıda) |
+| `access` | `run_local_suite.sh all`: bütün SQL dosyaları, bütün Deno testleri, bu ağacın istemcisi |
+| `clients` | Veritabanı yayınlanmış uygulamaların bildiği sürüme kurulur; `released_clients.v1.json` içindeki her istemci orada hesap açar; kalan göçler gelir; aynı hesaplar ve yenileri o istemcilerle ve bu ağacın istemcisiyle kullanılır. İki kontrol (adı değişen sütun, adı değişen yanıt alanı) yalnız kendi testini kırmızı yapmalıdır |
+
+Yeni bir uygulama sürümü çıkınca commit'i `released_clients.v1.json` içine eklenir. Docker'sız testler: `python3 -I -m unittest discover -s tools/final_rehearsal -p 'test_*.py' -v`.
+
+**Sınırlar:** uygulamanın kendisi değil, Core istemci paketleri koşar. Mağaza ve posta sunucusu yerel taklittir. Canlı ayarlar, canlı veri ve göçler ile işlevlerin yayını arasındaki an (yeni tablolar, eski işlevler) kapsam dışıdır.
+
 ## Taban testleri (053/054/083 bunların üstüne kurulur)
 `supabase/functions/tests/local/`: `membership_local_test.ts` (kimliksiz 401, satırsız hesap, mağaza çağrısı sayacı) ve `consent_request_local_test.ts` (veli izni isteği: 1 posta, 1 bekleyen satır). Üretim işleyicileri süreç içinde yerel gerçek yığına karşı koşar; mağaza ana makineleri sayaçlı saplamadır, başka dış ana makine hata verir.
 
