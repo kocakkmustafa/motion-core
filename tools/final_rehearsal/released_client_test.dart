@@ -147,6 +147,12 @@ void main() {
         'expires_at': _now(const Duration(days: 30)),
         'verified_at': _now(),
       });
+      await _asServer('POST', 'motion_trial_ledger', {
+        'user_id': member.id,
+        'store': 'google',
+        'app_id': _app.name,
+        'original_transaction_id': 'buy_${member.id}_0',
+      });
       _stateFile.writeAsStringSync(
         jsonEncode({
           'memberId': member.id,
@@ -154,6 +160,7 @@ void main() {
           'memberRefresh':
               member.client.supabase.auth.currentSession!.refreshToken,
           'plainEmail': plain.email,
+          'teenId': teen.id,
           'teenEmail': teen.email,
         }),
       );
@@ -188,21 +195,54 @@ void main() {
   });
 
   test('a purchase made before still counts, for its own app', () async {
-    // A store message a moment ago, so that no store has to be asked.
-    final rows = await _asServer(
-      'PATCH',
-      'motion_entitlements?user_id=eq.$memberId',
-      {'verified_at': _now()},
-    );
+    // The usual case: the last answer of the store is old, it is asked again.
+    final asked = DateTime.now().toUtc();
+    final row = 'motion_entitlements?user_id=eq.$memberId';
+    final rows = await _asServer('PATCH', row, {
+      'verified_at': _now(const Duration(hours: -2)),
+    });
     expect(rows, hasLength(1), reason: 'the row survived the upgrade');
-    final here = await (await signedIn('memberEmail')).membershipStatus();
+    final phone = await signedIn('memberEmail', url: _standIn);
+    final here = await phone.membershipStatus();
     expect((here.active, here.anyActive), (true, true));
+    final after = (await _asServer('GET', row)).single as Map;
+    expect(after['state'], 'active');
+    expect(
+      DateTime.parse(after['verified_at'] as String)
+          .isAfter(asked.subtract(const Duration(minutes: 1))),
+      isTrue,
+      reason: 'the store was asked again',
+    );
     final other = await signedIn(
       'memberEmail',
+      url: _standIn,
       app: _app == MotionApp.choreia ? MotionApp.gravita : MotionApp.choreia,
     );
     final there = await other.membershipStatus();
     expect((there.active, there.anyActive), (false, true));
+  });
+
+  test('a trial used before stays used', () async {
+    final client = await signedIn('memberEmail', url: _standIn);
+    // The released gate reads this row itself and hides a refusal.
+    final own = await client.supabase
+        .from('motion_trial_ledger')
+        .select('user_id')
+        .eq('user_id', memberId);
+    expect(own, hasLength(1));
+    final gate = SupabaseMotionTrialGate(
+      supabase: client.supabase,
+      appId: _app.name,
+      appTransactionId: () async => 'made-up',
+    );
+    expect(await gate.motionPlusTrialAvailable(), isFalse);
+    expect(
+      await gate.appleIntroductoryOfferDenial(
+        'com.yulalab.${_app.name}.motionplus.monthly',
+      ),
+      isNotNull,
+      reason: 'the service signs the denial and the client accepts it',
+    );
   });
 
   test('an older account states its age once', () async {
@@ -302,18 +342,33 @@ void main() {
   test('no account reaches another one, no stranger reaches any', () async {
     final other = (await signedIn('plainEmail')).supabase;
     final stranger = _client().supabase;
-    const tables = [
-      'motion_profiles',
-      'motion_entitlements',
-      'motion_age_declarations',
-      'motion_parental_consents',
-      'motion_trial_ledger',
-    ];
-    for (final table in tables) {
-      await _seesNothing(
-        () => other.from(table).select('user_id').eq('user_id', memberId),
+    final teenId = state['teenId'] as String;
+    for (final (table, column, owner) in [
+      ('motion_profiles', 'user_id', memberId),
+      ('motion_entitlements', 'app_id', memberId),
+      ('motion_age_declarations', 'country', memberId),
+      ('motion_parental_consents', 'status', teenId),
+      ('motion_trial_ledger', 'user_id', memberId),
+    ]) {
+      expect(
+        await _asServer('GET', '$table?user_id=eq.$owner&select=$column'),
+        hasLength(1),
+        reason: '$table has a row that must stay hidden',
       );
-      await _seesNothing(() => stranger.from(table).select('user_id'));
+      // Without a filter: whatever comes back must be the reader's own.
+      await _seesNothing(() => stranger.from(table).select(column));
+      if (table == 'motion_profiles' || table == 'motion_age_declarations') {
+        final rows = await other.from(table).select('user_id');
+        expect(
+          rows.map((row) => row['user_id']).toSet().difference({
+            other.auth.currentUser!.id,
+          }),
+          isEmpty,
+          reason: table,
+        );
+      } else {
+        await _seesNothing(() => other.from(table).select(column));
+      }
     }
     await expectLater(
       other.from('motion_profiles').upsert({'user_id': memberId}),

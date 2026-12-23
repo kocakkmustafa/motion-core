@@ -1,5 +1,5 @@
 {
-  "about": "Each app version that people may have on their phone, and the core commit inside it. A new store version adds a line. final_rehearsal.py runs the client code of every commit against the service of this tree.",
+  "about": "Each app version that people have on their phone or that is ready for a store, and the core commit inside it. A new store version adds a line. The commits must stay reachable from a branch or a tag. final_rehearsal.py runs the client code of every commit against the service of this tree.",
   "schema": 1,
   "clients": [
     {

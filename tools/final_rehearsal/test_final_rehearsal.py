@@ -7,10 +7,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -54,6 +57,14 @@ class Judging(unittest.TestCase):
     def test_the_loading_step_of_flutter_is_not_a_test(self):
         seen = fr.read_results(events(("loading x", "success"), ("a", "success"), hidden="loading x"))
         self.assertEqual(seen, {"a": "success"})
+
+
+    def test_a_red_deno_test_is_named_with_its_error(self):
+        log = ("good ... ok (1ms)\nbad: one ... FAILED (1ms)\n\n ERRORS \n\n"
+               "bad: one => ./x/a_test.ts:2:6\nerror: Error: p95 640 ms\n  at y\n\n"
+               " FAILURES \n\nbad: one => ./x/a_test.ts:2:6\n\nFAILED | 1 passed | 1 failed (13ms)\n")
+        self.assertEqual(fr.failed_deno_tests(log), ["bad: one => ./x/a_test.ts:2:6: Error: p95 640 ms"])
+        self.assertEqual(fr.failed_deno_tests("ok | 2 passed | 0 failed"), [])
 
 
 class Lists(unittest.TestCase):
@@ -115,8 +126,30 @@ class Refusals(unittest.TestCase):
             with mock.patch.object(fr.subprocess, "run", return_value=running), \
                     self.assertRaises(fr.Refused), fr.Stack():
                 pass
-            suite.assert_not_called()
+            self.assertEqual({c.args[0] for c in suite.call_args_list}, {"check"})
             self.assertFalse(fr.local_run.LOCK.exists())
+
+    def test_the_guards_of_the_suite_refuse_before_the_lock(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(fr.local_run, "LOCK", Path(folder) / "lock"), \
+                mock.patch.object(fr.local_run, "suite", side_effect=fr.local_run.Red("linked")):
+            with self.assertRaises(fr.Refused), fr.Stack():
+                pass
+            self.assertFalse(fr.local_run.LOCK.exists())
+
+    def test_only_the_lock_of_a_dead_owner_is_taken_over(self):
+        gone = subprocess.Popen([sys.executable, "-c", ""])
+        gone.wait()
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(fr.local_run, "LOCK", Path(folder) / "lock"):
+            fr.local_run.LOCK.mkdir()
+            pid = fr.local_run.LOCK / "pid"
+            pid.write_text(str(os.getpid()))
+            with self.assertRaises(fr.Refused):
+                fr.Stack.take_lock()
+            pid.write_text(str(gone.pid))
+            fr.Stack.take_lock()
+            self.assertEqual(list(fr.local_run.LOCK.iterdir()), [])
 
     def test_the_stack_goes_down_after_a_fault(self):
         with tempfile.TemporaryDirectory() as folder, \
@@ -125,8 +158,70 @@ class Refusals(unittest.TestCase):
                 mock.patch.object(fr.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
             with self.assertRaises(ValueError), fr.Stack():
                 raise ValueError
-            self.assertEqual([c.args[0] for c in suite.call_args_list], ["up", "down"])
+            self.assertEqual([c.args[0] for c in suite.call_args_list], ["check", "up", "down"])
             self.assertFalse(fr.local_run.LOCK.exists())
+
+
+class Runs(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.out = Path(folder.name) / "out"
+        for number in fr.SIGNALS:
+            self.addCleanup(signal.signal, number, signal.getsignal(number))
+
+    def main(self, *parts: str) -> int:
+        real = fr.git
+        with mock.patch.object(fr, "git", lambda *a: "" if a[0] == "status" else real(*a)), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            return fr.main(["--out-dir", str(self.out), *(x for p in parts for x in ("--part", p))])
+
+    def test_a_script_that_fails_is_red(self):
+        for code in (0, 1, 2):
+            run = fr.Rehearsal(Path(tempfile.mkdtemp(dir=self.out.parent)))
+            with contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.object(fr, "call", return_value=subprocess.CompletedProcess([], code, "PASS a\n", "")):
+                run.access()
+            self.assertEqual(run.checks[0]["green"], code == 0)
+
+    def journey(self, output: str, code: int, **more) -> bool:
+        run = fr.Rehearsal(self.out.parent)
+        with contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(fr, "call", return_value=subprocess.CompletedProcess([], code, output, "")):
+            run.journey("x", self.out.parent, "ostinato", "use", "s", **more)
+        return run.checks[0]["green"]
+
+    def test_a_journey_needs_the_exit_code_and_a_control_its_reason(self):
+        good = events(*((name, "success") for name in fr.USE))
+        bad = events(*((name, "failure" if name == fr.BUYS else "success") for name in fr.USE))
+        self.assertTrue(self.journey(good, 0))
+        self.assertFalse(self.journey(good, 1))
+        self.assertFalse(self.journey(bad, 1))
+        self.assertFalse(self.journey(bad, 1, red=fr.BUYS, because="the reason"))
+        self.assertTrue(self.journey(bad + "\nthe reason", 1, red=fr.BUYS, because="the reason"))
+
+    def test_a_refusal_after_a_finished_part_keeps_the_result(self):
+        with mock.patch.object(fr.Rehearsal, "chain", lambda run: run.check("chain", True)), \
+                mock.patch.object(fr.Rehearsal, "access", side_effect=fr.Refused("taken")):
+            self.assertEqual(self.main("chain", "access"), 1)
+        result = json.loads((self.out / "result.json").read_text())
+        self.assertEqual([c["green"] for c in result["checks"]], [True, False])
+
+    def test_a_stopped_run_waits_for_the_clean_up_of_its_child(self):
+        child = f"trap 'sleep 1; echo done > {self.out}/cleaned' EXIT; echo > {self.out}/up; sleep 1 & wait; sleep 1"
+
+        def access(run):
+            (self.out / "state.json").write_text("{}")
+            parent = os.getpid()
+            subprocess.Popen(["bash", "-c", f"until [ -e {self.out}/up ]; do sleep 0.1; done; kill -TERM {parent}"])
+            fr.call("bash", "-c", child)
+
+        began = time.monotonic()
+        with mock.patch.object(fr.Rehearsal, "access", access), self.assertRaises(SystemExit) as left:
+            self.main("access")
+        self.assertEqual(left.exception.code, 143)
+        self.assertTrue((self.out / "cleaned").exists(), time.monotonic() - began)
+        self.assertFalse((self.out / "state.json").exists())
 
 
 if __name__ == "__main__":
