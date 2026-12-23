@@ -10,6 +10,10 @@
   trial_project.py readback --list FILE    compares the project with the list
   trial_project.py seed ROW... [--load-people N]    made-up accounts
   trial_project.py unseed                  removes the made-up accounts
+  trial_project.py cases [CASE]            the cases of package C, or one as steps
+                                           (no network)
+  trial_project.py look CASE|all STAGE     compares the made-up accounts of a case
+                                           with cases.v1.json (reads only)
   trial_project.py setting NAME VALUE      a switch or a plain setting; "off" removes
                                            it; "-" reads the value from the input
   trial_project.py empty [--yes] [--other-accounts N]    the way back; without --yes
@@ -30,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cases  # noqa: E402
 import people  # noqa: E402
 import source  # noqa: E402
 from target import PROVIDER, Api, Failure, Refusal  # noqa: E402
@@ -341,6 +346,28 @@ def unseed(api: Api) -> None:
     say(f"OK: removed {before['made_up_accounts']}, other accounts untouched: {after['other_accounts']}")
 
 
+def look(api: Api, case_id: str, name: str) -> int:
+    """Reads only. `all` takes every case that has this stage."""
+    if case_id == "all":
+        chosen = [c for c in cases.load()["cases"] if name in c["stages"]]
+        if not chosen:
+            raise Refusal("no case has this stage")
+    else:
+        chosen = [cases.find(case_id)]
+    want = {case["id"]: cases.stage(case, name) for case in chosen}
+    filled_by_the_kit(api)
+    rows = api.rows(cases.question(sorted({who for facts in want.values() for who in facts})))
+    red = 0
+    for one, facts in want.items():
+        found = cases.compare(facts, [row for row in rows if row["who"] in facts])
+        red += bool(found)
+        say(f"{'DIFFERENT' if found else 'OK'}  {one} {name}")
+        for line in found:
+            say(f"    {line}")
+    say(f"as expected: {len(want) - red} of {len(want)}")
+    return 1 if red else 0
+
+
 def setting(api: Api, name: str, value: str) -> None:
     about = source.settings().get(name)
     if about is None:
@@ -416,6 +443,10 @@ def main(argv: list[str] | None = None) -> int:
     one.add_argument("rows", nargs="+")
     one.add_argument("--load-people", type=int, default=1000)
     commands.add_parser("unseed")
+    commands.add_parser("cases").add_argument("case", nargs="?")
+    one = commands.add_parser("look")
+    one.add_argument("case")
+    one.add_argument("stage")
     one = commands.add_parser("setting")
     one.add_argument("name")
     one.add_argument("value")
@@ -426,6 +457,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "plan":
             plan()
+            return 0
+        if args.command == "cases":
+            say(cases.text(args.case))
             return 0
         api = Api.from_environment(os.environ)
         if args.command == "check":
@@ -438,6 +472,8 @@ def main(argv: list[str] | None = None) -> int:
             return readback(api, args.list)
         elif args.command == "seed":
             seed(api, args.rows, args.load_people, os.environ.get(people.PASSWORD_ENV, ""))
+        elif args.command == "look":
+            return look(api, args.case, args.stage)
         elif args.command == "unseed":
             unseed(api)
         elif args.command == "setting":
