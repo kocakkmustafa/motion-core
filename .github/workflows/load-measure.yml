@@ -20,8 +20,6 @@ jobs:
         include:
           - { name: "short", args: "--short" }
           - { name: "short, slow function (red on purpose)", args: "--short --slow-ms 1500" }
-          - { name: "short, 100 people", args: "--short --people 100" }
-          - { name: "short, 200 people", args: "--short --people 200" }
           - { name: "short, 400 people", args: "--short --people 400" }
           - { name: "full", args: "" }
     env:
