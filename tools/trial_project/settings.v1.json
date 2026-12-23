@@ -1,9 +1,9 @@
 {
-  "note": "Settings of the functions, by name. switch: off = not set. plain: no secret, a session may set it. secret: a person enters it in the provider's panel; the kit never takes or shows its value.",
+  "note": "Settings of the functions, by name. switch: off = not set. names_project: the kit adds ':' and the project to the value, so that it is off in any other project. plain: no secret, a session may set it. secret: a person enters it in the provider's panel; the kit never takes or shows its value.",
   "settings": {
     "MOTION_PLUS_TRIAL_OFFER": { "kind": "switch", "on": ["on"], "rows": ["O2-049"] },
     "MOTION_PURCHASE_AGE_RULE": { "kind": "switch", "on": ["on"], "rows": ["O2-049"] },
-    "MOTION_TEST_PURCHASES": { "kind": "switch", "on": ["made-up"], "rows": ["O2-107"] },
+    "MOTION_TEST_PURCHASES": { "kind": "switch", "on": ["made-up"], "names_project": true, "rows": ["O2-107"] },
     "MOTION_CONSENT_REFUSAL": { "kind": "switch", "on": ["keep"], "rows": ["O2-045"] },
     "MOTION_CONSENT_NOTICE": { "kind": "switch", "on": ["on"], "rows": ["O2-108"] },
     "MOTION_CONSENT_WITHDRAW": { "kind": "switch", "on": ["link"], "rows": ["O2-108"] },

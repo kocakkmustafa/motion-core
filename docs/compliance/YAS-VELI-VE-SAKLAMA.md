@@ -487,9 +487,11 @@ geri yükleme, yenileme, iade ve bildirimde her seferinde yeniden okur
   defterine yazılmaz.
 - İnceleme izni okunamazsa karar verilmez (`503`), satır değişmez.
 - Deneme projesinde izin tek başına üyelik verdiği için satın alma, iade ve bitiş
-  görülemez. Yalnız orada `MOTION_TEST_PURCHASES=made-up` kurulur: izinsiz deneme
-  satın alması yalnız `tools/trial_project` hesaplarında (sabit kimlik) sayılır.
-  Gerçek hesap kimliklerini oturum servisi rastgele verir; ayar onlara hak vermez.
+  görülemez. Yalnız orada `MOTION_TEST_PURCHASES=made-up:<proje>` kurulur: izinsiz
+  deneme satın alması yalnız `tools/trial_project` hesaplarında (sabit kimlik)
+  sayılır. Gerçek hesap kimliklerini oturum servisi rastgele verir; ayar onlara
+  hak vermez. Değer, işlevin çalıştığı projeyi adıyla söylemelidir: başka projeye
+  kopyalanan, boş ya da tanınmayan değer kapalı demektir.
   Canlı projede kurulmaz; ayar yokken davranış değişmez (O2-107).
 
 **Sonuç:** mağaza incelemecisi ve test eden kişi, izni olan hesapla girmelidir;

@@ -39,11 +39,63 @@ function noGrants() {
   };
   return table;
 }
-const env = (value?: string) => (name: string) =>
-  name === TEST_PURCHASES_ENV ? value : undefined;
+const trial = "a".repeat(20);
+const live = "b".repeat(20);
+const on = `made-up:${trial}`;
+const env =
+  (value?: string, url: string | null = `https://${trial}.supabase.co`) =>
+  (name: string) =>
+    name === TEST_PURCHASES_ENV
+      ? value
+      : name === "SUPABASE_URL"
+      ? url ?? undefined
+      : undefined;
+
+Deno.test("the setting of the trial project is off in every other project", async () => {
+  for (
+    const url of [
+      `https://${live}.supabase.co`,
+      `http://${trial}.supabase.co`,
+      `https://${trial}.supabase.co.example.com`,
+      `https://${trial}.supabase.co/`,
+      "http://kong:8000",
+      "",
+      null,
+    ]
+  ) {
+    for (const value of [on, "made-up", "made-up:", "made-up:undefined"]) {
+      assertEquals(
+        await admitPurchase(
+          noGrants(),
+          bought(true),
+          madeUp,
+          now,
+          env(value, url),
+        ),
+        { kind: "refused" },
+        `${url} ${value}`,
+      );
+    }
+  }
+});
 
 Deno.test("without the setting a made-up account needs a grant like any other", async () => {
-  for (const value of [undefined, "", "off", "on", "all", "Made-up"]) {
+  for (
+    const value of [
+      undefined,
+      "",
+      "off",
+      "on",
+      "all",
+      "made-up",
+      "made-up:",
+      `Made-up:${trial}`,
+      ` ${on}`,
+      `${on}\n`,
+      `${on},${live}`,
+      `made-up:${live}`,
+    ]
+  ) {
     const admin = noGrants();
     assertEquals(
       await admitPurchase(admin, bought(true), madeUp, now, env(value)),
@@ -57,7 +109,7 @@ Deno.test("without the setting a made-up account needs a grant like any other", 
 Deno.test("with it the made-up account keeps the end that the store names", async () => {
   const purchase = bought(true);
   assertEquals(
-    await admitPurchase(noGrants(), purchase, madeUp, now, env("made-up")),
+    await admitPurchase(noGrants(), purchase, madeUp, now, env(on)),
     { kind: "admitted", purchase },
   );
 });
@@ -75,7 +127,7 @@ Deno.test("with it no other account gets anything", async () => {
   ) {
     const admin = noGrants();
     assertEquals(
-      await admitPurchase(admin, bought(true), id, now, env("made-up")),
+      await admitPurchase(admin, bought(true), id, now, env(on)),
       { kind: "refused" },
       id,
     );
@@ -86,7 +138,7 @@ Deno.test("with it no other account gets anything", async () => {
 Deno.test("a paid purchase is not looked at", async () => {
   const purchase = bought(false);
   assertEquals(
-    await admitPurchase(noGrants(), purchase, real, now, env("made-up")),
+    await admitPurchase(noGrants(), purchase, real, now, env(on)),
     { kind: "admitted", purchase },
   );
 });

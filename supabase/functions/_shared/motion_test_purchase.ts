@@ -13,10 +13,12 @@
 //
 // One more way in exists for the trial project only (O2-107): a running grant
 // already answers "member" by itself, so with it buying, refund and expiry
-// could never be seen. `MOTION_TEST_PURCHASES=made-up` admits a test purchase
-// without a grant for the accounts of tools/trial_project, known by their fixed
-// ids. The sign-in service draws the ids of real accounts, so the setting gives
-// them nothing. Without the setting nothing changes.
+// could never be seen. `MOTION_TEST_PURCHASES=made-up:<project>` admits a test
+// purchase without a grant for the accounts of tools/trial_project, known by
+// their fixed ids. The sign-in service draws the ids of real accounts, so the
+// setting gives them nothing. The value must name the project in which the
+// function runs (SUPABASE_URL, set by the provider): copied into another project
+// it is off, like every other value, an empty one and a missing one.
 import type { ProviderVerifiedPurchase } from "./motion_purchase_claim.ts";
 import { reviewGrantIsActive } from "./motion_review_access.ts";
 
@@ -37,6 +39,15 @@ export type PurchaseAdmission =
 export const TEST_PURCHASES_ENV = "MOTION_TEST_PURCHASES";
 // Same rule as tools/trial_project/people.py `account_id`.
 const MADE_UP_ACCOUNT = /^0a220000-\d{4}-4000-8000-\d{12}$/;
+const HOSTED_PROJECT = /^https:\/\/([a-z]{20})\.supabase\.co$/;
+
+function madeUpPurchasesCount(
+  env: (name: string) => string | undefined,
+): boolean {
+  const project = HOSTED_PROJECT.exec(env("SUPABASE_URL") ?? "")?.[1];
+  return project !== undefined &&
+    env(TEST_PURCHASES_ENV) === `made-up:${project}`;
+}
 
 export async function admitPurchase(
   admin: ReviewGrantTable,
@@ -47,7 +58,7 @@ export async function admitPurchase(
 ): Promise<PurchaseAdmission> {
   // A real purchase costs no extra read and changes in nothing.
   if (!purchase.testPurchase) return { kind: "admitted", purchase };
-  if (MADE_UP_ACCOUNT.test(userId) && env(TEST_PURCHASES_ENV) === "made-up") {
+  if (MADE_UP_ACCOUNT.test(userId) && madeUpPurchasesCount(env)) {
     return { kind: "admitted", purchase };
   }
   const { data: grant, error } = await admin

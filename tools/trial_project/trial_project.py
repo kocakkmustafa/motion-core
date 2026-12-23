@@ -358,6 +358,8 @@ def setting(api: Api, name: str, value: str) -> None:
         raise Refusal(f"{name} takes off, {', '.join(about['on'])}")
     if not value:
         raise Refusal("the value is empty")
+    if about.get("names_project"):
+        value = f"{value}:{api.ref}"
     api.write("POST", "/secrets", [{"name": name, "value": value}])
     say(f"OK: {name} is set")
 

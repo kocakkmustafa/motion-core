@@ -422,6 +422,10 @@ class KitTest(unittest.TestCase):
             self.assertEqual(self.run_kit("setting", *args)[0], code, args)
         self.assertEqual(self.provider.secrets,
                          {"MOTION_OBSERVE_MODE": "all", "MOTION_CONSENT_REFUSAL": "keep"})
+        # The kit adds the project; nobody can name another one.
+        self.assertEqual(self.run_kit("setting", "MOTION_TEST_PURCHASES", f"made-up:{LIVE}")[0], 2)
+        self.assertEqual(self.run_kit("setting", "MOTION_TEST_PURCHASES", "made-up")[0], 0)
+        self.assertEqual(self.provider.secrets.pop("MOTION_TEST_PURCHASES"), f"made-up:{TRIAL}")
         self.run_kit("setting", "MOTION_CONSENT_REFUSAL", "off")
         self.run_kit("setting", "MOTION_OBSERVE_MODE", "off")
         self.assertEqual(self.provider.secrets, {})
