@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -232,6 +233,9 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual((FULL.slot, FULL.member_every), (20, 600))
         self.assertEqual([FULL.phase(x) for x in (0, 299, 300, 2099, 2100, 2219, 2220, 2519, 2520)],
                          ["ramp"] * 2 + ["steady"] * 2 + ["jump"] * 2 + ["settling"] * 2 + ["recovered"])
+        # The second thousand is there within 20 seconds and leaves together.
+        self.assertEqual([FULL.stay(n) for n in (0, 999, 1000, 1500)],
+                         [(0.0, 2820.0), (299.7, 2820.0), (2100.0, 2220.0), (2110.0, 2220.0)])
 
     def test_each_limit_is_red_alone(self) -> None:
         self.assertEqual(self.judged(), "GREEN")
@@ -351,6 +355,18 @@ class TreeTest(unittest.TestCase):
             self.assertIn("sign_in_sign_ups = 100000", (copy / "config.toml").read_text())
             self.assertIn("MOTION_OSTINATO_PROGRESS_MODE=on\n", (copy / "functions/.env").read_text())
         self.assertEqual(path.read_bytes(), before)
+
+    def test_a_mail_after_a_sign_in_is_taken(self) -> None:
+        with load_run.mail_sink(0) as mails, socket.create_connection(mails.address, timeout=10) as line:
+            talk = line.makefile("rwb")
+            for say, want in (("", b"220"), ("EHLO x", b"250"), ("AUTH PLAIN eA==", b"235"), ("MAIL FROM:<a@b.c>", b"250"),
+                              ("RCPT TO:<a@b.c>", b"250"), ("DATA", b"354"),
+                              ("Subject: load is high\r\n\r\nSubject: no\r\n.", b"250"), ("QUIT", b"221")):
+                if say:
+                    talk.write(say.encode() + b"\r\n")
+                    talk.flush()
+                self.assertEqual(talk.readline()[:3], want, say)
+        self.assertEqual(mails, ["load is high"])
 
     def test_only_accounts_of_this_row_are_removed(self) -> None:
         self.assertIn("like '0a220000-0102-%'", load_run.CLEAN)

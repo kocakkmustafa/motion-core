@@ -46,8 +46,10 @@ class Profile:
         """When person `number` (from 0) comes and goes."""
         if number < self.people:
             return self.ramp * number / self.people, float(self.end)
+        # They all come within one slot, not in the same millisecond.
         start = self.ramp + self.steady
-        return float(start), float(start + self.jump)
+        late = self.slot * (number - self.people) / max(1, self.jump_people - self.people)
+        return start + late, float(start + self.jump)
 
     def calls(self) -> int:
         """Upper bound of the calls to functions, for the budget."""
@@ -65,7 +67,7 @@ class Profile:
 
 FULL = Profile()
 SHORT = Profile(people=40, jump_people=80, ramp=20, steady=120, jump=30, recovery=80,
-                settle=20, usage_every=60)
+                settle=20, member_every=60, usage_every=60)
 
 
 class Sample(NamedTuple):
