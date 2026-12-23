@@ -104,6 +104,7 @@ class Crowd:
         self.tags: dict[tuple[str, str], str] = {
             (user, lesson(n)): seeded_tag(user, lesson(n)) for user, _ in users for n in range(LESSONS)}
         self.pending: dict[str, dict] = {}
+        self.free = [0.0] * len(users)  # when the last answer of a person came
         self.stop = threading.Event()
         self.stopped = ""
         self._lock = threading.Lock()
@@ -124,9 +125,12 @@ class Crowd:
         headers = {"apikey": self.key}
         if route != USAGE:
             headers["Authorization"] = f"Bearer {token}"
-        late = max(0.0, (time.monotonic() - self.began - due) * 1000)
+        # A person makes one call at a time, as the app does. Waiting for the answer
+        # before this one is the server's time, not this computer's.
+        late = max(0.0, (time.monotonic() - max(self.began + due, self.free[number])) * 1000)
         status, answer, ms, connected, sent, received = post(
             self.base(), f"/functions/v1/{name}", headers, body)
+        self.free[number] = time.monotonic()
         if status in ("200", "204"):
             try:
                 status = "ok" if good(answer) else "wrong_answer"
@@ -276,10 +280,14 @@ class Crowd:
         self.end(OVERLOAD)
 
     def settle(self) -> int:
-        """Sends the writes without an answer again; how many stay without one."""
+        """Sends the writes without an answer again; how many stay without one.
+        Two minutes at most: a dead server would keep 2,000 repeats for hours."""
+        until = time.monotonic() + 120
         numbers = {user: n for n, (user, _) in enumerate(self.users)}
         for _ in range(3):
             for user, change in list(self.pending.items()):
+                if time.monotonic() > until:
+                    return len(self.pending)
                 tag = self._push(numbers[user], REPEAT, float(self.profile.end), user, change)
                 if tag:
                     self.tags[user, change["lessonId"]] = tag
