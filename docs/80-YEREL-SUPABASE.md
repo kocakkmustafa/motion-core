@@ -92,7 +92,7 @@ Aynı yerel yığını, aynı bekçileri (bağlı dizin, sabit portlar, colima s
 ```
 python3 tools/final_rehearsal/final_rehearsal.py --out-dir <yeni-dizin> [--part chain] [--part access] [--part clients]
 ```
-Bölüm verilmezse üçü sırayla koşar; yığını kendisi açar ve kapatır, kilit ve bekçiler yukarıdakilerle aynıdır. Commit'lenmemiş değişiklikte başlamaz. Çıkış: 0 yeşil · 1 kırmızı · 2 başlamadı · 130/143 kesildi (temizlik yapılır, sonuç yazılmaz). Sonuç `result.json` içindedir ve commit'i yazar.
+Bölüm verilmezse üçü sırayla koşar; yığını kendisi açar ve kapatır, kilit ve bekçiler yukarıdakilerle aynıdır. Commit'lenmemiş değişiklikte başlamaz. Çıkış: 0 yeşil · 1 kırmızı · 2 başlamadı · 130/143 kesildi (temizlik yapılır, sonuç yazılmaz; `access` tam yığın açılırken SIGTERM alırsa yığın açık kalabilir: `run_local_suite.sh down`). Sonuç `result.json` içindedir ve commit'i yazar.
 
 | Bölüm | Ne koşar |
 |---|---|

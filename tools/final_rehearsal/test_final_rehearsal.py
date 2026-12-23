@@ -116,7 +116,7 @@ class Refusals(unittest.TestCase):
     def test_a_held_lock_or_a_running_stack_is_refused_and_left_alone(self):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(fr.local_run, "LOCK", Path(folder) / "lock"), \
-                mock.patch.object(fr.local_run, "suite") as suite:
+                mock.patch.object(fr, "suite") as suite:
             fr.local_run.LOCK.mkdir()
             with self.assertRaises(fr.Refused), fr.Stack():
                 pass
@@ -132,7 +132,7 @@ class Refusals(unittest.TestCase):
     def test_the_guards_of_the_suite_refuse_before_the_lock(self):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(fr.local_run, "LOCK", Path(folder) / "lock"), \
-                mock.patch.object(fr.local_run, "suite", side_effect=fr.local_run.Red("linked")):
+                mock.patch.object(fr, "suite", side_effect=fr.local_run.Red("linked")):
             with self.assertRaises(fr.Refused), fr.Stack():
                 pass
             self.assertFalse(fr.local_run.LOCK.exists())
@@ -154,7 +154,7 @@ class Refusals(unittest.TestCase):
     def test_the_stack_goes_down_after_a_fault(self):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(fr.local_run, "LOCK", Path(folder) / "lock"), \
-                mock.patch.object(fr.local_run, "suite") as suite, \
+                mock.patch.object(fr, "suite") as suite, \
                 mock.patch.object(fr.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
             with self.assertRaises(ValueError), fr.Stack():
                 raise ValueError
@@ -206,6 +206,30 @@ class Runs(unittest.TestCase):
             self.assertEqual(self.main("chain", "access"), 1)
         result = json.loads((self.out / "result.json").read_text())
         self.assertEqual([c["green"] for c in result["checks"]], [True, False])
+
+    def test_a_step_that_fails_is_red(self):
+        with mock.patch.object(fr, "call", return_value=subprocess.CompletedProcess([], 2, "", "REJECT x")), \
+                self.assertRaisesRegex(fr.local_run.Red, "REJECT x"):
+            fr.suite("up")
+
+    def test_a_stop_during_the_start_waits_for_the_start_and_then_stops_the_stack(self):
+        """As `supabase start`: a child of the script that a signal to the script does not reach."""
+        told = self.out.parent / "told"
+        script = self.out.parent / "suite.sh"
+        script.write_text(f"""if [ "$1" = up ]; then
+  kill -TERM {os.getpid()}
+  (sleep 1; echo "up ended" >> {told}) | cat
+else echo "$1" >> {told}; fi
+""")
+        for number in fr.SIGNALS:
+            signal.signal(number, fr.stop)
+        with mock.patch.object(fr.local_run, "SUITE", script), \
+                mock.patch.object(fr.local_run, "LOCK", self.out.parent / "lock"), \
+                mock.patch.object(fr.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)):
+            with self.assertRaises(SystemExit), fr.Stack():
+                self.fail("the start was stopped")
+        self.assertEqual(told.read_text().splitlines(), ["check", "up ended", "down"])
+        self.assertFalse((self.out.parent / "lock").exists())
 
     def test_a_stopped_run_waits_for_the_clean_up_of_its_child(self):
         child = f"trap 'sleep 1; echo done > {self.out}/cleaned' EXIT; echo > {self.out}/up; sleep 1 & wait; sleep 1"
