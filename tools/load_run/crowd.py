@@ -78,8 +78,8 @@ def post(base: str, path: str, headers: dict[str, str], body: Any,
         answer = json.loads(data) if data else None
     except (TimeoutError, socket.timeout):
         status = "timeout"
-    except (OSError, http.client.HTTPException):
-        status = "no_answer"
+    except (OSError, http.client.HTTPException) as error:
+        status = f"no_answer:{type(error).__name__}"  # refused, reset or closed
     except ValueError:
         status = f"{status}_not_json"
     finally:

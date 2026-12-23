@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """The load of 1,000 people and a jump to 2,000, with limits that turn red (O2-102).
 
-  load_run.py local --out-dir NEW_FOLDER [--short] [--slow-ms N]
-  load_run.py trial --out-dir NEW_FOLDER [--short] --used-calls N --used-mb N
+  load_run.py local --out-dir NEW_FOLDER [--short] [--people N] [--slow-ms N]
+  load_run.py trial --out-dir NEW_FOLDER [--short] [--people N] --used-calls N --used-mb N
                     --own-mb N [--sign-ins-per-minute N]
   load_run.py clean-trial      removes what a killed trial run left behind
 
@@ -19,6 +19,7 @@ import argparse
 import base64
 import contextlib
 import csv
+import dataclasses
 import json
 import os
 import re
@@ -26,11 +27,12 @@ import resource
 import secrets
 import shutil
 import signal
+import socketserver
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping
 
@@ -151,14 +153,17 @@ class Place:
     def alarm(self) -> str:
         return ""
 
+    def logs(self, out: Path) -> None:
+        pass
+
 
 class LocalPlace(Place):
     name = "local stack on this computer"
     note = ("These figures belong to this computer, which does other work at the same time. They are "
             "NOT figures of the hosted project and must not be compared with a promise to customers.")
 
-    def __init__(self, alarm_key: str) -> None:
-        self.db = local_run.Local()
+    def __init__(self, alarm_key: str, mails: list[str]) -> None:
+        self.db, self.mails = local_run.Local(), mails
         self.key, self._alarm_key = self.db.anon, alarm_key
 
     def base(self) -> str:
@@ -188,13 +193,23 @@ class LocalPlace(Place):
         status, answer, ms, *_ = crowds.post(
             self.base(), "/functions/v1/motion-health-alarm", {"x-health-alarm-key": self._alarm_key},
             {"previous": "ok"}, 60)
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return (f"{status} {json.dumps(answer)} in {ms:.0f} ms; mails so far: {len(self.mails)}, "
+                f"newest: {self.mails[-1] if self.mails else 'none'}")
+
+    def logs(self, out: Path) -> None:
+        """The last lines of every container: why a stack under load gave up."""
+        env = {**local_run.CLEAN, "DOCKER_HOST": local_run.DOCKER}
         try:
-            with opener.open("http://127.0.0.1:55324/api/v1/messages?limit=1", timeout=10) as got:
-                mails = json.loads(got.read())["messages"]
-        except OSError:
-            return f"{status} {json.dumps(answer)} in {ms:.0f} ms; the mailbox could not be read"
-        return f"{status} {json.dumps(answer)} in {ms:.0f} ms; newest mail: {mails[0]['Subject'] if mails else 'none'}"
+            names = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}} {{.Status}}"], env=env,
+                                   capture_output=True, text=True, timeout=30).stdout.splitlines()
+            for line in names:
+                name = line.split()[0]
+                if name.startswith("supabase_"):
+                    done = subprocess.run(["docker", "logs", "--tail", "400", name], env=env, text=True, timeout=60,
+                                          errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                    (out / f"log-{name}.txt").write_text(f"{line}\n{done.stdout}", encoding="utf-8")
+        except (OSError, subprocess.SubprocessError):
+            pass
 
 
 class TrialPlace(Place):
@@ -321,6 +336,7 @@ def run(place: Place, profile: Profile, out: Path, say: Callable[[str], None] = 
         facts.stopped, facts.planned = crowd.stopped, crowd.planned
         facts.read_and_wrote = crowd.read_and_wrote()
     finally:
+        place.logs(out)
         place.execute(CLEAN)
         facts.left_behind = left_behind(place, before)
         say(f"test data left: {facts.left_behind or 'nothing'}")
@@ -348,7 +364,8 @@ def write_report(out: Path, place: Place, profile: Profile, crowd: crowds.Crowd,
         found = [m["load"] for m in minutes if "load" in m and profile.phase(m["minute"] * 60 - 30) == phase]
         return f"{min(found):.0f} to {max(found):.0f}" if found else "not read"
     signed = facts.sign_in or []
-    text = [f"# Load run: {verdict}", "", f"Place: {place.name}. {place.note}", "",
+    plan = "" if profile == FULL else " (NOT the full plan of 1,000 and 2,000 people)"
+    text = [f"# Load run: {verdict}{plan}", "", f"Place: {place.name}. {place.note}", "",
             *(f"- {reason}" for reason in reasons), "",
             f"People {profile.people}, jump to {profile.jump_people}; seconds: ramp {profile.ramp}, steady "
             f"{profile.steady}, jump {profile.jump}, recovery {profile.recovery}.",
@@ -372,6 +389,54 @@ def write_report(out: Path, place: Place, profile: Profile, crowd: crowds.Crowd,
 
 
 # -------------------------------------------------------------- local stack
+MAIL_PORT = 55325
+
+
+class Mail(socketserver.StreamRequestHandler):
+    """Takes a mail and keeps its subject. The stack's own mailbox refuses the
+    sign-in that our functions always make."""
+    timeout = 20
+
+    def handle(self) -> None:
+        self.wfile.write(b"220 load run\r\n")
+        while line := self.rfile.readline(2000):
+            word = line[:4].upper().strip()
+            if word == b"DATA":
+                self.wfile.write(b"354 go on\r\n")
+                subject = ""
+                while (line := self.rfile.readline(2000)) not in (b"", b".\r\n"):
+                    if line.lower().startswith(b"subject:") and not subject:
+                        subject = line[8:].decode("utf-8", "replace").strip()
+                self.server.mails.append(subject or "without a subject")  # type: ignore[attr-defined]
+            self.wfile.write({b"AUTH": b"235 ok\r\n", b"QUIT": b"221 bye\r\n"}.get(word, b"250 ok\r\n"))
+            if word == b"QUIT":
+                return
+
+
+class Mails(list):
+    """The subjects so far."""
+    address = ("", 0)
+
+
+class MailServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = daemon_threads = True
+
+
+@contextlib.contextmanager
+def mail_sink(port: int = MAIL_PORT) -> Iterator[Mails]:
+    # On Linux a container reaches this computer by the bridge, not by loopback.
+    where = "127.0.0.1" if sys.platform == "darwin" else "0.0.0.0"
+    with MailServer((where, port), Mail) as server:
+        mails = Mails()
+        mails.address = server.server_address
+        server.mails = mails  # type: ignore[attr-defined]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield mails
+        finally:
+            server.shutdown()
+
+
 def local_tree(root: Path, alarm_key: str, slow_ms: int) -> None:
     """A copy of supabase/ with the switches on. The tree itself stays as it is."""
     shutil.copytree(source.ROOT / "supabase", root / "supabase",
@@ -380,13 +445,12 @@ def local_tree(root: Path, alarm_key: str, slow_ms: int) -> None:
     text = path.read_text(encoding="utf-8")
     # 2,000 people do not sign in from one address, here they do.
     for old, new in (("sign_in_sign_ups = 30\n", "sign_in_sign_ups = 100000\n"),
-                     ("token_refresh = 150\n", "token_refresh = 100000\n"),
-                     ("[local_smtp]\nenabled = true\n", "[local_smtp]\nenabled = true\nsmtp_port = 55325\n")):
+                     ("token_refresh = 150\n", "token_refresh = 100000\n")):
         text = replace_once(text, old, new)
     path.write_text(text, encoding="utf-8")
     settings = {**SWITCHES, "MOTION_HEALTH_ALARM_MODE": "on", "MOTION_HEALTH_ALARM_KEY": alarm_key,
                 "MOTION_HEALTH_ALARM_TO": f"alarm@{people.DOMAIN}", "MOTION_MAIL_FROM": f"load@{people.DOMAIN}",
-                "MOTION_SMTP_HOST": "host.docker.internal", "MOTION_SMTP_PORT": "55325",
+                "MOTION_SMTP_HOST": "host.docker.internal", "MOTION_SMTP_PORT": str(MAIL_PORT),
                 "MOTION_SMTP_TLS": "none", "MOTION_SMTP_USER": "made-up", "MOTION_SMTP_PASSWORD": "made-up"}
     (root / "supabase/functions/.env").write_text(
         "".join(f"{name}={value}\n" for name, value in settings.items()), encoding="utf-8")
@@ -416,13 +480,13 @@ def local_stack(slow_ms: int) -> Iterator[LocalPlace]:
                                  env={**local_run.CLEAN, "DOCKER_HOST": local_run.DOCKER})
         if running.returncode == 0:
             raise Refusal("a local stack is already running")
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory() as scratch, mail_sink() as mails:
             root, alarm_key = Path(scratch), secrets.token_hex(32)
             local_tree(root, alarm_key, slow_ms)
             try:
                 local_run.suite("up", root=root)
                 local_run.suite("reset", root=root)
-                yield LocalPlace(alarm_key)
+                yield LocalPlace(alarm_key, mails)
             finally:
                 local_run.suite("down", root=root)
     finally:
@@ -439,6 +503,8 @@ def main(argv: list[str] | None = None) -> int:
     for one in (local, trial):
         one.add_argument("--out-dir", required=True, type=Path)
         one.add_argument("--short", action="store_true")
+        # Fewer people (the jump doubles them), to find out how much a place carries.
+        one.add_argument("--people", type=int, choices=range(10, 1001), metavar="10..1000")
     local.add_argument("--slow-ms", type=int, default=0)
     for name in ("--used-calls", "--used-mb", "--own-mb"):
         trial.add_argument(name, type=int, required=True)
@@ -455,6 +521,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"left: {left or 'nothing'}")
             return 1 if left else 0
         profile = SHORT if given.short else FULL
+        if given.people:
+            profile = dataclasses.replace(profile, people=given.people, jump_people=2 * given.people)
         if given.command == "local":
             given.out_dir.mkdir(parents=True, exist_ok=False)
             with local_stack(given.slow_ms) as place:
