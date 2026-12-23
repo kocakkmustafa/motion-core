@@ -22,6 +22,7 @@ import csv
 import dataclasses
 import email.header
 import json
+import math
 import os
 import re
 import resource
@@ -56,13 +57,17 @@ SWITCHES = {"MOTION_OSTINATO_PROGRESS_MODE": "on", "MOTION_OBSERVE_MODE": "all"}
 
 
 # --------------------------------------------------------------------- SQL
+ONE_AT_A_TIME = "select pg_advisory_xact_lock(hashtext('load_run O2-102'));\n"
+
+
 def seed_sql(password: str, count: int) -> str:
     """Accounts as the kit makes them, and 20 practised lessons for each."""
     nobody = "00000000-0000-0000-0000-000000000000"
     text = json.dumps(crowds.payload(nobody, 1), separators=(",", ":"))
     text = text.replace(crowds.device(nobody), "<device>")
-    # The database gives up before the provider's client does: nothing comes later.
-    return "set local statement_timeout = '150s';\n" + people.seed([ROW], password, count) + f"""
+    # The database gives up before the provider's client does, and cleaning waits
+    # for the same lock: accounts can not appear after somebody looked for them.
+    return ONE_AT_A_TIME + "set local transaction_timeout = '150s';\n" + people.seed([ROW], password, count) + f"""
 insert into public.motion_ostinato_progress (user_id, course_id, lesson_id, generation, deleted,
     version_tag, seq, device_id, written_at, format, payload_chars, payload)
 select r.id, '{crowds.COURSE}', r.lesson, 0, false,
@@ -85,7 +90,7 @@ delete from public.motion_consent_daily_salt s
   where not exists (select 1 from public.motion_consent_mail_counters c where c.day = s.day)
     and not exists (select 1 from public.motion_observation_counters o where o.day = s.day);
 """
-CLEAN = f"""
+CLEAN = ONE_AT_A_TIME + f"""
 delete from auth.users u where {people.MADE_UP} and u.id::text like '{OURS}';
 delete from public.motion_deleted_account_receipts r
   using (select {people.LOAD_ID} as id from generate_series(1, {people.LOAD_MAX}) n) m
@@ -302,9 +307,22 @@ def tidy(place: Place, before: dict[str, int], say: Callable[[str], None], pause
 
     A function that this computer gave up on may still write: so it waits first,
     and looks again after another wait. A failed attempt is made again."""
+    before_this = {}
     if threading.current_thread() is threading.main_thread():
         for one in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-            signal.signal(one, signal.SIG_IGN)  # not in the middle of this
+            before_this[one] = signal.signal(one, signal.SIG_IGN)  # not in the middle of this
+    try:
+        return _tidy(place, before, say, pause)
+    finally:
+        for one, handler in before_this.items():
+            signal.signal(one, handler)
+
+
+def _tidy(place: Place, before: dict[str, int], tell: Callable[[str], None], pause: float) -> dict | None:
+    def say(text: str) -> None:
+        with contextlib.suppress(OSError):  # a closed terminal must not end the cleaning
+            tell(text)
+
     left: dict | None = None
     for attempt in range(6):
         time.sleep(pause * (1 + attempt))
@@ -339,7 +357,7 @@ def run(place: Place, profile: Profile, out: Path, say: Callable[[str], None] = 
     before = {r["name"]: r["n"] for r in place.rows(ROWS)}
 
     facts, crowd = Facts({}), None
-    failed: Exception | None = None
+    failed: BaseException | None = None
     minutes: list[dict] = []
     alarms: list[str] = []
     queries: list[dict] = []
@@ -393,12 +411,17 @@ def run(place: Place, profile: Profile, out: Path, say: Callable[[str], None] = 
         facts.read_and_wrote = crowd.read_and_wrote()
         facts.unresolved = len(crowd.pending)
         facts.lost, facts.mixed = crowd.lost, crowd.mixed
-        queries = place.rows(QUERIES)
         facts.unresolved = crowd.settle()
         lost, mixed = compare(place.rows(RECORDS), crowd)
         facts.lost, facts.mixed = crowd.lost + lost, crowd.mixed + mixed
+        try:  # last: the loss above matters more
+            queries = place.rows(QUERIES)
+        except TROUBLE as error:
+            say(f"the heaviest queries were not read: {type(error).__name__}")
     except (Refusal, *TROUBLE) as error:
         failed, facts.failed = error, f"{type(error).__name__}: {str(error)[:300]}"
+    except (SystemExit, KeyboardInterrupt) as error:
+        failed, facts.failed = error, "stopped from outside"
     finally:
         place.logs(out, password)
         facts.left_behind = tidy(place, before, say, pause)
@@ -415,11 +438,22 @@ def run(place: Place, profile: Profile, out: Path, say: Callable[[str], None] = 
 
 
 # The provider's usage page may lag, and somebody may type an old number: what
-# this computer itself used is kept beside it, and the larger number counts.
+# this computer itself used is kept beside it.
 def used_here(book: Path, since: str) -> tuple[int, int]:
     lines = [json.loads(x) for x in book.read_text().splitlines()] if book.exists() else []
     recent = [x for x in lines if x["day"] >= since]
-    return sum(x["calls"] for x in recent), sum(x["bytes"] for x in recent) // 1_000_000
+    return sum(x["calls"] for x in recent), math.ceil(sum(x["bytes"] for x in recent) / 1_000_000)
+
+
+def used(book: Path, since: str, calls: int, size: int, now: float) -> tuple[int, int]:
+    """What the organization has used at most. The page may not show the runs of the
+    last two days yet, so they are added to it; older ones are in it."""
+    def day(ago: int) -> str:
+        return time.strftime("%Y-%m-%d", time.localtime(now - ago * 86_400))
+    if since > day(0):
+        raise ValueError("the billing period begins in the future")
+    late, all_of_it = used_here(book, max(since, day(2))), used_here(book, since)
+    return max(calls + late[0], all_of_it[0]), max(size + late[1], all_of_it[1])
 
 
 def book_in(book: Path, calls: int, size: int) -> None:
@@ -446,7 +480,7 @@ def write_report(out: Path, place: Place, profile: Profile, crowd: crowds.Crowd,
         "alarm": alarms, "queries": queries}, indent=1, default=float), encoding="utf-8")
 
     def loads(phase: str) -> str:
-        found = [m["load"] for m in minutes if "load" in m and profile.phase(m["minute"] * 60 - 30) == phase]
+        found = [m["load"] for m in minutes if "load" in m and profile.phase((m["minute"] - .5) * profile.minute) == phase]
         return f"{min(found):.0f} to {max(found):.0f}" if found else "not read"
     signed = facts.sign_in or []
     plan = "" if profile == FULL else " (NOT the full plan of 1,000 and 2,000 people)"
@@ -586,6 +620,7 @@ def pool_sign_in(folder: Path) -> str:
         words += ["-v", bind]
     docker("rm", "-f", name)
     docker(*words, old["Config"]["Image"], *(old["Config"].get("Cmd") or []))
+    settings.unlink()  # it holds the keys of this stack
     return f"database connections of the sign-in service pooled, {SIGN_IN_POOL} (no pool before)"
 
 
@@ -640,7 +675,11 @@ def local_stack(slow_ms: int) -> Iterator[LocalPlace]:
                 place = LocalPlace(alarm_key, mails)
                 wait_for_sign_in(place)
                 limit = place.rows("select current_setting('max_connections') as n")[0]["n"]
-                place.note += f" Changed for this run only: {raised}; database connections {limit} (100 before)."
+                place.note += f" Changed for this run only: {raised}; database connections {limit} (100 before); "
+                place.note += "limits for sign-in and token refresh 100000; progress, observation and alarm switched on; "
+                place.note += "the alarm mails go to a mailbox of this script."
+                if slow_ms:
+                    place.note += f" THE PROGRESS FUNCTION WAS MADE SLOW ON PURPOSE: {slow_ms} ms."
                 yield place
             finally:
                 local_run.suite("down", root=root)
@@ -689,8 +728,10 @@ def main(argv: list[str] | None = None) -> int:
             with local_stack(given.slow_ms) as place:
                 return run(place, profile, given.out_dir, lambda t: print(t, flush=True))
         try:
-            calls, size = used_here(BOOK, given.period_began)
-            limits = budget(profile, max(given.used_calls, calls), max(given.used_mb, size), given.own_mb)
+            if min(given.used_calls, given.used_mb) < 0:
+                raise ValueError("the used amounts must be read on the provider's usage page")
+            calls, size = used(BOOK, given.period_began, given.used_calls, given.used_mb, time.time())
+            limits = budget(profile, calls, size, given.own_mb)
         except ValueError as error:
             raise Refusal(str(error)) from None
         place = TrialPlace(os.environ, limits, given.sign_ins_per_minute)

@@ -35,7 +35,7 @@
 | p95 giriş | 1.500 ms | ilk tahmin (OST-027) |
 | Kalan test verisi | 0 satır | her koşunun sonunda sayılır |
 
-Süre sınırları `steady` ve `recovered` evrelerinde geçerlidir. Sıçramadaki süre ve sonraki 5 dakikanın (`settling`) süre ve hataları yazılır ama yargılanmaz; kayıp ve karışma her evrede yargılanır.
+Süre sınırları `steady` ve `recovered` evrelerinde geçerlidir. Sıçramadaki süre ve sonraki 5 dakikanın (`settling`) süre ve hataları yazılır ama yargılanmaz; kayıp ve karışma her evrede yargılanır. Az çağrılı bir türde (kısa koşu, yineleme) tek hata %1'i aşabilir ve kırmızı olur; bu bilerek katıdır. Kayıp sayısı görülme sayısıdır: aynı kayıp yazma birden çok kez sayılabilir.
 
 ## Karar
 | Karar | Anlamı | Çıkış |
@@ -66,8 +66,8 @@ Bu üç bağlantı ayarı geliştirme yığınına aittir; barındırılan proje
 Kurulum ve değişkenler: `docs/93-DENEME-PROJESI-KURULUMU.md`. Ek olarak `MOTION_TRIAL_FORBIDDEN_NAME` (canlı projenin adı) ve `MOTION_TRIAL_PUBLISHABLE_KEY` gerekir.
 - Hedefin kimliği **her istekten önce** yeniden okunur; canlı proje hem kimliğiyle hem adıyla reddedilir. Veritabanına her yazmadan önce sağlayıcıya hangi proje olduğu yeniden sorulur.
 - Gizli anahtar kabul edilmez, yalnız yayımlanabilir anahtar.
-- `--period-began YYYY-AA-GG`: faturalama döneminin ilk günü. Betik kendi koşularının kullanımını bu bilgisayarda ayrıca yazar; elle verilen sayı ile kendi defterinden büyük olanı geçerlidir.
-- `--used-calls` ve `--used-mb`: sağlayıcının kullanım sayfasında **bütün kuruluşun** bu dönemki toplamı (kota projeye değil kuruluşa aittir). `--own-mb`: bu koşunun en çok taşıyabileceği veri. Temkinli sayılır: gönderilen, alınan ve yanıtın açılmış boyutunun iki katı (işlevin veritabanından okuduğu da dışarı çıkış sayılabilir). Koşu kuruluşu ücretsiz planın %80'inin üstüne çıkaracaksa başlamaz; kendi payı dolunca durur.
+- `--period-began YYYY-AA-GG`: faturalama döneminin ilk günü. Betik kendi koşularının kullanımını bu bilgisayarda ayrıca yazar; sayfa geç güncellenebildiği için son iki günün koşuları elle verilen sayıya eklenir.
+- `--used-calls` ve `--used-mb`: sağlayıcının kullanım sayfasında **bütün kuruluşun** bu dönemki toplamı (kota projeye değil kuruluşa aittir). `--own-mb`: bu koşunun en çok taşıyabileceği veri. Temkinli sayılır: gönderilen, alınan, yanıtın açılmış boyutu (işlevin kendi veritabanı isteği de çıkış sayılabilir) ve çağrı başına 2 KB. Tam koşu yaklaşık 2.820 MB ister; daha azı verilirse koşu başlamaz. Sağlayıcının nasıl saydığı bilinmez: kısa koşudan sonra sayfadaki artış betiğin sayısıyla karşılaştırılır. Koşu kuruluşu ücretsiz planın %80'inin üstüne çıkaracaksa başlamaz; kendi payı dolunca durur.
 - Oturum koşudan önce bitecekse koşu başlamaz. Dakikada 28 girişle 2.000 kişi 71 dakika sürer; tam koşudan önce deneme projesinde giriş sınırı yükseltilmeli ve `--sign-ins-per-minute` buna göre verilmelidir.
 - Yarıda öldürülen koşunun kalıntısı: `load_run.py clean-trial`; gözlem sayaçları da koşudan kaldıysa `--with-counters`.
 - Barındırılan projenin işlemci ve bellek kullanımı okunmaz; sağlayıcının panelinden elle alınır.
