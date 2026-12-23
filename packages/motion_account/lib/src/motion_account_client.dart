@@ -398,8 +398,9 @@ class MotionLocalCleanupPending implements Exception {
 }
 
 /// A host that wraps the client throws this from `signUpWithAge` or
-/// `recordAgeDeclaration` when an earlier answer on this device stands against
-/// the new one (O2-057). The page explains it; nothing was sent.
+/// `recordAgeDeclaration` when "under 13" was answered on this device before
+/// (O2-057), and for no other reason: the page says exactly that. Nothing was
+/// sent.
 class MotionAgeAnswerRefused implements Exception {
   const MotionAgeAnswerRefused();
 }
