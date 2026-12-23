@@ -8,8 +8,10 @@ import {
   isAppleTransactionNotFound,
   lookupApplePurchase,
   lookupGooglePurchase,
+  STORE_REQUEST_TIMEOUT_MS,
   type StoreLookup,
   verifyGooglePurchase,
+  withinStoreLimit,
 } from "./motion_store_provider.ts";
 
 Deno.test("Apple status lookup uses production when it succeeds", async () => {
@@ -907,4 +909,74 @@ Deno.test("O2-048: an App Store purchase carries the environment that confirmed 
       claims[0].reference !== transaction.originalTransactionId
     ) throw Error(`${environment}: ${JSON.stringify(claims)}`);
   }
+});
+
+// O2-116 (B25): a store that never answers ends as a failed lookup.
+async function withShortAbort(run: () => Promise<void>): Promise<number[]> {
+  const original = AbortSignal.timeout;
+  const asked: number[] = [];
+  AbortSignal.timeout = (ms: number) => {
+    asked.push(ms);
+    const end = new AbortController();
+    setTimeout(() => end.abort(new DOMException("late", "TimeoutError")), 10);
+    return end.signal;
+  };
+  try {
+    await run();
+    // Every short timer has run before the test ends.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  } finally {
+    AbortSignal.timeout = original;
+  }
+  return asked;
+}
+
+function neverAnswers(init?: RequestInit): Promise<Response> {
+  return new Promise((_, reject) => {
+    init?.signal?.addEventListener(
+      "abort",
+      () => reject(init.signal?.reason),
+    );
+  });
+}
+
+for (const silent of ["token", "purchase"] as const) {
+  Deno.test(`O2-116: Google never answers the ${silent} request: the lookup fails`, async () => {
+    await withTokenCacheHarness(
+      (_, init) =>
+        silent === "token"
+          ? neverAnswers(init)
+          : tokenAnswer("limit-token", 3600),
+      async (h) => {
+        await h.useAccount(`limit-${silent}@fixture.iam.gserviceaccount.com`);
+        const answered = globalThis.fetch;
+        globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) =>
+          silent === "purchase" && !String(input).includes("oauth2")
+            ? neverAnswers(init)
+            : answered(input, init)) as typeof fetch;
+        const asked = await withShortAbort(() =>
+          mustFail(lookupGooglePurchase(evidence), silent)
+        );
+        const want = silent === "token" ? 1 : 2;
+        if (
+          asked.length !== want ||
+          asked.some((ms) =>
+            ms !== STORE_REQUEST_TIMEOUT_MS
+          )
+        ) throw Error(`every request has the limit: ${asked}`);
+      },
+    );
+  });
+}
+
+Deno.test("O2-116: the wait for the Apple library ends, a good answer passes", async () => {
+  if (await withinStoreLimit(Promise.resolve(7), 1000) !== 7) {
+    throw Error("a good answer passes");
+  }
+  let late!: (error: Error) => void;
+  const silent = new Promise<never>((_, reject) => late = reject);
+  await mustFail(withinStoreLimit(silent, 10), "a silent store");
+  // An error that comes after the limit is nobody's unhandled rejection.
+  late(new Error("too late"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
 });

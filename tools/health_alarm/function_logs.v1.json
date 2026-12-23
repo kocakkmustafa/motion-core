@@ -1,0 +1,43 @@
+{
+  "_shared/motion_app_day.ts": [
+    "console.error(JSON.stringify({ event: \"motion_app_day_not_stored\" }))"
+  ],
+  "_shared/motion_edge_rate_limit.ts": [
+    "console.error(JSON.stringify({ event: \"motion_rate_limit_unavailable\", endpoint: rate.endpoint, }))"
+  ],
+  "_shared/motion_entitlement_refresh.ts": [
+    "console.error( JSON.stringify({ event: \"motion_membership_unknown_provider_response\", store: row.store, }), )"
+  ],
+  "_shared/motion_membership_rows.ts": [
+    "console.error( JSON.stringify({ event: \"motion_membership_rows_truncated\", rows: ordered.length, }), )"
+  ],
+  "_shared/motion_recommended_version.ts": [
+    "console.error(JSON.stringify({ event: \"motion_min_version_config_invalid\", appId, }))"
+  ],
+  "motion-check-membership/index.ts": [
+    "console.error(JSON.stringify({ event: \"motion_auth_lookup_unavailable\", endpoint: \"check-membership\", status: null, threw: true, }))",
+    "console.error(JSON.stringify({ event: \"motion_auth_lookup_unavailable\", endpoint: \"check-membership\", status: authLookupStatus(authError), threw: false, }))"
+  ],
+  "motion-health-alarm/index.ts": [
+    "console.error(JSON.stringify({ event: \"motion_health_alarm_setup\", issue }))",
+    "console.error(JSON.stringify({ event: \"motion_health_alarm_mail_failed\", failure: outcome.failure, stage: outcome.stage, ...(outcome.code === undefined ? {} : { code: outcome.code }), }))"
+  ],
+  "motion-observe/index.ts": [
+    "console.error(JSON.stringify({ event: \"motion_observation_recipient_invalid\", }))",
+    "console.error(JSON.stringify({ event: \"motion_observation_failed\", code: typeof error.code === \"string\" ? error.code : \"unknown\", }))",
+    "console.error(JSON.stringify({ event: \"motion_observation_delivery_failed\", code: failure, }))"
+  ],
+  "motion-ostinato-progress/index.ts": [
+    "console.error(JSON.stringify({ event: \"motion_auth_lookup_unavailable\", endpoint: OSTINATO_PROGRESS_RATE.endpoint, status: authLookupStatus(answer.error), }))",
+    "console.error(JSON.stringify({ event: \"motion_ostinato_progress_unavailable\", step: known?.step ?? (error instanceof TooBusy ? \"write_race\" : \"unexpected\"), code: known?.code ?? null, }))"
+  ],
+  "motion-parental-consent/index.ts": [
+    "console.error( mailFailureLog( { ok: false, failure: \"config\", stage: \"config\" }, env.smtp.issue, ), )",
+    "console.error(mailFailureLog(outcome))",
+    "console.error( JSON.stringify({ event: \"motion_consent_key_config\", issue }), )",
+    "console.error(JSON.stringify({ event: \"motion_consent_forget_failed\" }))",
+    "console.error( JSON.stringify({ event: \"motion_consent_unclaim_failed\" }), )",
+    "console.error(JSON.stringify({ event: \"motion_consent_trace_failed\" }))",
+    "console.error(JSON.stringify({ event: \"motion_consent_reopen_failed\" }))"
+  ]
+}

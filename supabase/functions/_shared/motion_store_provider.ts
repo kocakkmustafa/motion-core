@@ -36,6 +36,33 @@ export interface StoreEvidence {
 
 export class StoreConfigurationError extends Error {}
 
+/** How long one request to a store may take (O2-116, release condition B25).
+ * A store that does not answer is a failed lookup, never a missing purchase:
+ * the caller answers 503 and the stored right stays as it is. */
+export const STORE_REQUEST_TIMEOUT_MS = 8000;
+
+/** For the Apple library, which takes no abort signal: the wait ends, a late
+ * answer is not used. */
+export async function withinStoreLimit<T>(
+  work: Promise<T>,
+  limitMs = STORE_REQUEST_TIMEOUT_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("store request timed out")),
+          limitMs,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function requiredEnv(name: string): string {
   const value = Deno.env.get(name);
   if (!value) throw new StoreConfigurationError(`${name} is missing`);
@@ -166,8 +193,10 @@ async function appleLookup(
   try {
     looked = await appleStatusWithFallback(
       (target) =>
-        appleClient(evidence.originatingAppId, target)
-          .getAllSubscriptionStatuses(transactionId),
+        withinStoreLimit(
+          appleClient(evidence.originatingAppId, target)
+            .getAllSubscriptionStatuses(transactionId),
+        ),
     );
   } catch (error) {
     // Neither environment holds the transaction: the store says it is gone.
@@ -192,12 +221,13 @@ async function appleLookup(
     environment === Environment.PRODUCTION ? app.appAppleId : undefined,
   );
   return lookupFromClaims(
-    await appleClaims(
+    // Checking the signatures asks Apple whether a certificate was withdrawn.
+    await withinStoreLimit(appleClaims(
       status.data,
       environment,
       evidence.originatingAppId,
       verifier,
-    ),
+    )),
   );
 }
 
@@ -407,6 +437,7 @@ async function requestGoogleAccessToken(
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
       assertion,
     }),
+    signal: AbortSignal.timeout(STORE_REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error("Google OAuth token request failed");
   const body: unknown = await response.json();
@@ -497,6 +528,7 @@ export async function lookupGooglePurchase(
     }`;
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
+    signal: AbortSignal.timeout(STORE_REQUEST_TIMEOUT_MS),
   });
   if (response.status === 404) return LOOKUP_ABSENT;
   if (!response.ok) throw new Error("Google purchase lookup failed");
