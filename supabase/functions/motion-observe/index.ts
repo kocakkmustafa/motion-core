@@ -8,6 +8,7 @@ import {
   parseObservation,
   readBoundedBody,
 } from "../_shared/motion_observation.ts";
+import { noteHealth } from "../_shared/motion_health_note.ts";
 import {
   deliver,
   parseRecipient,
@@ -97,6 +98,8 @@ Deno.serve(async (request: Request) => {
       event: "motion_observation_failed",
       code: typeof error.code === "string" ? error.code : "unknown",
     }));
+    // For the health alarm (O2-099); does nothing while that is off.
+    noteHealth("observe");
     return observationResponse("unavailable", now);
   }
   if (data === "limit") return observationResponse("limit", now);
@@ -108,6 +111,7 @@ Deno.serve(async (request: Request) => {
         event: "motion_observation_delivery_failed",
         code: failure,
       }));
+      noteHealth("recipient");
     }
   }
   return observationResponse("ok", now);
