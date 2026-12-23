@@ -162,8 +162,8 @@ class Api:
         return ": " + message.replace(self.ref, "<ref>")[:300]
 
     # --------------------------------------------------------------- target
-    def prove_target(self) -> None:
-        """Refuses unless the token reaches the expected project and no other."""
+    def prove_target(self) -> dict[str, Any]:
+        """The project; refuses unless the token reaches it and no other."""
         try:
             projects = self._send("GET", "/v1/projects")
         except Failure as error:
@@ -180,6 +180,7 @@ class Api:
             raise Refusal("the expected project is listed more than once")
         if projects[0].get("status") != "ACTIVE_HEALTHY":
             raise Refusal("the project is not running (status is not ACTIVE_HEALTHY)")
+        return projects[0]
 
     def _path(self, tail: str) -> str:
         return f"/v1/projects/{self.ref}{tail}"
