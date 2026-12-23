@@ -29,6 +29,7 @@ class Profile:
     member_every: int = 600
     usage_every: int = 600
     usage_max: int = 4
+    minute: int = 60  # shorter only in the tests
     repeat_every: int = 20  # every 20th write is sent twice, as after a lost answer
 
     @property
@@ -92,7 +93,8 @@ SPEED = (
 ERROR_SHARE = 0.01        # road map: below 1 %, a refusal for the rate counts
 SIGN_IN_P95 = 1500        # OST-027: first estimate; signing in is measured alone
 DAY_START_MS = 50         # road map; O2-103 measured 4.1 ms, 35.9 ms at every ceiling
-MADE_SHARE = 0.99         # fewer of the planned calls: the load was not there
+JUMP_ERROR_SHARE = 0.05   # in the jump the app may have to repeat; more is an outage
+MADE_SHARE = 0.99         # of the planned calls of each phase, else the load was not there
 LATE_P95_MS = 250         # later than this the computer is measured, not the server
 OVERLOAD_SHARE = 0.20     # in 3 whole minutes one after the other: the run stops
 OVERLOAD = "a fifth of all calls failed in three minutes one after the other"
@@ -136,12 +138,13 @@ def table(samples: list[Sample], profile: Profile) -> list[dict]:
 @dataclass
 class Facts:
     """What the run found besides the samples."""
-    planned: int = 0             # calls that were due
-    stopped: str = ""            # why the run ended early
-    lost: int = 0                # confirmed writes that are not in the database
+    planned: dict[str, int]      # calls that were due in each phase
+    stopped: str = ""            # why the load ended early
+    failed: str = ""             # what broke in the run itself
+    lost: int = 0                # confirmed writes that are not there any more
     mixed: int = 0               # records or answers of another person
     unresolved: int = 0          # writes without an answer after the last repeats
-    read_and_wrote: int = 0      # people who did both in the steady phase
+    read_and_wrote: int = 0      # people who asked for both in the steady phase
     sign_in: list[float] | None = None
     sign_in_errors: int = 0
     day_start_ms: list[float] | None = None
@@ -149,13 +152,18 @@ class Facts:
 
 
 def judge(samples: list[Sample], facts: Facts, profile: Profile) -> tuple[str, list[str]]:
-    """GREEN, RED or NOT_A_MEASUREMENT, with every reason."""
+    """GREEN, RED or NOT_A_MEASUREMENT, with every reason.
+
+    Calls that were not sent, or late, make a phase void. Calls that were sent and
+    not answered well are the server's fault: red, however bad the rest was."""
     red: list[str] = []
     void: list[str] = []
+    certain = bool(facts.lost or facts.mixed or facts.left_behind or facts.stopped == OVERLOAD)
     lines = {(x["phase"], x["route"]): x for x in table(samples, profile)}
 
-    if facts.stopped:
-        red.append(f"the run ended early: {facts.stopped}")
+    for text, value in (("the load ended early", facts.stopped), ("the run itself failed", facts.failed)):
+        if value:
+            red.append(f"{text}: {value}")
     for name, count in (("confirmed writes lost", facts.lost), ("records of another person", facts.mixed),
                         ("writes without an answer at the end", facts.unresolved)):
         if count:
@@ -165,47 +173,48 @@ def judge(samples: list[Sample], facts: Facts, profile: Profile) -> tuple[str, l
     elif facts.left_behind:
         red.append(f"test data is left: {facts.left_behind}")
 
-    for phase in ("steady", "recovered"):
-        calls = errors = 0
-        for route, limit, _ in SPEED:
-            line = lines.get((phase, route))
-            if line is None or not line["ok"]:
+    for phase, share in (("ramp", ERROR_SHARE), ("steady", ERROR_SHARE), ("jump", JUMP_ERROR_SHARE),
+                         ("settling", None), ("recovered", ERROR_SHARE)):
+        found = {route: line for (where, route), line in lines.items() if where == phase}
+        made, planned = sum(x["calls"] for x in found.values()), facts.planned.get(phase, 0)
+        late = percentile([s.late_ms for s in samples if profile.phase(s.at) == phase], .95)
+        gaps = []
+        if not planned or made < MADE_SHARE * planned:
+            gaps.append(f"{phase}: only {made} of {planned} planned calls were made")
+        if late > LATE_P95_MS:
+            gaps.append(f"{phase}: this computer sent its calls late (p95 {late:.0f} ms, limit {LATE_P95_MS} ms)")
+        bad = []
+        if share is not None:
+            failed = made - sum(x["ok"] for x in found.values())
+            for name, calls, errors in [("all routes", made, failed)] + [
+                    (route, x["calls"], x["calls"] - x["ok"]) for route, x in found.items()]:
+                if calls and errors / calls >= share:
+                    bad.append(f"{phase}: {name}: {errors} of {calls} calls failed ({errors / calls:.1%}), "
+                               f"limit below {share:.0%}")
+        if phase in ("steady", "recovered"):
+            for route, limit, _ in SPEED:
+                if route in found and found[route]["p95"] > limit:
+                    bad.append(f"{phase}: {route} p95 {found[route]['p95']:.0f} ms, limit {limit} ms")
                 # The four usage events of a person can be over before the end.
-                if route != USAGE or line is not None or phase == "steady":
-                    void.append(f"{phase}: no good answer of {route}")
-                continue
-            if line["p95"] > limit:
-                red.append(f"{phase}: {route} p95 {line['p95']:.0f} ms, limit {limit} ms")
-        for (where, _), line in lines.items():
-            if where == phase:
-                calls += line["calls"]
-                errors += line["calls"] - line["ok"]
-        if calls and errors / calls >= ERROR_SHARE:
-            red.append(f"{phase}: {errors} of {calls} calls failed ({errors / calls:.1%}), limit below 1 %")
+                if route not in found and (route != USAGE or phase == "steady"):
+                    gaps.append(f"{phase}: {route} was never asked for")
+        certain = certain or bool(bad and not gaps)
+        red += bad
+        void += gaps
 
     if facts.sign_in is not None:
-        found = percentile(facts.sign_in, .95)
+        found_ms = percentile(facts.sign_in, .95)
         if facts.sign_in_errors:
             red.append(f"sign-ins that failed: {facts.sign_in_errors}")
-        if not found <= SIGN_IN_P95:
-            red.append(f"sign-in p95 {found:.0f} ms, limit {SIGN_IN_P95} ms")
+        if not found_ms <= SIGN_IN_P95:
+            red.append(f"sign-in p95 {found_ms:.0f} ms, limit {SIGN_IN_P95} ms")
     if not facts.day_start_ms:
         void.append("the first write of a day was not measured")
     elif percentile(facts.day_start_ms, .5) > DAY_START_MS:
         red.append(f"first write of a day, median {percentile(facts.day_start_ms, .5):.0f} ms, "
                    f"limit {DAY_START_MS} ms")
-
-    if len(samples) < MADE_SHARE * facts.planned or not facts.planned:
-        void.append(f"only {len(samples)} of {facts.planned} planned calls were made")
     if facts.read_and_wrote < profile.people:
         void.append(f"only {facts.read_and_wrote} of {profile.people} people read and wrote")
-    late = percentile([s.late_ms for s in samples], .95)
-    if not late <= LATE_P95_MS:
-        void.append(f"this computer sent its calls late (p95 {late:.0f} ms, limit {LATE_P95_MS} ms)")
-
-    # These are true however little was measured. Otherwise a void run says
-    # nothing about the server; what it found stays on the list.
-    certain = facts.lost or facts.mixed or facts.left_behind or facts.stopped == OVERLOAD
     return ("RED" if certain or (red and not void) else
             "NOT_A_MEASUREMENT" if void else "GREEN"), red + void
 

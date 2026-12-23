@@ -2,7 +2,7 @@
 
 **Statü:** betikler, sınırlar ve yerel koşu var. Barındırılan deneme projesinde (O2-022) koşulmadı. Canlı proje hiçbir zaman hedef değildir.
 
-**Yerel sayılar barındırılan projenin sayıları DEĞİLDİR.** Başka işler de yapan tek bir Mac'i anlatırlar; müşteriye verilen bir sözle karşılaştırılmazlar. Bu yüzden her sayının yanında Mac'in yükü durur.
+**Yerel sayılar barındırılan projenin sayıları DEĞİLDİR.** Tek bir bilgisayarda, yük üreticisiyle aynı işlemcileri paylaşan geliştirme yığınını anlatırlar; müşteriye verilen bir sözle karşılaştırılmazlar. Bu yüzden her sayının yanında o bilgisayarın yükü durur.
 
 | Dosya (`tools/load_run/`) | Görevi |
 |---|---|
@@ -14,7 +14,8 @@
 ## Yük
 - 5 dk'da 1.000 kişiye çıkış, 30 dk sabit, 2 dk için 2.000 kişi, 10 dk toparlanma (yol haritası, bölüm 6).
 - Kişi başına dakikada iki ilerleme okuması ve bir yazma, 10 dakikada bir üyelik okuması, en çok dört kullanım olayı. Her kişinin 20 çalışılmış dersi vardır; okuma hepsini getirir, uygulama da öyle yapar.
-- Çağrılar saate göre gider, önceki yanıta göre değil: yavaş sunucu yükü azaltamaz. Her çağrı yeni bir bağlantı açar.
+- Çağrıların zamanı önceden bellidir, önceki yanıta göre kaymaz. Bir kişi aynı anda tek çağrı yapar: önceki yanıtı beklerken zamanı gelen çağrı yanıttan hemen sonra gider. Her çağrı yeni bir bağlantı açar.
+- Sıçramada gelen 1.000 kişi 20 saniye içinde gelir, tek anda değil.
 - Yanıtı gelmeyen yazma aynı işlem numarasıyla yeniden gönderilir; her 20'nci yazma bilerek iki kez gider (kötü ağ).
 - Giriş ayrı ve önce ölçülür; yük sırasında kimse giriş yapmaz.
 - **Üyelik okumasında mağazaya sorulmaz.** Gerçek mağaza süresi bu koşuda yoktur; mağaza saplamasıyla ölçüm aşağıdaki O2-101 bölümündedir.
@@ -26,39 +27,50 @@
 | p95 ilerleme yazması | 1.000 ms | yol haritası, bölüm 6 |
 | p95 üyelik okuması | 500 ms | O2-101 ile aynı sınır |
 | p95 kullanım olayı | 1.000 ms | yazmadır, kimse beklemez |
-| Hatalı çağrı (429 dahil) | %1'in altı | yol haritası |
+| Hatalı çağrı (429 dahil) | %1'in altı; her evrede, toplamda ve her çağrı türünde ayrı | yol haritası |
+| Hatalı çağrı, 2 dakikalık sıçramada | %5'in altı | uygulama yeniden dener; fazlası kesintidir |
 | Kaybolan yazma, başka kişinin kaydı | 0 | yol haritası |
 | Sıçramadan sonra | 5 dakika içinde yine bu sınırlar | yol haritası |
 | Günün ilk olay yazması, ortanca | 50 ms | yol haritası; O2-103 bu yükte 4,1 ms, bütün tavanlar doluyken 35,9 ms ölçtü |
 | p95 giriş | 1.500 ms | ilk tahmin (OST-027) |
 | Kalan test verisi | 0 satır | her koşunun sonunda sayılır |
 
-Süre sınırları `steady` ve `recovered` evrelerinde geçerlidir. Sıçrama sırasındaki süre yazılır ama yargılanmaz; kayıp ve karışma her evrede yargılanır.
+Süre sınırları `steady` ve `recovered` evrelerinde geçerlidir. Sıçramadaki süre ve sonraki 5 dakikanın (`settling`) süre ve hataları yazılır ama yargılanmaz; kayıp ve karışma her evrede yargılanır.
 
 ## Karar
 | Karar | Anlamı | Çıkış |
 |---|---|---|
 | `GREEN` | Yük gerçekten oluştu ve bütün sınırlar tuttu | 0 |
-| `RED` | Bir sınır aşıldı. Kayıp, karışma, kalan veri ve aşırı yükte durma her durumda kırmızıdır | 1 |
-| `NOT_A_MEASUREMENT` | Yük oluşmadı: planlanan çağrıların %99'undan azı yapıldı, çağrılar geç gönderildi (p95 250 ms üstü) ya da 1.000 kişinin hepsi okuyup yazmadı. Yeşil değildir | 3 |
+| `RED` | Yükün tam oluştuğu bir evrede sınır aşıldı. Kayıp, karışma, kalan veri ve aşırı yükte durma her durumda kırmızıdır | 1 |
+| `NOT_A_MEASUREMENT` | Yük oluşmadı: bir evrede planlanan çağrıların %99'undan azı yapıldı, bu bilgisayar çağrıları geç gönderdi (p95 250 ms üstü), bir çağrı türü hiç sorulmadı ya da herkes okuyup yazmadı. Yeşil değildir | 3 |
+| `REFUSED` | Koşu başlamadan reddedildi (hedef, kota, eski kalıntı) | 2 |
+| `TEST DATA LEFT` | Test verisi kaldı ya da kalıp kalmadığı okunamadı: `clean-trial` gerekir | 4 |
 
 Üç tam dakika art arda çağrıların beşte biri düşerse koşu kendisi durur. Kırmızı bir koşu yeşil olana kadar tekrarlanmaz; her koşu yazılır.
 
 ## Yerel koşu
 1. Mac sakin olmalı (`docs/80-YEREL-SUPABASE.md`: yük 30'un, boş bellek %15'in doğru tarafında) ve aynı anda başka ağır iş olmamalı. Betik bunu denetlemez.
 2. `python3 tools/load_run/load_run.py local --short --out-dir YENİ_KLASÖR` (40 kişi, 80'e sıçrama, yaklaşık 4 dakika yük).
-3. Aynı komut `--short` olmadan: tam koşu, 47 dakika yük.
+3. Aynı komut `--short` olmadan: tam koşu, 47 dakika yük. `--people N` daha az kişiyle koşar (sıçrama iki katıdır); rapor bunun tam plan olmadığını yazar.
 4. `--slow-ms 1500`: kopyadaki ilerleme işlevi bilerek yavaşlatılır; sonuç kırmızı **olmalıdır**.
 
-Betik `supabase/` klasörünün geçici bir kopyasını kullanır, yığını kendisi açar ve kapatır; depodaki ayarlar değişmez. Kopyada yalnız giriş sınırı yükselir, çünkü burada 2.000 kişi tek adresten girer.
+Betik `supabase/` klasörünün geçici bir kopyasını kullanır, yığını kendisi açar ve kapatır; depodaki ayarlar değişmez. Kopyada şunlar farklıdır ve rapora yazılır:
+- giriş ve belirteç yenileme sınırı yükselir, çünkü burada 2.000 kişi tek adresten girer;
+- veritabanı 400, geçit (Kong) 8.192 bağlantı kabul eder. 512 bağlantılı geçitte bekleyen çağrılar bütün bağlantıları tutuyor, işlevler aynı geçitten geçen kendi isteklerini yapamıyor ve yığın kalıcı olarak duruyordu;
+- giriş hizmeti veritabanına 20 bağlantılık bir havuzla bağlanır. Havuzsuz geliştirme ayarı her sorgu için yeni bağlantı açıyordu (dakikada yaklaşık 10.000);
+- ilerleme ve gözlem anahtarları açıktır, alarm postasını betiğin kendi posta kutusu alır.
+
+Bu üç bağlantı ayarı geliştirme yığınına aittir; barındırılan projenin ayarları hakkında bir şey söylemez.
 
 ## Deneme projesi
 Kurulum ve değişkenler: `docs/93-DENEME-PROJESI-KURULUMU.md`. Ek olarak `MOTION_TRIAL_FORBIDDEN_NAME` (canlı projenin adı) ve `MOTION_TRIAL_PUBLISHABLE_KEY` gerekir.
 - Hedefin kimliği **her istekten önce** yeniden okunur; canlı proje hem kimliğiyle hem adıyla reddedilir. Veritabanına her yazmadan önce sağlayıcıya hangi proje olduğu yeniden sorulur.
 - Gizli anahtar kabul edilmez, yalnız yayımlanabilir anahtar.
-- `--used-calls` ve `--used-mb`: sağlayıcının kullanım sayfasında **bütün kuruluşun** bu dönemki toplamı (kota projeye değil kuruluşa aittir). `--own-mb`: bu koşunun indirebileceği en çok veri. Koşu kuruluşu ücretsiz planın %80'inin üstüne çıkaracaksa başlamaz; kendi payı dolunca durur.
+- `--period-began YYYY-AA-GG`: faturalama döneminin ilk günü. Betik kendi koşularının kullanımını bu bilgisayarda ayrıca yazar; elle verilen sayı ile kendi defterinden büyük olanı geçerlidir.
+- `--used-calls` ve `--used-mb`: sağlayıcının kullanım sayfasında **bütün kuruluşun** bu dönemki toplamı (kota projeye değil kuruluşa aittir). `--own-mb`: bu koşunun en çok taşıyabileceği veri. Temkinli sayılır: gönderilen, alınan ve yanıtın açılmış boyutunun iki katı (işlevin veritabanından okuduğu da dışarı çıkış sayılabilir). Koşu kuruluşu ücretsiz planın %80'inin üstüne çıkaracaksa başlamaz; kendi payı dolunca durur.
 - Oturum koşudan önce bitecekse koşu başlamaz. Dakikada 28 girişle 2.000 kişi 71 dakika sürer; tam koşudan önce deneme projesinde giriş sınırı yükseltilmeli ve `--sign-ins-per-minute` buna göre verilmelidir.
-- Yarıda öldürülen koşunun kalıntısı: `load_run.py clean-trial`.
+- Yarıda öldürülen koşunun kalıntısı: `load_run.py clean-trial`; gözlem sayaçları da koşudan kaldıysa `--with-counters`.
+- Barındırılan projenin işlemci ve bellek kullanımı okunmaz; sağlayıcının panelinden elle alınır.
 
 ## Yerel koşuların sonuçları
 Henüz yok: ilk gerçek koşu sırada.

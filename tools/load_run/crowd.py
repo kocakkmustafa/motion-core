@@ -54,15 +54,15 @@ def seeded_tag(user_id: str, lesson_id: str) -> str:
 
 
 def post(base: str, path: str, headers: dict[str, str], body: Any,
-         timeout: float = TIMEOUT) -> tuple[str, Any, float, float, int, int]:
-    """(status, answer, ms, ms of the connection, bytes sent, bytes received)."""
+         timeout: float = TIMEOUT) -> tuple[str, Any, float, float, int, int, int]:
+    """(status, answer, ms, ms of the connection, bytes sent, received, and of the open answer)."""
     parts = urlsplit(base)
     raw = json.dumps(body, separators=(",", ":")).encode()
     kind = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     options = {"context": _TLS} if parts.scheme == "https" else {}
     line = kind(parts.hostname, parts.port, timeout=timeout, **options)
     began = time.monotonic()
-    connected, received = 0.0, 0
+    connected, received, opened = 0.0, 0, 0
     status, answer = "no_answer", None
     try:
         line.connect()
@@ -75,6 +75,7 @@ def post(base: str, path: str, headers: dict[str, str], body: Any,
         status = str(got.status)
         if got.getheader("Content-Encoding") == "gzip":
             data = gzip.decompress(data)
+        opened = len(data)
         answer = json.loads(data) if data else None
     except (TimeoutError, socket.timeout):
         status = "timeout"
@@ -84,7 +85,7 @@ def post(base: str, path: str, headers: dict[str, str], body: Any,
         status = f"{status}_not_json"
     finally:
         line.close()
-    return status, answer, (time.monotonic() - began) * 1000, connected, len(raw), received
+    return status, answer, (time.monotonic() - began) * 1000, connected, len(raw), received, opened
 
 
 _TLS = ssl.create_default_context()
@@ -99,49 +100,57 @@ class Crowd:
         self.profile, self.base, self.key = profile, functions_base, key
         self.users, self.budget = users, budget
         self.samples: list[Sample] = []
-        self.planned = 0
+        self.planned: dict[str, int] = {}
         self.lost = self.mixed = 0
         self.tags: dict[tuple[str, str], str] = {
             (user, lesson(n)): seeded_tag(user, lesson(n)) for user, _ in users for n in range(LESSONS)}
         self.pending: dict[str, dict] = {}
-        self.free = [0.0] * len(users)  # when the last answer of a person came
+        # From when to when each person waited for an answer.
+        self.waits: list[list[tuple[float, float]]] = [[] for _ in users]
         self.stop = threading.Event()
         self.stopped = ""
         self._lock = threading.Lock()
-        self._received = self._calls = 0
+        self.moved = self.calls = 0
 
     # ------------------------------------------------------------- one call
     def _call(self, number: int, route: str, due: float, name: str, body: dict,
-              good: Callable[[Any], bool]) -> Any:
-        """The answer when it is a good one, else None. Every call is recorded."""
+              good: Callable[[Any], bool]) -> tuple[Any, str]:
+        """(the answer, "ok" or a class of error). Every call is recorded."""
         with self._lock:
-            if self.budget and (self._calls >= self.budget.calls
-                                or self._received >= self.budget.received):
+            if self.budget and (self.calls >= self.budget.calls or self.moved >= self.budget.received):
                 self._end("the budget of this run is used up")
             if self.stop.is_set() and due < self.profile.end:
-                return None
-            self._calls += 1
+                return None, "not sent"
+            self.calls += 1
         token = self.users[number][1]
         headers = {"apikey": self.key}
         if route != USAGE:
             headers["Authorization"] = f"Bearer {token}"
-        # A person makes one call at a time, as the app does. Waiting for the answer
-        # before this one is the server's time, not this computer's.
-        late = max(0.0, (time.monotonic() - max(self.began + due, self.free[number])) * 1000)
-        status, answer, ms, connected, sent, received = post(
+        # A person makes one call at a time, as the app does. What passed since the
+        # call was due counts as this computer's delay, except waiting for answers.
+        start = time.monotonic()
+        waited = 0.0
+        for begin, end in reversed(self.waits[number]):
+            if end <= self.began + due:
+                break
+            waited += end - max(begin, self.began + due)
+        late = max(0.0, (start - self.began - due - waited) * 1000)
+        status, answer, ms, connected, sent, received, opened = post(
             self.base(), f"/functions/v1/{name}", headers, body)
-        self.free[number] = time.monotonic()
+        self.waits[number].append((start, time.monotonic()))
         if status in ("200", "204"):
             try:
                 status = "ok" if good(answer) else "wrong_answer"
             except (KeyError, TypeError, IndexError):
                 status = "wrong_answer"
         with self._lock:
-            self._received += received
+            # The function itself fetched the open answer through the project's own
+            # address, and the provider may count that way too: both are counted.
+            self.moved += sent + received + 2 * opened
             if due < self.profile.end:  # the last repeats are no load
                 self.samples.append(Sample(due, number, route, status, ms, connected,
                                            sent, received, late))
-        return answer if status == "ok" else None
+        return answer, status
 
     def _end(self, why: str) -> None:
         if not self.stopped:
@@ -165,22 +174,33 @@ class Crowd:
 
     def _read(self, number: int, due: float) -> None:
         user = self.users[number][0]
-        answer = self._call(number, READ, due, "motion-ostinato-progress",
-                            {"action": "pull", "expectedUserId": user},
-                            lambda a: len(a["records"]) == LESSONS)
-        if answer is None:
+        answer, status = self._call(number, READ, due, "motion-ostinato-progress",
+                                    {"action": "pull", "expectedUserId": user},
+                                    lambda a: isinstance(a["records"], list))
+        if status != "ok":
             return
+        missing = {lesson(n) for n in range(LESSONS)}
         for record in answer["records"]:
-            if record["deviceId"] != device(user):
+            name = record.get("lessonId")
+            if record.get("deviceId") != device(user) or name not in missing:
                 self._count("mixed")
-            # A write whose answer never came may have changed it: not lost.
-            elif (record["versionTag"] != self.tags[user, record["lessonId"]]
-                  and self.pending.get(user, {}).get("lessonId") != record["lessonId"]):
+                continue
+            missing.remove(name)
+            body = record.get("payload")
+            stamp = (json.loads(body) if isinstance(body, str) else body or {}).get("updatedAt")
+            if not self.expected(user, name, record["versionTag"], stamp):
                 self._count("lost")
+        self._count("lost", len(missing))
 
-    def _count(self, name: str) -> None:
+    def expected(self, user: str, name: str, tag: str, stamp: Any) -> bool:
+        """The last confirmed version, or that of the write whose answer never came."""
+        waiting = self.pending.get(user)
+        return tag == self.tags[user, name] or bool(
+            waiting and waiting["lessonId"] == name and str(stamp) == str(waiting["payload"]["updatedAt"]))
+
+    def _count(self, name: str, more: int = 1) -> None:
         with self._lock:
-            setattr(self, name, getattr(self, name) + 1)
+            setattr(self, name, getattr(self, name) + more)
 
     def _write(self, number: int, due: float, turn: int) -> None:
         user = self.users[number][0]
@@ -195,11 +215,16 @@ class Crowd:
         del self.pending[user]
         if (turn + number) % self.profile.repeat_every == 0:
             # As after an answer that got lost on the way: nothing may change.
-            with self._lock:
-                self.planned += 1
+            self._plan([due])
             second = self._push(number, REPEAT, due, user, change)
             if second not in (None, tag):
                 self._count("lost")
+
+    def _plan(self, dues: list[float]) -> None:
+        with self._lock:
+            for due in dues:
+                phase = self.profile.phase(due)
+                self.planned[phase] = self.planned.get(phase, 0) + 1
 
     def _operation(self, user: str, turn: int) -> dict:
         name = lesson(turn % LESSONS)
@@ -208,10 +233,16 @@ class Crowd:
                 "baseTag": self.tags[user, name], "payload": payload(user, turn + 2)}
 
     def _push(self, number: int, route: str, due: float, user: str, change: dict) -> str | None:
-        answer = self._call(number, route, due, "motion-ostinato-progress",
-                            {"action": "push", "expectedUserId": user, "operations": [change]},
-                            lambda a: a["results"][0]["outcome"] == "applied")
-        return answer["results"][0]["versionTag"] if answer else None
+        answer, status = self._call(number, route, due, "motion-ostinato-progress",
+                                    {"action": "push", "expectedUserId": user, "operations": [change]},
+                                    lambda a: a["results"][0]["outcome"] == "applied")
+        if status == "ok":
+            return answer["results"][0]["versionTag"]
+        if status == "wrong_answer":
+            # Nobody else writes to this account and the same operation may come twice.
+            # A conflict means: what was confirmed before is not there any more.
+            self._count("lost")
+        return None
 
     # ----------------------------------------------------------------- time
     def _person(self, number: int) -> None:
@@ -226,8 +257,7 @@ class Crowd:
         while first + turn * p.slot < go:
             plan.append((first + turn * p.slot, turn, WRITE if turn % 3 == 1 else READ))
             turn += 1
-        with self._lock:
-            self.planned += len(plan)
+        self._plan([due for due, *_ in plan])
         for due, turn, route in sorted(plan):
             if self.stop.wait(max(0.0, self.began + due - time.monotonic())):
                 return
@@ -256,8 +286,8 @@ class Crowd:
         for one in people:
             one.start()
         try:
-            for minute in range(1, self.profile.end // 60 + 1):
-                if self.stop.wait(max(0.0, self.began + minute * 60 - time.monotonic())):
+            for minute in range(1, self.profile.end // self.profile.minute + 1):
+                if self.stop.wait(max(0.0, self.began + minute * self.profile.minute - time.monotonic())):
                     break
                 every_minute(minute)
                 self._look_for_overload(minute)
@@ -297,7 +327,7 @@ class Crowd:
     def read_and_wrote(self) -> int:
         did: dict[int, set[str]] = {}
         for s in self.samples:
-            if s.status == "ok" and self.profile.phase(s.at) == "steady":
+            if self.profile.phase(s.at) == "steady":
                 did.setdefault(s.person, set()).add(s.route)
         return sum({READ, WRITE} <= routes for n, routes in did.items() if n < self.profile.people)
 
