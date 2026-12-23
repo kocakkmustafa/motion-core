@@ -5,6 +5,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location(
     "coverage_total", Path(__file__).resolve().parents[1] / "coverage_total.py"
@@ -86,9 +87,46 @@ class CoverageTotalTest(unittest.TestCase):
         )
         code, out = self.run_tool()
         self.assertEqual(code, 0)
-        self.assertIn("no test loads lib/b.dart", out)
+        self.assertIn("no line of lib/b.dart", out)
         self.assertNotIn("links.dart", out)
         self.assertEqual(self.run_tool("--floor", "50")[0], 2)
+
+    def test_a_record_without_lines_does_not_hide_a_file(self):
+        self.package(
+            "one",
+            "SF:lib/a.dart\nDA:1,1\nend_of_record\nSF:lib/b.dart\nend_of_record\n",
+            a="int a() => 1;",
+            b="int b() => 2;",
+        )
+        self.assertEqual(self.run_tool("--floor", "50")[0], 2)
+
+    def test_a_file_that_only_declares_is_listed_and_the_list_stays_true(self):
+        self.package(
+            "one",
+            "SF:lib/a.dart\nDA:1,1\nend_of_record\n",
+            a="int a() => 1;",
+            b="abstract interface class B { int x(); }",
+        )
+        with mock.patch.object(tool, "NO_LINES", {"one/lib/b.dart"}):
+            self.assertEqual(self.run_tool("--floor", "50")[0], 0)
+        with mock.patch.object(tool, "NO_LINES", {"one/lib/b.dart", "one/lib/a.dart"}):
+            code, out = self.run_tool("--floor", "50")
+        self.assertEqual(code, 2)
+        self.assertIn("lib/a.dart has lines now", out)
+
+    def test_an_old_report_is_never_green(self):
+        self.package("one", "SF:lib/a.dart\nDA:1,1\nend_of_record\nSF:lib/gone.dart\nDA:1,1\nend_of_record\n")
+        self.assertEqual(self.run_tool("--floor", "50")[0], 2)
+
+    def test_two_spellings_of_one_file_are_one_file(self):
+        here = self.root / "packages" / "one"
+        self.package(
+            "one",
+            "SF:lib/a.dart\nDA:1,0\nDA:2,0\nend_of_record\n"
+            f"SF:{here}/lib/a.dart\nDA:1,1\nend_of_record\n"
+            "SF:lib/../test/help.dart\nDA:1,1\nend_of_record\n",
+        )
+        self.assertIn("one: 1/2 = 50.00 %", self.run_tool()[1])
 
     def test_long_comments_and_gaps_do_not_stall_it(self):
         text = "\n" * 5000 + "// // " * 5000 + "\n" + "/* a */ " * 5000

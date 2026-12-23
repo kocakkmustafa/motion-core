@@ -17,6 +17,12 @@ import re
 import sys
 from pathlib import Path
 
+# Files that only declare (an interface, a plain enum): no report can hold a line of
+# them. `<package>/lib/...`; a name whose file has lines in a report is an error.
+NO_LINES = {
+    "motion_entitlements/lib/src/purchase_state.dart",
+    "motion_entitlements/lib/src/server_adapter.dart",
+}
 LINK = re.compile(r"(?s)\s+|//[^\n]*|/\*.*?\*/|(?:library|import|export|part)\b[^;]*;")
 
 
@@ -31,16 +37,22 @@ def only_links(text):
     return True
 
 
+def merge(into, lines):
+    """A line that several records name is hit when one of them hit it."""
+    for number, hits in lines.items():
+        into[number] = max(into.get(number, 0), hits)
+
+
 def read_lcov(text):
-    """{file: (hit, lines)}; a line that several records name is hit when one of them hit it."""
+    """{file: {line: hits}}"""
     files, current = {}, None
     for line in text.splitlines():
         if line.startswith("SF:"):
             current = files.setdefault(line[3:].replace("\\", "/"), {})
         elif line.startswith("DA:") and current is not None:
             number, hits = line[3:].split(",")[:2]
-            current[int(number)] = max(current.get(int(number), 0), int(hits))
-    return {f: (sum(h > 0 for h in lines.values()), len(lines)) for f, lines in files.items()}
+            merge(current, {int(number): int(hits)})
+    return files
 
 
 def measure(package):
@@ -48,26 +60,29 @@ def measure(package):
     lcov = package / "coverage" / "lcov.info"
     if not lcov.is_file():
         raise ValueError(f"{package.name}: no coverage/lcov.info")
-    found = {}
-    for name, value in read_lcov(lcov.read_text(encoding="utf-8")).items():
-        path = Path(name)
-        if path.is_absolute():
-            try:
-                path = path.resolve().relative_to(package.resolve())
-            except ValueError:
-                continue
-        if path.parts[:1] == ("lib",):
-            found[path.as_posix()] = value
-    lines = sum(v[1] for v in found.values())
-    if not lines:
+    root, found = package.resolve(), {}
+    for name, lines in read_lcov(lcov.read_text(encoding="utf-8")).items():
+        path = (root / name).resolve()
+        if not path.is_relative_to(root / "lib"):
+            continue
+        if not path.is_file():
+            raise ValueError(f"{package.name}: the report names {name}, which does not exist (old report?)")
+        merge(found.setdefault(path.relative_to(root).as_posix(), {}), lines)
+    found = {f: lines for f, lines in found.items() if lines}
+    for f in found:
+        if f"{package.name}/{f}" in NO_LINES:
+            raise ValueError(f"{package.name}: {f} has lines now, take it out of NO_LINES")
+    if not found:
         raise ValueError(f"{package.name}: no line of lib/ in coverage/lcov.info")
     silent = [
         f.relative_to(package).as_posix()
         for f in sorted((package / "lib").rglob("*.dart"))
         if f.relative_to(package).as_posix() not in found
+        and f"{package.name}/{f.relative_to(package).as_posix()}" not in NO_LINES
         and not only_links(f.read_text(encoding="utf-8"))
     ]
-    return sum(v[0] for v in found.values()), lines, silent
+    hits = [h for lines in found.values() for h in lines.values()]
+    return sum(h > 0 for h in hits), len(hits), silent
 
 
 def main(argv=None):
@@ -90,7 +105,7 @@ def main(argv=None):
         hit, lines, unloaded = hit + h, lines + n, unloaded + len(silent)
         print(f"{package.name}: {h}/{n} = {100 * h / n:.2f} %")
         for f in silent:
-            print(f"  no test loads {f}, its lines are not in the rate")
+            print(f"  no line of {f} is in the report: no test loads it, or it only declares")
     if faults or not lines:
         print("NOT MEASURABLE\n" + "\n".join(faults or ["no package found"]))
         return 2
