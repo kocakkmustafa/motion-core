@@ -120,6 +120,10 @@ Deno.test("with it no other account gets anything", async () => {
       real,
       "0a220000-0107-4000-9000-000000000001",
       "0a220000-01a7-4000-8000-000000000001",
+      "0b220000-0107-4000-8000-000000000001",
+      "0a220000-0107-4001-8000-000000000001",
+      "0a220000-0107-4000-8000-00000000000a",
+      madeUp.toUpperCase(),
       `${madeUp}0`,
       `x${madeUp}`,
       `${madeUp}\n`,
@@ -141,4 +145,51 @@ Deno.test("a paid purchase is not looked at", async () => {
     await admitPurchase(noGrants(), purchase, real, now, env(on)),
     { kind: "admitted", purchase },
   );
+});
+
+Deno.test("a running grant decides first: the purchase ends with it", async () => {
+  const end = "2026-12-30T12:00:00.000Z";
+  const granted = {
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          maybeSingle: () =>
+            Promise.resolve({
+              data: {
+                user_id: madeUp,
+                purpose: "store_review",
+                expires_at: end,
+              },
+              error: null,
+            }),
+        }),
+      }),
+    }),
+  };
+  assertEquals(
+    await admitPurchase(granted, bought(true), madeUp, now, env(on)),
+    { kind: "admitted", purchase: { ...bought(true), expiresAt: end } },
+  );
+});
+
+Deno.test("the callers' way: the setting is read from the function's own environment", async () => {
+  const names = [TEST_PURCHASES_ENV, "SUPABASE_URL"];
+  const kept = names.map((name) => Deno.env.get(name));
+  const ask = async (id: string) =>
+    (await admitPurchase(noGrants(), bought(true), id, now)).kind;
+  try {
+    names.forEach((name) => Deno.env.delete(name));
+    assertEquals(await ask(madeUp), "refused");
+    Deno.env.set("SUPABASE_URL", `https://${trial}.supabase.co`);
+    assertEquals(await ask(madeUp), "refused");
+    Deno.env.set(TEST_PURCHASES_ENV, on);
+    assertEquals(await ask(madeUp), "admitted");
+    assertEquals(await ask(real), "refused");
+  } finally {
+    names.forEach((name, i) =>
+      kept[i] === undefined
+        ? Deno.env.delete(name)
+        : Deno.env.set(name, kept[i])
+    );
+  }
 });

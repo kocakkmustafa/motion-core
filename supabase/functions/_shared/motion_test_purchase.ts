@@ -18,7 +18,8 @@
 // their fixed ids. The sign-in service draws the ids of real accounts, so the
 // setting gives them nothing. The value must name the project in which the
 // function runs (SUPABASE_URL, set by the provider): copied into another project
-// it is off, like every other value, an empty one and a missing one.
+// it is off, like every other value, an empty one and a missing one. A running
+// grant decides first, so the rule above it stays as it is.
 import type { ProviderVerifiedPurchase } from "./motion_purchase_claim.ts";
 import { reviewGrantIsActive } from "./motion_review_access.ts";
 
@@ -58,16 +59,17 @@ export async function admitPurchase(
 ): Promise<PurchaseAdmission> {
   // A real purchase costs no extra read and changes in nothing.
   if (!purchase.testPurchase) return { kind: "admitted", purchase };
-  if (MADE_UP_ACCOUNT.test(userId) && madeUpPurchasesCount(env)) {
-    return { kind: "admitted", purchase };
-  }
   const { data: grant, error } = await admin
     .from("motion_store_review_access")
     .select("user_id,purpose,expires_at")
     .eq("user_id", userId)
     .maybeSingle();
   if (error) return { kind: "unavailable" };
-  if (!reviewGrantIsActive(grant, userId, now)) return { kind: "refused" };
+  if (!reviewGrantIsActive(grant, userId, now)) {
+    return MADE_UP_ACCOUNT.test(userId) && madeUpPurchasesCount(env)
+      ? { kind: "admitted", purchase }
+      : { kind: "refused" };
+  }
   const grantEnd = Date.parse(grant.expires_at);
   const expiresAt = Date.parse(purchase.expiresAt) > grantEnd
     ? new Date(grantEnd).toISOString()
