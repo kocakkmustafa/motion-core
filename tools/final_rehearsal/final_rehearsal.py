@@ -85,6 +85,13 @@ def call(*command: str, cwd: Path = ROOT, env: dict[str, str] = ENV) -> subproce
     return subprocess.CompletedProcess(command, child.returncode, out, err)
 
 
+def suite(step: str) -> None:
+    """A step of run_local_suite.sh; a stopped run waits until the step has ended."""
+    done = call("bash", str(local_run.SUITE), step, env={**ENV, "LOCAL_SUITE_ROOT": str(ROOT)})
+    if done.returncode:
+        raise local_run.Red(f"local stack: {step}\n{(done.stdout + done.stderr)[-3000:]}")
+
+
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
     if done.returncode:
@@ -161,7 +168,7 @@ class Stack:
 
     def __enter__(self) -> None:
         try:
-            local_run.suite("check")
+            suite("check")
         except local_run.Red as error:
             raise Refused(str(error)) from None
         self.take_lock()
@@ -172,7 +179,7 @@ class Stack:
             if running.returncode == 0:
                 raise Refused("a local stack is already running")
             self.started = True
-            local_run.suite("up")
+            suite("up")
         except BaseException:
             self.__exit__()
             raise
@@ -180,7 +187,7 @@ class Stack:
     def __exit__(self, *_: object) -> None:
         try:
             if self.started:
-                local_run.suite("down")
+                suite("down")
         finally:
             (local_run.LOCK / "pid").unlink(missing_ok=True)
             local_run.LOCK.rmdir()
@@ -375,7 +382,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--part", action="append", choices=PARTS)
     args = parser.parse_args(argv)
     for one in SIGNALS:
-        signal.signal(one, stop)
+        if signal.getsignal(one) is not signal.SIG_IGN:  # as nohup leaves it
+            signal.signal(one, stop)
     parts = [p for p in PARTS if p in (args.part or PARTS)]
     out = args.out_dir.resolve()
     try:
