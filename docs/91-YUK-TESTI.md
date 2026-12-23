@@ -85,8 +85,14 @@ Kurulum ve değişkenler: `docs/93-DENEME-PROJESI-KURULUMU.md`. Ek olarak `MOTIO
 | 4 | 40 (80), ilerleme işlevi 1.500 ms yavaş | 0–1 | **1.535** | **1.538** | 21 | `RED`, istendiği gibi: yalnız okuma ve yazma süresi |
 | 4 | 400 (800) | 1 | 27 | 28 | 25 | `GREEN` (giriş hizmeti havuzlu) |
 | 4 | **1.000 (2.000), tam plan** | 2–6 | **58** | **73** | **52** | **`GREEN`** |
+| 5 | 40 (80) | 0–1 | 29 | 29 | 21 | `GREEN` |
+| 5 | 40 (80), ilerleme işlevi 1.500 ms yavaş | 0–1 | **1.527** | **1.532** | 19 | `RED`, istendiği gibi |
+| 5 | 400 (800) | 1–2 | 20 | 22 | 17 | `GREEN` |
+| 5 | **1.000 (2.000), tam plan, betiklerin son hali** | 1–3 | **117** | **149** | **106** | **`GREEN`** |
 
 Tam koşu (4): planlanan 152.266 çağrının hepsi yapıldı, 174'ü (%0,1) hatalı; kaybolan ve karışan kayıt 0, kalan veri 0. Sıçramada (yük 10–11) hatalar %0,7; p95 okuma 1.737, yazma 1.222, üyelik 4.503 ms. Son beş dakikada (yük 2–4) yine 54 / 69 / 43 ms. Giriş (2.000 kişi) p95 78 ms. Günün ilk olay yazması ortanca 7,0 ms (sınır 50). Tablodaki bütün koşularda, kırmızı olanlarda da, kaybolan ve karışan kayıt 0 ve kalan veri 0'dır; 2. turun tam koşusunda durma anında 1.000 yazmanın yanıtı yoktu.
+
+Tam koşu (5): 152.271 çağrının hepsi yapıldı, 83'i (%0,1) hatalı; kaybolan, karışan ve kalan 0. Sıçramada p95 okuma 299, yazma 373, üyelik 236 ms. Sayılan veri 2.621 MB (istenen pay 2.820 MB). İki yeşil tam koşu arasındaki fark (58 ve 117 ms) aynı yığında iki ayrı makinede ölçüldü; nedeni araştırılmadı.
 
 - **Kırmızı koşuların nedeni işlevlerimiz değil, geliştirme yığınının bağlantı ayarlarıydı.** Barındırılan projenin aynı yükü taşıyıp taşımadığını yalnız deneme projesindeki koşu gösterir.
 - Sağlık alarmı (O2-099) yük altında 40–154 ms içinde yanıt verdi. Yeşil tam koşuda her on dakikada `ok` dedi ve yalnız ilk çağrıda "alarm çalışıyor" postası gitti. Yavaş işlevli koşuda da ilk dakikada `ok`, sonra `too_soon` dedi: yavaşlığı bildirmedi. Kırmızı tam koşularda yalnız ilk dakikada, yani bozulmadan önce soruldu; bir kesintiyi bildirip bildirmediği burada **sınanmadı**.
