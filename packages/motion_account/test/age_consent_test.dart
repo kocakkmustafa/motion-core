@@ -820,6 +820,43 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('question only: a refresh that fails is said, the page stays', (
+      tester,
+    ) async {
+      final account = _AgeAccount(
+        userId: 'teen-a',
+        status: MotionAgeStatus(
+          declaration: _born(2012, 9, 'DE'),
+          consent: MotionParentalConsent.pending,
+        ),
+      );
+      await _pump(tester, account, ageQuestionOnly: true);
+      await tester.pump();
+      account.status = null; // The read fails from here on.
+      await tester.tap(find.text('Refresh account'));
+      await tester.pumpAndSettle();
+      expect(find.text('Send approval request'), findsOneWidget);
+      expect(find.text(_failedText), findsOneWidget);
+    });
+
+    testWidgets('an age the host refuses for an earlier answer is explained', (
+      tester,
+    ) async {
+      final account = _AgeAccount(userId: 'legacy-a', status: undeclared)
+        ..refusal = const MotionAgeAnswerRefused();
+      await _pump(tester, account, ageQuestionOnly: true);
+      await tester.pump();
+      await _chooseAge(tester, 1990, 1);
+      await tester.tap(find.text('Confirm age'));
+      await tester.pumpAndSettle();
+      expect(account.declarations, isEmpty);
+      expect(
+        find.textContaining('An age under 13 was already given'),
+        findsOneWidget,
+      );
+      expect(find.text(_failedText), findsNothing);
+    });
+
     testWidgets('a refusal or a withdrawal shows no form that can only fail', (
       tester,
     ) async {
@@ -1009,6 +1046,7 @@ class _AgeAccount implements MotionAccountClient {
   final _changes = StreamController<AuthState>.broadcast(sync: true);
   final String? _userId;
   MotionAgeStatus? status;
+  Exception? refusal;
   final signUps = <MotionAgeDeclaration>[];
   final declarations = <MotionAgeDeclaration>[];
   final consentRequests = <(String, String)>[];
@@ -1059,6 +1097,7 @@ class _AgeAccount implements MotionAccountClient {
   Future<MotionAgeBand> recordAgeDeclaration(
     MotionAgeDeclaration declaration,
   ) async {
+    if (refusal case final refused?) throw refused;
     declarations.add(declaration);
     return MotionAgeBand.adult;
   }
@@ -1099,6 +1138,10 @@ class _Auth implements GoTrueClient {
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
+
+final _failedText = MotionAccountLocalizations(
+  const Locale('en'),
+).text(MotionAccountString.requestFailed);
 
 const _blockedText =
     "Sorry, you can't create a Yula Lab account. Yula Lab accounts are for "

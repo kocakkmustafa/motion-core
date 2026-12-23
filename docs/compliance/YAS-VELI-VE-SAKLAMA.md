@@ -40,7 +40,9 @@ zaman yeni bir sürüm ve yeni bir migration'dır.
 bakmaz ve yeni tabloyla verilmiş beyanı eski yaşla gösterir. Örnek: Danimarka'da 13
 yaşındaki genç yaşını yeni Ostinato'da yazar, sonra eski Choreia'yı açar. Sunucu yine
 doğru karar verir (hesap kısıtlıdır), ama o uygulama hesabı açık gösterir, veli
-bölümünü çıkarmaz ve profil kaydı genel bir hatayla kapanır. Bu yüzden beş uygulamanın
+bölümünü çıkarmaz ve profil kaydı genel bir hatayla kapanır. Satın alma ekranı da açık
+kalır; sunucunun satın alma kuralı yalnız yaşın beyan edilmiş olmasına bakar, veli
+onayına bakmaz. Bu yüzden beş uygulamanın
 çekirdek pini, yeni tabloyu soran ilk sürüm yayımlanmadan önce bu sürüme taşınır.
 
 Yaşını hiç beyan etmemiş hesap: sunucu onu kısıtlı saymaz (eski sürümler çalışmaya
@@ -128,7 +130,7 @@ bağlıdır: yalnız tam `keep` değeri açar; varsayılan kapalıdır.
 
 | Ayar | Açan değer | Ne yapar |
 |---|---|---|
-| `MOTION_CONSENT_NOTICE` | `on` | İki veli postası da kim olduğumuzu ve bizdeki kopyanın 30 gün sonra silindiğini söyler; hesap postası ayrıca adresin nereden geldiğini ve ne kadar tutulduğunu yazar |
+| `MOTION_CONSENT_NOTICE` | `on` | İki veli postası da kim olduğumuzu ve bizdeki kopyanın 30 gün sonra silindiğini söyler; hesap postası ayrıca adresin nereden geldiğini ve ne kadar tutulduğunu, cihaz postası onayın tek çocuk ve tek hesap için olduğunu yazar |
 | `MOTION_CONSENT_WITHDRAW` | `link` | Postadaki bağlantı onaydan sonra da açılır ve onayı geri alır; posta bunu söyler. Kapalıyken (`NOTICE` açıksa) posta destek adresini ve 30 günü yazar |
 
 - **`view` sözleşmesi, ayar açıkken:** onaylı bağlantı `200 {"status":"approved",
@@ -148,7 +150,9 @@ bağlıdır: yalnız tam `keep` değeri açar; varsayılan kapalıdır.
 - **`NOTICE` açılmadan önce iki iş çalışıyor olmalı:** `motion_consent_housekeeping()`
   canlıda zamanlanmış (yanıtsız isteğin özeti) ve gönderilen postaların 30 gün
   kuralı posta kutusunda kurulmuş. Yoksa posta tutulmayan bir söz verir.
-- **`WITHDRAW` açılmadan önce** onay sayfası yeni iki yanıtı tanımalıdır. Geri
+- **`WITHDRAW` açılmadan önce** onay sayfası yeni iki yanıtı tanımalı ve
+  `20261222180000` ile `20261222190000` canlıda olmalıdır (ilki yoksa karar verilmiş
+  bağlantı 503 döner). Geri
   kapatılırsa gönderilmiş postaların sözü bozulur: kapatmak yerine düzelt, zorunluysa
   destek adresine gelen istekleri elle işle.
 - Kanıt: `parental_consent_contract_test.ts`, `motion_age_consent.sql`.

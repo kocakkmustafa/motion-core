@@ -90,7 +90,8 @@ function keepsAfterRefusal(linkToken: string): boolean {
 //   back. `view` then answers for a link that was approved or withdrawn instead
 //   of calling it used, and the mail says so. The action `withdraw` itself is
 //   not switched. Needs a consent page that knows the two answers, and
-//   migration 20261222190000 for the day of the approval.
+//   migrations 20261222180000 (does the account still need a parent; without
+//   it a decided link answers 503) and 20261222190000 (day of the approval).
 function noticeMode(): NoticeMode {
   return {
     notice: Deno.env.get("MOTION_CONSENT_NOTICE") === "on",

@@ -122,6 +122,7 @@ enum MotionAccountString {
   ageBlockedAccount,
   consentDecided,
   answerLater,
+  ageAnswerKept,
 }
 
 /// Fourteen-locale account copy. Existing hosts may keep their locale resolver;
@@ -2295,5 +2296,24 @@ const _messages = <MotionAccountString, _Translations>{
     pl: "Nie teraz",
     hi: "अभी नहीं",
     zhHans: "暂时不要",
+  ),
+  MotionAccountString.ageAnswerKept: _Translations(
+    tr: "Bu cihazda daha önce 13 yaşından küçük olduğu belirtildi; bu yüzden burada başka bir yaş kabul edilmez. Sen başka biriysen başka bir cihazda yanıtla ya da support@yulalab.com adresine yaz.",
+    en: "An age under 13 was already given on this device, so no other age is accepted here. If you are someone else, answer on another device or write to support@yulalab.com.",
+    es419:
+        "En este dispositivo ya se indicó una edad menor de 13 años, así que aquí no se acepta otra edad. Si eres otra persona, responde en otro dispositivo o escribe a support@yulalab.com.",
+    ptBR:
+        "Neste dispositivo já foi informada uma idade abaixo de 13 anos, por isso nenhuma outra idade é aceita aqui. Se você é outra pessoa, responda em outro dispositivo ou escreva para support@yulalab.com.",
+    de: "Auf diesem Gerät wurde bereits ein Alter unter 13 angegeben, deshalb wird hier kein anderes Alter angenommen. Wenn du jemand anderes bist, antworte auf einem anderen Gerät oder schreib an support@yulalab.com.",
+    fr: "Un âge inférieur à 13 ans a déjà été indiqué sur cet appareil ; aucun autre âge n’est donc accepté ici. Si tu es une autre personne, réponds sur un autre appareil ou écris à support@yulalab.com.",
+    ja: "この端末ではすでに13歳未満と回答されているため、ここでは別の年齢を受け付けられません。別の方の場合は、ほかの端末で回答するか、support@yulalab.com までご連絡ください。",
+    ar: "سبق أن ذُكر على هذا الجهاز عمر أقل من 13 عامًا، لذلك لا يُقبل هنا أي عمر آخر. إذا كنت شخصًا آخر، فأجب من جهاز آخر أو اكتب إلى support@yulalab.com.",
+    it: "Su questo dispositivo è già stata indicata un'età inferiore a 13 anni, quindi qui non viene accettata un'altra età. Se sei un'altra persona, rispondi su un altro dispositivo o scrivi a support@yulalab.com.",
+    ko: "이 기기에서 이미 만 13세 미만이라고 답했으므로 여기서는 다른 나이를 입력할 수 없습니다. 다른 사용자라면 다른 기기에서 답하거나 support@yulalab.com으로 메일을 보내 주세요.",
+    id: "Usia di bawah 13 tahun sudah pernah diisi di perangkat ini, jadi usia lain tidak diterima di sini. Jika kamu orang lain, jawab di perangkat lain atau tulis ke support@yulalab.com.",
+    pl: "Na tym urządzeniu podano już wiek poniżej 13 lat, dlatego inny wiek nie jest tu przyjmowany. Jeśli jesteś inną osobą, odpowiedz na innym urządzeniu lub napisz na support@yulalab.com.",
+    hi: "इस डिवाइस पर पहले ही 13 वर्ष से कम उम्र बताई जा चुकी है, इसलिए यहाँ कोई दूसरी उम्र स्वीकार नहीं की जाती। अगर आप कोई और हैं, तो किसी दूसरे डिवाइस पर जवाब दें या support@yulalab.com पर लिखें।",
+    zhHans:
+        "此设备上已填写过未满 13 岁的年龄，因此这里不接受其他年龄。如果你是其他人，请在另一台设备上回答，或写信至 support@yulalab.com。",
   ),
 };

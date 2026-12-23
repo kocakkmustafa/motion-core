@@ -165,6 +165,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
   MotionAgeStatus? _ageStatus;
   int _ageStatusGeneration = 0;
   bool _ageStatusFailed = false;
+  String? _ageStatusUserId;
   bool _ageQuestionClosed = false;
 
   bool get _canSaveProfile => _displayNameEdited || _profileReadSucceeded;
@@ -349,12 +350,13 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
   ///
   /// [keepShown] is for a refresh by hand: what the page shows stays until the
   /// new answer is here, and stays when the read fails. Otherwise a tap without
-  /// a connection would take a waiting child's form away. An account change
-  /// always starts from nothing.
+  /// a connection would take a waiting child's form away. The failed read is
+  /// said. Another account always starts from nothing.
   Future<void> _loadAgeStatus({bool keepShown = false}) async {
     final generation = ++_ageStatusGeneration;
     final userId = widget.account.currentUser?.id;
-    if (!keepShown) _ageStatus = null;
+    if (!keepShown || _ageStatusUserId != userId) _ageStatus = null;
+    _ageStatusUserId = userId;
     _ageStatusFailed = false;
     if (userId == null) return;
     try {
@@ -371,7 +373,10 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
     } catch (_) {
       // Unknown status: keep the page usable; enforcement is server-side.
       if (mounted && generation == _ageStatusGeneration) {
-        setState(() => _ageStatusFailed = _ageStatus == null);
+        setState(() {
+          _ageStatusFailed = _ageStatus == null;
+          if (!_ageStatusFailed) _message = MotionAccountString.requestFailed;
+        });
       }
     }
   }
@@ -643,9 +648,11 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
         return;
       }
       setState(() {
-        _message = error is MotionLocalCleanupPending
-            ? MotionAccountString.cleanupPending
-            : MotionAccountString.requestFailed;
+        _message = switch (error) {
+          MotionLocalCleanupPending() => MotionAccountString.cleanupPending,
+          MotionAgeAnswerRefused() => MotionAccountString.ageAnswerKept,
+          _ => MotionAccountString.requestFailed,
+        };
       });
     } finally {
       if (mounted) setState(() => _busy = false);

@@ -28,6 +28,7 @@ let handler: (request: Request) => Promise<Response>;
 let restricted = true;
 // O2-057: what motion_account_needs_parent answers; "fault" is an outage.
 let needsParent: boolean | "fault" = true;
+let needsParentAsked: string[] = [];
 const smtp = new FakeSmtp();
 const mails = smtp.mails;
 let upserts: Record<string, unknown>[] = [];
@@ -407,6 +408,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return new Response(null, { status: 204 });
   }
   if (url.includes("/rest/v1/rpc/motion_account_needs_parent")) {
+    needsParentAsked.push(String(body.p_user_id));
     return needsParent === "fault"
       ? Response.json({ message: "fault" }, { status: 500 })
       : Response.json(needsParent);
@@ -545,6 +547,7 @@ function reset() {
   Deno.env.delete("MOTION_CONSENT_NOTICE");
   Deno.env.delete("MOTION_CONSENT_WITHDRAW");
   needsParent = true;
+  needsParentAsked = [];
   counterFaults = 0;
   authCalls = 0;
 }
@@ -3821,6 +3824,22 @@ Deno.test("O2-056: the mail says what a refusal does, in every language", async 
 });
 
 // O2-057: what the first mail tells the parent, and taking an approval back.
+const UNTIL_AGE: Record<string, string> = {
+  en: "until the age",
+  tr: "yaşa kadar",
+  "es-419": "hasta la edad",
+  "pt-BR": "até a idade",
+  de: "bis zu dem Alter",
+  fr: "jusqu’à l’âge",
+  ja: "年齢まで",
+  ar: "حتى بلوغ السن",
+  it: "fino all'età",
+  ko: "나이가 될 때까지",
+  id: "sampai usia",
+  pl: "do czasu osiągnięcia wieku",
+  hi: "उस उम्र तक",
+  "zh-Hans": "年龄",
+};
 const NOTICE_MODES: NoticeMode[] = [
   { notice: false, takeBackByLink: false },
   { notice: true, takeBackByLink: false },
@@ -3848,6 +3867,10 @@ Deno.test("O2-057: the notice only adds paragraphs, in fourteen languages and bo
     }
     assert(own.who.includes("Yula Lab"), `${locale}: who`);
     assert(own.copy.includes("30"), `${locale}: 30 days for our copy`);
+    assert(
+      own.effect.includes(UNTIL_AGE[locale]),
+      `${locale}: limited only until the age`,
+    );
     assert(
       own.takeBackSupport.includes("support@yulalab.com") &&
         own.takeBackSupport.includes("30"),
@@ -3888,6 +3911,10 @@ Deno.test("O2-057: the notice only adds paragraphs, in fourteen languages and bo
         assert(
           all.includes(words.source) === (mode.notice && kind === "account"),
           `${label}: where the address came from`,
+        );
+        assert(
+          all.includes(words.oneChild) === (mode.notice && kind === "device"),
+          `${label}: one approval, one child`,
         );
         assert(all.includes(words.copy) === mode.notice, `${label}: copy`);
         assert(
@@ -4029,6 +4056,11 @@ Deno.test("O2-057: on, the link ends when the account needs no parent any more",
       "never says that something became limited",
     );
     assert(JSON.stringify([stored, decisions]) === before, "nothing changed");
+    assert(
+      needsParentAsked.length > 0 &&
+        needsParentAsked.every((id) => id === teen),
+      "asked for this account",
+    );
   }
   // Switch off: `withdraw` answers as before and does not ask for the age.
   reset();
