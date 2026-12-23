@@ -48,7 +48,8 @@ Deno.test("health alarm: quiet when healthy, one mail when requests failed and a
   await wipe();
   mails.length = 0;
   try {
-    const now = new Date();
+    // Noon UTC of today: what follows never depends on the hour of the run.
+    const now = new Date(`${dayOf(new Date())}T12:00:00Z`);
     assertEquals(await check(now, "ok", send), {
       result: "ok",
       mail: "sent",
@@ -73,12 +74,10 @@ Deno.test("health alarm: quiet when healthy, one mail when requests failed and a
     await noteHealth("limiter", new Date(now.getTime() - 600_000));
     await noteHealth("limiter", now);
     await noteHealth("limiter", now);
-    await add("g:all", 16_000);
+    await add("g:all", 16_000, dayOf(now));
     const later = [6, 6, 6].map((minutes) =>
       new Date(now.getTime() + minutes * 60_000)
     );
-    // Past midnight UTC the counters of `now` are yesterday's.
-    const sameDay = dayOf(later[0]) === dayOf(now);
     const results = await Promise.all(
       later.map((at) => check(at, "ok", send)),
     );
@@ -90,12 +89,16 @@ Deno.test("health alarm: quiet when healthy, one mail when requests failed and a
     assertEquals(mails.length, 2, "one mail");
     assertEquals(
       mails[1].subject,
-      `Uyarı: ${TEXTS.limiter.title}${sameDay ? " (ve 1 tane daha)" : ""}`,
+      `Uyarı: ${TEXTS.limiter.title} (ve 1 tane daha)`,
       "subject",
     );
     const open = (await rows()).map((row) => row.counter_key)
       .filter((key) => key.startsWith("h:open:"));
-    assertEquals(open.includes("h:open:limiter"), true, "told is kept");
+    assertEquals(
+      open,
+      ["h:open:limiter", "h:open:quota_usage"],
+      "told is kept",
+    );
 
     // The clean-up of old days (O2-097) takes old notes, not the state.
     await add("n:auth:1", 1, "2026-01-01");
@@ -106,16 +109,28 @@ Deno.test("health alarm: quiet when healthy, one mail when requests failed and a
       assertEquals(left.includes(key), true, `${key} stays`);
     }
 
-    // Two hours later both are over, or the day has changed.
+    const stillOpen = async () =>
+      (await rows()).map((row) => row.counter_key)
+        .filter((key) => key.startsWith("h:open:"));
+
+    // Two hours later the limiter is over. The quota stays told until its UTC
+    // day ends, although its counter is gone.
     const end = new Date(now.getTime() + 120 * 60_000);
     await rest(env, "DELETE", `${COUNTERS}?counter_key=eq.g:all`);
     assertEquals((await check(end, "ok", send)).result, "ok", "over");
     assertEquals(mails[2].text.includes("DÜZELDİ"), true, "told");
     assertEquals(
-      (await rows()).filter((row) => row.counter_key.startsWith("h:open:")),
-      [],
-      "closed",
+      await stillOpen(),
+      ["h:open:quota_usage"],
+      "the quota stays told on the same UTC day",
     );
+
+    // The next UTC day: the quota is over too.
+    const nextDay = new Date(now.getTime() + 24 * 60 * 60_000);
+    assertEquals((await check(nextDay, "ok", send)).result, "ok", "next day");
+    assertEquals(mails.length, 4, "one mail for each end");
+    assertEquals(mails[3].text.includes("DÜZELDİ"), true, "quota end told");
+    assertEquals(await stillOpen(), [], "closed");
   } finally {
     await wipe();
   }
