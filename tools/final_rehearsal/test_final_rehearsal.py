@@ -84,6 +84,18 @@ class Lists(unittest.TestCase):
             self.assertEqual(max(Path(f).name[:14] for f in files), fr.PREVIOUS_VERSION, one["commit"])
 
 
+class Workflow(unittest.TestCase):
+    TEXT = (fr.ROOT / ".github/workflows/final-rehearsal.yml").read_text(encoding="utf-8")
+
+    def test_it_starts_by_hand_only_reads_and_knows_no_secret(self):
+        self.assertIn("\non:\n  workflow_dispatch:\n\npermissions:\n  contents: read\n\njobs:\n", self.TEXT)
+        self.assertEqual(self.TEXT.count("permissions:"), 1)
+        self.assertNotIn("secrets", self.TEXT)
+
+    def test_it_runs_every_part(self):
+        self.assertIn(f"part: [{', '.join(fr.PARTS)}]", self.TEXT)
+
+
 class Refusals(unittest.TestCase):
     def run_main(self, out: Path, changes: str = "") -> tuple[int, str]:
         said = io.StringIO()

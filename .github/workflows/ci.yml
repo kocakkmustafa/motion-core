@@ -235,3 +235,7 @@ jobs:
       - name: Göç sırası testleri (Docker'sız)
         # The full proof on a Supabase stack stays local (tools/migration_order/migration_order_proof.sh).
         run: python3 -I -m unittest discover -s tools/migration_order -p 'test_*.py' -v
+
+      - name: Last rehearsal, its rules (offline)
+        # The rehearsal itself is started by hand (.github/workflows/final-rehearsal.yml).
+        run: python3 -I -m unittest discover -s tools/final_rehearsal -p 'test_*.py' -v
