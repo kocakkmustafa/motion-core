@@ -1,0 +1,90 @@
+"""coverage_total.py: the sum, the floor, and each way a measurement can be missing."""
+import contextlib
+import importlib.util
+import io
+import tempfile
+import unittest
+from pathlib import Path
+
+SPEC = importlib.util.spec_from_file_location(
+    "coverage_total", Path(__file__).resolve().parents[1] / "coverage_total.py"
+)
+tool = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(tool)
+
+
+class CoverageTotalTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def package(self, name, lcov, **files):
+        lib = self.root / "packages" / name / "lib"
+        lib.mkdir(parents=True)
+        for file, text in (files or {"a": "int a() => 1;"}).items():
+            (lib / f"{file}.dart").write_text(text, encoding="utf-8")
+        if lcov is not None:
+            (lib.parent / "coverage").mkdir()
+            (lib.parent / "coverage" / "lcov.info").write_text(lcov, encoding="utf-8")
+
+    def run_tool(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = tool.main(["--root", str(self.root), *args])
+        return code, out.getvalue()
+
+    def test_sum_weighs_lines_not_packages(self):
+        self.package("one", "SF:lib/a.dart\nDA:1,1\nDA:2,0\nend_of_record\n")
+        full = "\n".join(f"DA:{i},3" for i in range(1, 9))
+        self.package("two", f"SF:lib/a.dart\n{full}\nend_of_record\n")
+        code, out = self.run_tool("--floor", "90")
+        self.assertEqual(code, 0)
+        self.assertIn("all 2 packages: 9/10 = 90.0000 %", out)
+
+    def test_below_the_floor_is_red(self):
+        self.package("one", "SF:lib/a.dart\nDA:1,1\nDA:2,0\nend_of_record\n")
+        self.assertEqual(self.run_tool("--floor", "50.1")[0], 1)
+        self.assertEqual(self.run_tool("--floor", "50")[0], 0)
+
+    def test_missing_or_empty_file_is_never_green(self):
+        self.package("one", "SF:lib/a.dart\nDA:1,1\nend_of_record\n")
+        self.package("two", None)
+        code, out = self.run_tool()
+        self.assertEqual(code, 2)
+        self.assertIn("two: no coverage/lcov.info", out)
+        self.package("three", "")
+        self.assertIn("three: no line of lib/", self.run_tool()[1])
+
+    def test_no_package_is_never_green(self):
+        self.assertEqual(self.run_tool()[0], 2)
+
+    def test_tests_and_other_packages_do_not_count(self):
+        here = self.root / "packages" / "one"
+        self.package(
+            "one",
+            f"SF:{here}/lib/a.dart\nDA:1,1\nDA:2,0\nend_of_record\n"
+            "SF:test/help.dart\nDA:1,1\nend_of_record\n"
+            "SF:/elsewhere/lib/b.dart\nDA:1,1\nend_of_record\n",
+        )
+        self.assertIn("one: 1/2 = 50.00 %", self.run_tool()[1])
+
+    def test_a_line_named_twice_counts_once(self):
+        self.package("one", "SF:lib/a.dart\nDA:1,0\nend_of_record\nSF:lib/a.dart\nDA:1,2\nend_of_record\n")
+        self.assertIn("one: 1/1 = 100.00 %", self.run_tool()[1])
+
+    def test_a_file_no_test_loads_is_named(self):
+        self.package(
+            "one",
+            "SF:lib/a.dart\nDA:1,1\nend_of_record\n",
+            a="int a() => 1;",
+            b="// nobody loads this\nint b() => 2;",
+            links="/// All of it.\nlibrary one;\nexport 'a.dart'\n    show a;\n",
+        )
+        out = self.run_tool()[1]
+        self.assertIn("no test loads lib/b.dart", out)
+        self.assertNotIn("links.dart", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
