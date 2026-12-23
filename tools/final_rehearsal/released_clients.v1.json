@@ -1,0 +1,21 @@
+{
+  "about": "Each app version that people have on their phone or that is ready for a store, and the core commit inside it. A new store version adds a line. The commits must stay reachable from a branch or a tag. final_rehearsal.py runs the client code of every commit against the service of this tree.",
+  "schema": 1,
+  "clients": [
+    {
+      "commit": "5b15308ea2a89dd5adebe29635f8e7b18fff68e4",
+      "run_as": "ostinato",
+      "apps": ["ostinato 1.0.2", "choreia", "gravita", "jablab"]
+    },
+    {
+      "commit": "4145a04c6f77bc5000bccd41741e6f6d9337b821",
+      "run_as": "lissom",
+      "apps": ["lissom"]
+    },
+    {
+      "commit": "000d3536580a5aa2dbaf1468c7140054e360f07f",
+      "run_as": "ostinato",
+      "apps": ["ostinato 1.0.3"]
+    }
+  ]
+}

@@ -18,7 +18,8 @@
 #   env (optional, validated): LOCAL_SUITE_ROOT, MOTION_LOCAL_API_URL,
 #       MOTION_LOCAL_DB_URL, MOTION_LOCAL_MAILPIT_URL
 #
-# Exit codes: 0 pass | 1 a step failed ("FAIL" line) | 2 guard rejection
+# Exit codes: 130/143 `all` was stopped by a signal, after its clean-up |
+# 0 pass | 1 a step failed ("FAIL" line) | 2 guard rejection
 # ("REJECT" line; every static guard is raised BEFORE any supabase/docker/psql/
 # deno/flutter call; the runtime guards - `all` finding a stack already up,
 # a database URL that is not the running stack's - come after one `supabase
@@ -443,6 +444,7 @@ release_lock() {
 STACK_STARTED=0
 finish() {
   local rc=$?
+  trap '' INT TERM HUP # a second signal does not cut the clean-up short
   if [ "$STACK_STARTED" = 1 ]; then
     STACK_STARTED=0
     if ! do_down >/dev/null 2>&1; then
@@ -465,6 +467,10 @@ case "$CMD" in
   all)
     acquire_lock
     trap finish EXIT
+    # A signal to this script alone waits for the running step: a stop during `supabase start` finds
+    # the whole stack and takes it down.
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
     if in_root supabase status -o env >/dev/null 2>&1; then
       reject "a local Supabase stack is already running (project_id is shared by every worktree); stop it first: run_local_suite.sh down"
     fi

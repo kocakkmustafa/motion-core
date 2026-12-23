@@ -1,0 +1,63 @@
+name: final-rehearsal
+
+# O2-105: the last rehearsal before a release (docs/80-YEREL-SUPABASE.md, "Son prova"),
+# on the disposable local stack of a hosted runner. Started by hand only.
+# No secret, no remote project, made-up accounts only. The report is in the log.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rehearsal:
+    name: rehearsal ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [chain, access, clients]
+    env:
+      LOCAL_SUITE_DOCKER_SOCK: /var/run/docker.sock
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The released clients are read from the history.
+          fetch-depth: 0
+
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: v2.9.7
+
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: 3.47.9
+          channel: stable
+
+      - name: Supabase CLI 2.117.0, SHA-256 checked
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/supabase.tar.gz" https://github.com/supabase/cli/releases/download/v2.117.0/supabase_2.117.0_linux_amd64.tar.gz
+          echo "69c05f85b9e47ee706d30f1a6ca8a526b4e337bfd12c7ef1ef522d24e7280d24  $RUNNER_TEMP/supabase.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/supabase.tar.gz" -C "$RUNNER_TEMP/bin" supabase
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Rehearsal
+        run: python3 -B tools/final_rehearsal/final_rehearsal.py --part "$PART" --out-dir "$RUNNER_TEMP/rehearsal"
+
+      # A red Deno test is named twice: in result.json and in the Deno output below.
+      - name: Result and logs
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/rehearsal" || exit 0
+          cat result.json || true
+          for f in *.log access/*.log chain/*.log; do
+            [ -f "$f" ] || continue
+            echo "=== $f"
+            sed -n '/^ ERRORS $/,$p' "$f" | head -n 200 | cut -c1-1500
+            echo "--- last lines of $f"
+            tail -n 80 "$f" | cut -c1-1500
+          done
