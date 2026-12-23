@@ -63,6 +63,7 @@ select m.who,
   coalesce((select string_agg(case e.app_id when 'ostinato' then '' else e.app_id || ' ' end
       || e.store || ' ' || case when e.state = 'revoked' then 'revoked'
         when e.state in ('active', 'grace') and e.expires_at > now() then 'running'
+        when e.state in ('active', 'grace') then 'out of date'
         else 'ended' end, ', ' order by e.app_id, e.store, e.product_id)
     from public.motion_entitlements e where e.user_id = m.id), 'none') as membership,
   (select count(*) from public.motion_ostinato_progress p

@@ -30,7 +30,8 @@ GROUPS: dict[str, list[tuple[str, str | None]]] = {
     "O2-107": [(f"{name}-{store}", age) for store in ("apple", "google") for name, age in (
         ("buy", ADULT), ("end", ADULT), ("refund", ADULT), ("notice", ADULT), ("reinstall", ADULT),
         ("deleted", ADULT), ("heir", ADULT), ("owner", ADULT), ("stranger", ADULT),
-        ("no-age", NO_AGE), ("wait", ADULT), ("declined", ADULT))],
+        ("no-age", NO_AGE), ("wait", ADULT), ("declined", ADULT),
+        ("gone", ADULT), ("late", ADULT))],
     "O2-108": [("approve", TEEN), ("refuse", TEEN), ("withdraw", TEEN), ("expired", TEEN),
                ("used", TEEN), ("replaced", TEEN), ("no-age-adult", NO_AGE),
                ("no-age-teen", NO_AGE), ("no-age-child", NO_AGE)],

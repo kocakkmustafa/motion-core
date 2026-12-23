@@ -144,7 +144,8 @@ def look_at_the_cases(db: Local, command) -> None:
                 f"values ('{known[who]}', '{status}', now(), now() + interval '7 days', now());")
 
     right("buy", "O2-107/buy-apple", "apple", "active", 1)
-    right("end", "O2-107/end-apple", "apple", "active", -1)
+    right("end", "O2-107/end-apple", "apple", "expired", -1)
+    right("notice", "O2-107/notice-google", "google", "active", -1)
     right("refund", "O2-107/refund-google", "google", "revoked", 1)
     consent("O2-108/approve", "approved")
     consent("O2-108/refuse", "denied")
@@ -152,6 +153,8 @@ def look_at_the_cases(db: Local, command) -> None:
     progress("O2-109/offline", "two", False)
     progress("O2-109/backup", "one", True)
     db.psql(f"delete from auth.users where id = '{known['O2-109/deleted']}';")
+    command("cases: time alone is no message of the store", 1, "look", "notice-google", "after",
+            says="membership is google out of date")
     for case_id in ("buy-apple", "end-apple", "refund-google", "approve", "refuse", "offline", "backup", "deleted"):
         command(f"cases: the end of {case_id} is seen", 0, "look", case_id, "after")
         command(f"cases: {case_id} is not at its start any more", 1, "look", case_id, "before")

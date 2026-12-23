@@ -24,14 +24,14 @@
         {"do": "Sign in as this account, open the account page.", "see": "no request for a parent"},
         {"look": "after"}
       ]},
-    {"id": "buy-apple", "row": "O2-107", "on": "iPhone", "what": "cancel, then buy", "needs": ["a sandbox Apple account without a running Ostinato subscription"],
+    {"id": "buy-apple", "row": "O2-107", "on": "iPhone", "what": "cancel, then buy Yearly", "needs": ["a sandbox Apple account without a running Ostinato subscription"],
       "stages": {"before": {"buy-apple": {}}, "after": {"buy-apple": {"membership": "apple running"}}},
       "steps": [
         {"look": "before"},
         {"do": "Sign in, open the membership page.", "see": "Monthly and Yearly with the store's own prices"},
         {"do": "Choose Monthly and close the store window without paying.", "see": "Purchase canceled. The plans can be chosen again."},
         {"look": "before"},
-        {"do": "Membership page: choose Monthly and pay in the store window.", "see": "Your membership is active in this app."},
+        {"do": "Choose Yearly and pay in the store window.", "see": "Your membership is active in this app."},
         {"look": "after"},
         {"do": "Open a paid lesson.", "see": "it opens"},
         {"do": "Close the app, open it again.", "see": "still a member"}
@@ -106,8 +106,23 @@
         {"do": "Membership page: choose Monthly and pay in the store window.", "see": "Your membership is active in this app."},
         {"do": "Sign out, sign in as stranger-apple."},
         {"do": "Press Restore purchases.", "see": "This purchase is linked to another account. To use it, sign in with the account you bought it with."},
-        {"look": "after"},
-        {"do": "Sign in as owner-apple again.", "see": "Your membership is active in this app."}
+        {"do": "Sign in as owner-apple again, open the membership page, press Refresh status.", "see": "Your membership is active in this app."},
+        {"look": "after"}
+      ]},
+    {"id": "heir-late-apple", "row": "O2-107", "on": "iPhone", "what": "the subscription has ended, delete the account, buy the same plan with a new account (O2-052)", "needs": ["a sandbox Apple account without a running Ostinato subscription"],
+      "stages": {"before": {"gone-apple": {}, "late-apple": {}}, "ended": {"gone-apple": {"membership": "apple ended"}, "late-apple": {}}, "deleted": {"gone-apple": {"account": false, "receipt": true, "age_stated": false}, "late-apple": {}}, "after": {"gone-apple": {"account": false, "receipt": true, "age_stated": false}, "late-apple": {"membership": "apple running"}}},
+      "steps": [
+        {"look": "before"},
+        {"do": "Sign in as gone-apple."},
+        {"do": "Membership page: choose Monthly and pay in the store window.", "see": "Your membership is active in this app."},
+        {"do": "Cancel the subscription in the store."},
+        {"do": "Wait for the end of the period, then press Refresh status.", "see": "the plans with the store's prices"},
+        {"look": "ended"},
+        {"do": "Account page: delete the account, confirm.", "see": "Your account is deleted."},
+        {"do": "Sign in as late-apple, open the membership page, press Restore purchases.", "see": "no membership, no payment; the plans can be chosen"},
+        {"look": "deleted"},
+        {"do": "Choose Monthly, the same plan, and pay in the store window.", "see": "Your membership is active in this app."},
+        {"look": "after"}
       ]},
     {"id": "no-age-apple", "row": "O2-107", "on": "iPhone", "what": "an account without an age is asked before it pays", "needs": ["a sandbox Apple account without a running Ostinato subscription"],
       "stages": {"before": {"no-age-apple": {"age_stated": false}}, "stated": {"no-age-apple": {}}, "after": {"no-age-apple": {"membership": "apple running"}}},
@@ -143,14 +158,14 @@
         {"look": "after"},
         {"do": "Allow the payment again in the store, press Refresh status.", "see": "Your membership is active in this app."}
       ]},
-    {"id": "buy-google", "row": "O2-107", "on": "Android", "what": "cancel, then buy", "needs": ["a licence tester in Google Play without a running Ostinato subscription"],
+    {"id": "buy-google", "row": "O2-107", "on": "Android", "what": "cancel, then buy Yearly", "needs": ["a licence tester in Google Play without a running Ostinato subscription"],
       "stages": {"before": {"buy-google": {}}, "after": {"buy-google": {"membership": "google running"}}},
       "steps": [
         {"look": "before"},
         {"do": "Sign in, open the membership page.", "see": "Monthly and Yearly with the store's own prices"},
         {"do": "Choose Monthly and close the store window without paying.", "see": "Purchase canceled. The plans can be chosen again."},
         {"look": "before"},
-        {"do": "Membership page: choose Monthly and pay in the store window.", "see": "Your membership is active in this app."},
+        {"do": "Choose Yearly and pay in the store window.", "see": "Your membership is active in this app."},
         {"look": "after"},
         {"do": "Open a paid lesson.", "see": "it opens"},
         {"do": "Close the app, open it again.", "see": "still a member"}
@@ -225,8 +240,23 @@
         {"do": "Membership page: choose Monthly and pay in the store window.", "see": "Your membership is active in this app."},
         {"do": "Sign out, sign in as stranger-google."},
         {"do": "Press Restore purchases.", "see": "This purchase is linked to another account. To use it, sign in with the account you bought it with."},
-        {"look": "after"},
-        {"do": "Sign in as owner-google again.", "see": "Your membership is active in this app."}
+        {"do": "Sign in as owner-google again, open the membership page, press Refresh status.", "see": "Your membership is active in this app."},
+        {"look": "after"}
+      ]},
+    {"id": "heir-late-google", "row": "O2-107", "on": "Android", "what": "the subscription has ended, delete the account, buy the same plan with a new account (O2-052)", "needs": ["a licence tester in Google Play without a running Ostinato subscription"],
+      "stages": {"before": {"gone-google": {}, "late-google": {}}, "ended": {"gone-google": {"membership": "google ended"}, "late-google": {}}, "deleted": {"gone-google": {"account": false, "receipt": true, "age_stated": false}, "late-google": {}}, "after": {"gone-google": {"account": false, "receipt": true, "age_stated": false}, "late-google": {"membership": "google running"}}},
+      "steps": [
+        {"look": "before"},
+        {"do": "Sign in as gone-google."},
+        {"do": "Membership page: choose Monthly and pay in the store window.", "see": "Your membership is active in this app."},
+        {"do": "Cancel the subscription in the store."},
+        {"do": "Wait for the end of the period, then press Refresh status.", "see": "the plans with the store's prices"},
+        {"look": "ended"},
+        {"do": "Account page: delete the account, confirm.", "see": "Your account is deleted."},
+        {"do": "Sign in as late-google, open the membership page, press Restore purchases.", "see": "no membership, no payment; the plans can be chosen"},
+        {"look": "deleted"},
+        {"do": "Choose Monthly, the same plan, and pay in the store window.", "see": "Your membership is active in this app."},
+        {"look": "after"}
       ]},
     {"id": "no-age-google", "row": "O2-107", "on": "Android", "what": "an account without an age is asked before it pays", "needs": ["a licence tester in Google Play without a running Ostinato subscription"],
       "stages": {"before": {"no-age-google": {"age_stated": false}}, "stated": {"no-age-google": {}}, "after": {"no-age-google": {"membership": "google running"}}},

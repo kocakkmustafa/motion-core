@@ -15,10 +15,13 @@ Prepared 2026-12-23, **not run**: no case below has been seen on a phone, a simu
 3. Set the settings of the row with `trial_project.py setting NAME VALUE`, and take them away with `off` afterwards.
 4. One case, one account. A case that broke off starts again only after `unseed` and `seed`, which reset ALL cases.
 
+5. "running" holds only inside the paid period, and a test month is about 5 minutes. When a slow person gets "out of date", press Refresh status and look again: the server has not asked the store since the period ended.
+
 ## MOTION_TEST_PURCHASES
 Needed by every case of O2-107, by none of O2-106, O2-108 and O2-109. A store's test purchase counts only for an account with a running review grant (O2-048), and such an account is a member anyway, so nothing could be seen. `setting MOTION_TEST_PURCHASES made-up` makes one exception: accounts with a fixed id of this kit, in the project that the value names (the kit adds it). In every other project, and with any other value, it is off. **Never set it in the live project;** a list of the live settings must not contain the name.
 
 ## Stores (O2-107)
+- The server asks the stores itself. Without these every purchase fails after the payment (`store_not_configured`): Apple `MOTION_APPLE_ROOT_CAS_BASE64`, and entered by a person in the panel `MOTION_APPLE_IAP_KEY_ID`, `MOTION_APPLE_IAP_ISSUER_ID`, `MOTION_APPLE_IAP_PRIVATE_KEY`; Google, also by a person, `MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT`.
 - Not known: whether a sandbox purchase works on the iPhone simulator. Apple's help page speaks of devices with a development-signed app. Until it is tried, these cases need an iPhone. StoreKit testing in Xcode is no proof here: our server refuses its receipts.
 - Times by Google's page (read 2026-12-23): a month is 5 minutes, a year 30, at most six renewals, grace 5 minutes, hold 10. Apple's help page: a month is 5 minutes by default, up to 12 renewals.
 - A store account can hold one Ostinato subscription at a time. Between two cases let it end, or on Apple clear the purchase history of the sandbox account.
@@ -27,7 +30,7 @@ Needed by every case of O2-107, by none of O2-106, O2-108 and O2-109. A store's 
 - Not in the list: the free trial of Motion+ (closed), an old Apple purchase without an account mark (O2-049), and seven days without a connection (the founder's own list).
 
 ## Parents (O2-108)
-The mail leaves only with the mail secrets, which a person enters in the panel. The page behind the link must ask the trial project. Without such a page send the page's own requests by hand; the token is the last part of the link in the mail:
+The mail leaves only with `MOTION_SMTP_HOST` and what a person enters in the panel: `MOTION_SMTP_USER`, `MOTION_SMTP_PASSWORD`, `MOTION_MAIL_FROM`, `MOTION_CONSENT_DIGEST_KEY`. The page behind the link (`MOTION_CONSENT_PAGE_URL`) must ask the trial project; at another address than ours it also needs `MOTION_CONSENT_ALLOWED_ORIGINS`. Without such a page send the page's own requests by hand; the token is the last part of the link in the mail:
 
     printf '{"action":"view","token":"%s"}' "$TOKEN" | curl -sS -X POST -H 'Content-Type: application/json' --data @- "https://$MOTION_TRIAL_REF.supabase.co/functions/v1/motion-parental-consent"
 
@@ -36,7 +39,7 @@ The same with `{"action":"decide","token":"…","decision":"approve"}` or `"deny
 The two `device-` cases begin without an account, so `look` has nothing to compare; the number of other accounts in `check` shows whether one was made.
 
 ## Two phones (O2-109)
-The server side runs by itself with `tools/two_phones/run.py trial` in the app repository. These cases are the look at the screens. Backup on an Android emulator, with the emulator's own store for backups:
+The server side has a test of its own, `tools/two_phones/run.py trial` in the app repository (in the app after O2-090 is merged; not yet run against the trial project). These cases are the look at the screens. Backup on an Android emulator, with the emulator's own store for backups:
 
     adb shell bmgr enable true
     adb shell bmgr transport com.android.localtransport/.LocalTransport

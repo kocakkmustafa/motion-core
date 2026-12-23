@@ -526,7 +526,8 @@ class KitTest(unittest.TestCase):
 
     def test_one_of_several_allowed_answers_counts(self) -> None:
         case = cases.find("refund-google")
-        for held, lines in (("google ended", 0), ("google revoked", 0), ("google running", 1), ("none", 1)):
+        for held, lines in (("google ended", 0), ("google revoked", 0), ("google running", 1),
+                            ("google out of date", 1), ("none", 1)):
             rows = [{"who": "O2-107/refund-google", **cases.FRESH, "membership": held}]
             self.assertEqual(len(cases.compare(cases.stage(case, "after"), rows)), lines, held)
 
