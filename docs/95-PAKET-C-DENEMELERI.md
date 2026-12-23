@@ -15,7 +15,7 @@ Prepared 2026-12-23, **not run**: no case below has been seen on a phone, a simu
 3. Set the settings of the row with `trial_project.py setting NAME VALUE`, and take them away with `off` afterwards.
 4. One case, one account. A case that broke off starts again only after `unseed` and `seed`, which reset ALL cases.
 
-5. "running" holds only inside the paid period, and a test month is about 5 minutes. When a slow person gets "out of date", press Refresh status and look again: the server has not asked the store since the period ended.
+5. "running" holds only inside the paid period, and a test month is about 5 minutes. When a slow person gets "out of date", press Refresh status and look again: the server has not asked the store since the period ended. After a cancellation it then says "ended": go on with the next step.
 
 ## MOTION_TEST_PURCHASES
 Needed by every case of O2-107, by none of O2-106, O2-108 and O2-109. A store's test purchase counts only for an account with a running review grant (O2-048), and such an account is a member anyway, so nothing could be seen. `setting MOTION_TEST_PURCHASES made-up` makes one exception: accounts with a fixed id of this kit, in the project that the value names (the kit adds it). In every other project, and with any other value, it is off. **Never set it in the live project;** a list of the live settings must not contain the name.
