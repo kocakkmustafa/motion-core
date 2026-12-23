@@ -88,6 +88,13 @@ def read_results(lines: str) -> dict[str, str]:
     return results
 
 
+def failed_deno_tests(log: str) -> list[str]:
+    """Name and first error line of every failed test in the output of `deno test`."""
+    errors = log.partition("\n ERRORS \n")[2].partition("\n FAILURES \n")[0]
+    return [f"{name}: {error}" for name, error in
+            re.findall(r"^(.+ => \S+_test\.ts:\d+:\d+)\n(?:error: )?(.*)$", errors, re.M)]
+
+
 def judge(results: dict[str, str], expected: list[str], red: list[str]) -> str:
     """Empty when exactly `expected` ran and exactly `red` of them failed."""
     faults = [f"unknown: {name}" for name in results if name not in expected]
@@ -151,6 +158,9 @@ class Rehearsal:
                               stderr=subprocess.STDOUT, text=True)
         (self.out / log).write_text(done.stdout, encoding="utf-8")
         told = [x for x in done.stdout.splitlines() if re.match(r"(PASS|FAIL|REJECT|WARN)\b", x)]
+        if done.returncode:
+            for more in sorted((self.out / log.removesuffix(".log")).glob("deno-*.log")):
+                told += failed_deno_tests(more.read_text(encoding="utf-8"))
         self.check(f"{title} (exit {done.returncode})", done.returncode == 0, "\n".join(told))
 
     def chain(self) -> None:

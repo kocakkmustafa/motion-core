@@ -56,6 +56,14 @@ class Judging(unittest.TestCase):
         self.assertEqual(seen, {"a": "success"})
 
 
+    def test_a_red_deno_test_is_named_with_its_error(self):
+        log = ("good ... ok (1ms)\nbad: one ... FAILED (1ms)\n\n ERRORS \n\n"
+               "bad: one => ./x/a_test.ts:2:6\nerror: Error: p95 640 ms\n  at y\n\n"
+               " FAILURES \n\nbad: one => ./x/a_test.ts:2:6\n\nFAILED | 1 passed | 1 failed (13ms)\n")
+        self.assertEqual(fr.failed_deno_tests(log), ["bad: one => ./x/a_test.ts:2:6: Error: p95 640 ms"])
+        self.assertEqual(fr.failed_deno_tests("ok | 2 passed | 0 failed"), [])
+
+
 class Lists(unittest.TestCase):
     def test_the_expected_tests_are_those_of_the_journey(self):
         names = re.findall(r"^\s+test\('([^']+)'", fr.JOURNEY.read_text(encoding="utf-8"), re.M)
