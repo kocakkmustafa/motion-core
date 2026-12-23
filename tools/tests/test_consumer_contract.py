@@ -1932,14 +1932,14 @@ class ReviewFiveRegressionTest(unittest.TestCase):
                 self.assertEqual(len(self._new(_rls_for(sql))), 1, sql)
 
 
-class Taban23Test(unittest.TestCase):
-    """H-27 add-on 2: "baseline N records = N files on main". main has 23 migration files; the baseline lists 23."""
+class Taban25Test(unittest.TestCase):
+    """H-27 add-on 2: "baseline N records = N files on main". main has 25 migration files; the baseline lists 25."""
 
     def test_the_baseline_lists_every_migration_file_up_to_its_stamp_with_its_sha256(self):
         manifest = gate.load_manifest(REPO)
         paths = sorted((REPO / "supabase" / "migrations").glob("*.sql"))
         old = [path for path in paths if path.name.split("_", 1)[0] <= manifest["migration_baseline"]]
-        self.assertEqual(len(old), 23)
+        self.assertEqual(len(old), 25)
         self.assertEqual(sorted(manifest["baseline_migrations"]), [path.name for path in old])
         for path in old:
             self.assertEqual(manifest["baseline_migrations"][path.name], hashlib.sha256(path.read_bytes()).hexdigest())
