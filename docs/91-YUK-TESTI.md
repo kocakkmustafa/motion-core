@@ -1,6 +1,6 @@
 # Yük Testi: 1.000 kişi ve 2.000'e sıçrama (O2-102, OST-027)
 
-**Statü:** betikler, sınırlar ve yerel koşu var. Barındırılan deneme projesinde (O2-022) koşulmadı. Canlı proje hiçbir zaman hedef değildir.
+**Statü:** betikler, sınırlar ve yeşil bir tam yerel koşu var. Barındırılan deneme projesinde (O2-022) koşulmadı. Canlı proje hiçbir zaman hedef değildir.
 
 **Yerel sayılar barındırılan projenin sayıları DEĞİLDİR.** Tek bir bilgisayarda, yük üreticisiyle aynı işlemcileri paylaşan geliştirme yığınını anlatırlar; müşteriye verilen bir sözle karşılaştırılmazlar. Bu yüzden her sayının yanında o bilgisayarın yükü durur.
 
@@ -72,8 +72,25 @@ Kurulum ve değişkenler: `docs/93-DENEME-PROJESI-KURULUMU.md`. Ek olarak `MOTIO
 - Yarıda öldürülen koşunun kalıntısı: `load_run.py clean-trial`; gözlem sayaçları da koşudan kaldıysa `--with-counters`.
 - Barındırılan projenin işlemci ve bellek kullanımı okunmaz; sağlayıcının panelinden elle alınır.
 
-## Yerel koşuların sonuçları
-Henüz yok: ilk gerçek koşu sırada.
+## Yerel koşuların sonuçları (2026-12-23)
+**Barındırılan projenin sayıları DEĞİLDİR.** Koşular bu Mac'te değil, GitHub'ın 4 işlemcili makinesinde, aynı tek kullanımlık yerel yığınla yapıldı: Mac'in yükü bütün sabah 35 ile 300 arasındaydı (sınır 30). "Yük" o makinenin 1 dakikalık ortalamasıdır; yükü üreten betik de aynı işlemcileri kullanır. Süreler p95, ms, `steady` evresi.
+
+| Koşu | Kişi (sıçrama) | Yük | Okuma | Yazma | Üyelik | Sonuç |
+|---|---|---|---|---|---|---|
+| 2 | 1.000 (2.000) | 1–25 | 3.153 | 3.328 | yanıt yok | `RED`, 9. dakikada durdu: geçidin 512 bağlantısı doldu (1. turda da aynı durma) |
+| 2 | 400 (800) | 4–17 | 3.152 | 149 | 4.372 | `NOT_A_MEASUREMENT`, hatalar %13,8'e kadar |
+| 3 | 400 (800) | 2–15 | 431 | 93 | 536 | `RED`, yalnız üyelik süresi (geçit genişletilmiş) |
+| 3 | 1.000 (2.000) | 2–20 | 9.884 | 9.773 | yanıt yok | `RED`, 7. dakikada durdu: giriş hizmeti dakikada yaklaşık 10.000 veritabanı bağlantısı açtı |
+| 4 | 40 (80) | 0–1 | 34 | 40 | 29 | `GREEN` |
+| 4 | 40 (80), ilerleme işlevi 1.500 ms yavaş | 0–1 | **1.535** | **1.538** | 21 | `RED`, istendiği gibi: yalnız okuma ve yazma süresi |
+| 4 | 400 (800) | 1 | 27 | 28 | 25 | `GREEN` (giriş hizmeti havuzlu) |
+| 4 | **1.000 (2.000), tam plan** | 2–6 | **58** | **73** | **52** | **`GREEN`** |
+
+Tam koşu (4): planlanan 152.266 çağrının hepsi yapıldı, 174'ü (%0,1) hatalı; kaybolan ve karışan kayıt 0, kalan veri 0. Sıçramada (yük 10–11) hatalar %0,7; p95 okuma 1.737, yazma 1.222, üyelik 4.503 ms. Son beş dakikada (yük 2–4) yine 54 / 69 / 43 ms. Giriş (2.000 kişi) p95 78 ms. Günün ilk olay yazması ortanca 7,0 ms (sınır 50). Tablodaki bütün koşularda, kırmızı olanlarda da, kaybolan ve karışan kayıt 0 ve kalan veri 0'dır; 2. turun tam koşusunda durma anında 1.000 yazmanın yanıtı yoktu.
+
+- **Kırmızı koşuların nedeni işlevlerimiz değil, geliştirme yığınının bağlantı ayarlarıydı.** Barındırılan projenin aynı yükü taşıyıp taşımadığını yalnız deneme projesindeki koşu gösterir.
+- Sağlık alarmı (O2-099) yük altında 40–154 ms içinde yanıt verdi. Yeşil tam koşuda her on dakikada `ok` dedi ve yalnız ilk çağrıda "alarm çalışıyor" postası gitti. Yavaş işlevli koşuda da ilk dakikada `ok`, sonra `too_soon` dedi: yavaşlığı bildirmedi. Kırmızı tam koşularda yalnız ilk dakikada, yani bozulmadan önce soruldu; bir kesintiyi bildirip bildirmediği burada **sınanmadı**.
+- En çok süre alan sorgu, her çağrıda yapılan erişim denetimidir (ortalama 1,0 ms).
 
 # Yerel p95 Ölçümü: Üyelik Okuması (O2-101, OST-217)
 
