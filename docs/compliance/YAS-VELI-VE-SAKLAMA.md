@@ -2,10 +2,9 @@
 
 21 Ekim 2026 kurucu kararlarının Core uygulaması: beş Motion app'i global pazarda
 13+ gençler dahil; saklama kısa profil. **Bu belge hukuki görüş değildir.** Ülke
-yaş tablosu mühendislik varsayılanıdır; mağaza başvurusundan önce hukuk
-incelemesi gerekir. Kaynak: `packages/motion_account/lib/src/motion_age_policy.dart`
-ve `supabase/migrations/20261021190000_motion_age_consent_retention.sql`
-(tablo eşliği paket testinde denetlenir).
+yaş tablosu bir ürün kararıdır (2026-12-22). Kaynak: `packages/motion_account/lib/src/motion_age_policy.dart`
+ve `supabase/migrations/20261222180000_motion_age_table.sql` (ilk tablo:
+`20261021190000`). Tablo eşliği paket testinde denetlenir: iki taraf ayrılırsa kırmızı.
 
 ## Yaş kapısı
 
@@ -19,13 +18,38 @@ ve `supabase/migrations/20261021190000_motion_age_consent_retention.sql`
 Nötr yaş ekranı: ön seçili değer yok, eşik ipucu yok, gün sorulmaz (yalnız `YYYY-MM`).
 Doğum ayı içinde doğum günü "geçmemiş" sayılır (yaş asla büyütülmez). Ülke:
 host'un verdiği bölge (ör. mağaza storefront) yoksa cihaz bölgesi; bilinmiyorsa
-16 (GDPR Art. 8 en sıkı değeri). Beyan bir kez yapılır; düzeltme destek
+18. Beyan bir kez yapılır; düzeltme destek
 üzerinden (reddedilen gencin yaşı yeniden yazması engellenir). Rıza yaşına
 ulaşan genç, sunucu bandı tarihle yeniden hesapladığı için kendiliğinden açılır.
 
-Ülke tablosu (rıza yaşı): AB/AEA üye ülke GDPR Art. 8 değerleri; GB 13; US 13;
+Ülke tablosu (rıza yaşı), sürüm `2026-12-22.1`: AB/AEA üye ülke GDPR Art. 8
+değerleri (DK 15, NO 13); GB 13; US 13;
 CA 14 (Quebec); BR 16 (ECA Digital); MX 18; AR 16; KR 14; CN 14; JP 16;
-IN 18 (DPDP); ID 18; SA 18; AE 18; TR 18; AU 16; CH 16; diğer → 16.
+IN 18 (DPDP); ID 18; SA 18; AE 18; TR 18; AU 16; CH 16; diğer → 18.
+
+### Tablo değişince eski hesaplar (O2-057)
+
+Her beyan, sorulduğu tablonun sürümünü taşır (`policy_version`) ve hep o tabloyla
+değerlendirilir. İlk tablo (`2026-10-21.1`: DK 13, diğer 16) bu yüzden iki tarafta da
+durur. Sonuç: var olan hesap ve eski uygulama sürümü aynı yanıtı alır; hiçbir hesap
+silinmez, kısıtlanmaz ya da açılmaz, üyelik kaydı değişmez. Yeni tablo yalnız onunla
+sorulan beyanlara uygulanır. Bilinmeyen sürüm yeni tabloyu alır. Yaş değişikliği her
+zaman yeni bir sürüm ve yeni bir migration'dır.
+
+**Tersi, bilinen sınır:** eski çekirdeğe bağlı bir uygulama `policy_version` alanına
+bakmaz ve yeni tabloyla verilmiş beyanı eski yaşla gösterir. Örnek: Danimarka'da 13
+yaşındaki genç yaşını yeni Ostinato'da yazar, sonra eski Choreia'yı açar. Sunucu yine
+doğru karar verir (hesap kısıtlıdır), ama o uygulama hesabı açık gösterir, veli
+bölümünü çıkarmaz ve profil kaydı genel bir hatayla kapanır. Satın alma ekranı da açık
+kalır; sunucunun satın alma kuralı yalnız yaşın beyan edilmiş olmasına bakar, veli
+onayına bakmaz. Bu yüzden beş uygulamanın
+çekirdek pini, yeni tabloyu soran ilk sürüm yayımlanmadan önce bu sürüme taşınır.
+
+Yaşını hiç beyan etmemiş hesap: sunucu onu kısıtlı saymaz (eski sürümler çalışmaya
+devam eder), ama çalışma eşitlemesi yaşı ister ve yeni satın alma, ayarı açıkken,
+yaşsız yapılamaz. `MotionAccountPage` için `limitUndeclaredAge` profil kaydını da yanıta
+kadar kapatır; `ageQuestionOnly` yalnız soruyu gösterir ("Şimdi değil" ile kapanır,
+hesap sınırlı kalır). İkisi de varsayılan olarak kapalıdır.
 
 ## Veli/vasi onayı
 
@@ -99,6 +123,39 @@ bağlıdır: yalnız tam `keep` değeri açar; varsayılan kapalıdır.
   **Bilinen sınır:** aynı cihazda istek günü 13'ten küçük iki çocuk ayırt edilemez,
   çünkü istek sırasında çocuğun adı ya da doğum tarihi alınmaz; onay bir kez ve tek
   hesapta kullanılır.
+
+### Veliye ilk postada bilgi ve onayı geri alma (O2-057)
+
+İki ayar, ikisi de varsayılan olarak kapalı; kapalıyken posta ve yanıtlar aynıdır.
+
+| Ayar | Açan değer | Ne yapar |
+|---|---|---|
+| `MOTION_CONSENT_NOTICE` | `on` | İki veli postası da kim olduğumuzu ve bizdeki kopyanın 30 gün sonra silindiğini söyler; hesap postası ayrıca adresin nereden geldiğini ve ne kadar tutulduğunu, cihaz postası onayın tek çocuk ve tek hesap için olduğunu yazar |
+| `MOTION_CONSENT_WITHDRAW` | `link` | Postadaki bağlantı onaydan sonra da açılır ve onayı geri alır; posta bunu söyler. Kapalıyken (`NOTICE` açıksa) posta destek adresini ve 30 günü yazar |
+
+- **`view` sözleşmesi, ayar açıkken:** onaylı bağlantı `200 {"status":"approved",
+  "teenEmail","decidedAt","locale"}`, geri alınmış olan `200 {"status":"withdrawn",
+  "decidedAt","locale"}` döner; cihaz bağlantısında e-posta yerine `"subject":"device"`
+  vardır. Bekleyen bağlantının yanıtı aynıdır, öbür bütün bağlantılar `410` alır.
+  Sayfa `approved` görünce "onayı geri al" düğmesini gösterir ve
+  `{"action":"withdraw","token"}` gönderir (`withdrawn` · `409` · `404` · `503`).
+  Bağlantı, hesap veli onayı gerektiren yaşta olduğu sürece çalışır
+  (`motion_account_needs_parent`, migration `20261222180000`). Genç o yaşı geçince
+  `view` `410`, `withdraw` `404` verir: artık kısıtlanacak bir şey yoktur ve büyümüş
+  birinin adresi gösterilmez. Yaş okunamazsa `503`. `decide` bu bağlantıyla hiçbir şey
+  yapamaz.
+- **Geri alınca** hesap yeniden kısıtlanır. Hesap, yaş beyanı ve satın alma kaydı
+  durur; onayın günü `approved_at`, geri almanın günü `decided_at` sütunundadır
+  (migration `20261222190000`). Geri alma son karardır.
+- **`NOTICE` açılmadan önce iki iş çalışıyor olmalı:** `motion_consent_housekeeping()`
+  canlıda zamanlanmış (yanıtsız isteğin özeti) ve gönderilen postaların 30 gün
+  kuralı posta kutusunda kurulmuş. Yoksa posta tutulmayan bir söz verir.
+- **`WITHDRAW` açılmadan önce** onay sayfası yeni iki yanıtı tanımalı ve
+  `20261222180000` ile `20261222190000` canlıda olmalıdır (ilki yoksa karar verilmiş
+  bağlantı 503 döner). Geri
+  kapatılırsa gönderilmiş postaların sözü bozulur: kapatmak yerine düzelt, zorunluysa
+  destek adresine gelen istekleri elle işle.
+- Kanıt: `parental_consent_contract_test.ts`, `motion_age_consent.sql`.
 
 **Kullanılamayan bağlantı (O2-041):** bilinmeyen, bozuk, süresi dolmuş, yeni
 postayla değişmiş ya da kullanılmış bağlantı `view` ve `decide` için hep aynı
@@ -280,6 +337,52 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
 | Kapanan destek kaydı | 90 gün | Destek kutusu (`support@yulalab.com`) operasyonu; Core dışında |
 | Fatura/abonelik | Yalnız yasal süre | Apple/Google mağaza kayıtları (abonelik satışı açık: kurucu kararı 23 Eki 2026, `motionSubscriptionSalesAvailable = true`); Core yalnız `motion_entitlements` hak kaydını tutar, hesap silmede cascade ile gider. Mağaza aboneliği silmeyle iptal olmaz |
 | Motion+ deneme defteri (`motion_trial_ledger`) | Hesapla birlikte (silmede cascade) | Hesap başına tek Motion+ ücretsiz denemesi; yalnız uygulama/mağaza/işlem referansı ve başlangıç zamanı, istemci yalnız kendi satırının app/zaman alanlarını okur |
+
+### Silip dönen kişi ve ücretsiz deneme (O2-051)
+
+İki yol vardı: hesaptan sonra da duran bir iz, ya da ortak Motion+ denemesini hiç
+sunmamak. **İkincisi seçildi, yeni bir iz tutulmaz** (kurucu: başlangıçta yeni deneme
+yok, Motion+ satışa açılmıyor).
+
+- **Sunucu ayarı:** `MOTION_PLUS_TRIAL_OFFER` tam olarak `on` değilse
+  `motion-check-membership` her hesaba `motionPlusTrialAvailable: false` döner;
+  `motion-offer-eligibility` App Store'daki Motion+ ürünleri için imzalı ret üretir (imza
+  anahtarı varsa). İkisi de defteri okumaz. Uygulama denemeyi sunucuya sorar.
+- **Mağaza tarafı:** mağazadaki deneme teklifleri panelde yönetilir; bu ayar onları
+  değiştirmez. Panel adımı yayın adımlarındadır.
+- **Kalan veri:** canlı veritabanında silinen hesaptan denemeye dair kayıt kalmaz.
+  Yedekler ve mağazanın kendi kayıtları yukarıdaki satırlarındadır. Silme makbuzu
+  denemeyi bilmez ve bunun için kullanılmaz.
+- **Defter satırının nedeni ve süresi:** alınmış denemenin kaydı, hesap başına tek deneme
+  kuralı ve onaylanmamış hesap temizliğinde koruma (denemesi olan hesap silinmez) içindir;
+  hesabın silinmesiyle biter.
+- **Ostinato bireysel üyeliği** bu defterin dışındadır; denemesi mağaza panelinin ayarıdır.
+- **Teklif açılacaksa önce** dönen kişinin neyle, hangi gerekçeyle ve ne kadar süre
+  tanınacağına karar verilir.
+
+### Yeni satın almadan önce yaş kuralı (O2-046)
+
+**Kapalı teslim edildi.** `MOTION_PURCHASE_AGE_RULE` tam olarak `on` değilse yaş kaydı
+okunmaz ve hiçbir yanıt değişmez. Kural: yaşını beyan etmeyen kişi yeni satın alma
+yapmaz. Veli onayı burada aranmaz; satın almayı mağazanın aile onayı karşılar, bizim
+onayımız ortak hesap verisi içindir ve biri ötekinin yerine geçmez.
+
+- **Ödemeden önce:** kuralı kullanan uygulama `motion-check-membership`e
+  `newPurchase: true` ile sorar; yanıt `allowed`, `age_required` ya da `unavailable`.
+  `allowed` dışında ödeme ekranı açılmaz. Soru mağazaya gitmez, üyelik yanıtını beklemez.
+  Uygulamadaki yaş bandı kuralları (yukarıda) yerinde kalır; bu onlara eklenir.
+- **Ödemeden sonra:** sunucuda kaydı olmayan bir alım, yaş beyanı yokken kendiliğinden
+  hakka çevrilmez (409 `purchase_age_required`) ve Google Play'de onaylanmaz. Alım
+  kaybolmaz: beyandan sonra uygulama yeniden gönderince ya da kişi "Satın almaları geri
+  yükle"ye basınca kabul edilir. Play'de üç gün içinde olmazsa parayı Play iade eder; App Store'da
+  iade mağazadan istenir. Kayıt okunamadıysa ret değil, "yeniden dene" (503) döner.
+- **Dokunulmayanlar:** kaydı olan abonelik (yenilenmesi, App Store'da aynı numarayla
+  yeniden başlaması), "Satın almaları geri yükle", biten alım. Yeniden başlayan abonelikte
+  kural, ödemeden önceki sorudur.
+- **Eski sürümler:** geri yükleme işaretini (`restoreRequested`) göndermeyen sürümün
+  yanıtı kural açıkken de aynıdır ve yaş kaydı okunmaz.
+- **Veri:** yeni kayıt yok. Yalnız beyanın olup olmadığına bakılır; doğum ayı ve yılı
+  okunmaz, mağazaya bir şey gönderilmez.
 
 ### Onaylanmamış hesapların temizliği (O2-054)
 

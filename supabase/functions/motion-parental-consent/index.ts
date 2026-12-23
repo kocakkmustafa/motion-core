@@ -1,5 +1,6 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
 import { consentEmail } from "../_shared/motion_consent_copy.ts";
+import type { NoticeMode } from "../_shared/motion_consent_notice.ts";
 import { deviceConsentEmail } from "../_shared/motion_device_consent_copy.ts";
 import {
   payloadTooLarge,
@@ -23,7 +24,8 @@ import {
 // Parental/guardian consent for a Motion teen account below its country's
 // digital-consent age. Three actions:
 //   request (teen bearer token): mail one approval link to the parent.
-//   view (token): masked request summary for the consent page.
+//   view (token): masked request summary for the consent page (with
+//   MOTION_CONSENT_WITHDRAW also for an approval that can be taken back).
 //   decide (token): approve opens account features. deny: see
 //   keepsRefusedAccount below; by default it still deletes the account.
 // Under-13 device path (no account, no session; VELI-01 / ADR-008):
@@ -79,6 +81,22 @@ function keepsRefusedAccount(): boolean {
 }
 function keepsAfterRefusal(linkToken: string): boolean {
   return keepsRefusedAccount() || linkToken.startsWith(KEPT_LINK);
+}
+
+// O2-057: two more switches, both OFF by default.
+//   MOTION_CONSENT_NOTICE=on: the mail tells the parent who we are, where the
+//   address came from and how long it is kept.
+//   MOTION_CONSENT_WITHDRAW=link: the link of the mail also takes an approval
+//   back. `view` then answers for a link that was approved or withdrawn instead
+//   of calling it used, and the mail says so. The action `withdraw` itself is
+//   not switched. Needs a consent page that knows the two answers, and
+//   migrations 20261222180000 (does the account still need a parent; without
+//   it a decided link answers 503) and 20261222190000 (day of the approval).
+function noticeMode(): NoticeMode {
+  return {
+    notice: Deno.env.get("MOTION_CONSENT_NOTICE") === "on",
+    takeBackByLink: Deno.env.get("MOTION_CONSENT_WITHDRAW") === "link",
+  };
 }
 
 async function digest(value: string): Promise<string> {
@@ -527,10 +545,15 @@ async function handleRequest(
   }
   // Fragment: the token never reaches a web server access log.
   const link = `${env.pageUrl}#token=${linkToken}`;
-  const copy = consentEmail(locale, {
-    link,
-    expiresAt: expiresAt.slice(0, 10),
-  }, keep ? "kept" : "deleted");
+  const copy = consentEmail(
+    locale,
+    {
+      link,
+      expiresAt: expiresAt.slice(0, 10),
+    },
+    keep ? "kept" : "deleted",
+    noticeMode(),
+  );
   if (!(await sendMail(env, parentEmail, copy.subject, copy.text))) {
     // Never delivered: the row goes back to what it was before the request
     // (an earlier pending link stays valid) and the slots return. With no
@@ -591,7 +614,9 @@ async function findByToken(env: Env, linkToken: unknown) {
   if (data) return { admin, hashed, row: data, device: null };
   const { data: device, error: deviceError } = await admin
     .from("motion_device_consents")
-    .select("device_token_digest,status,expires_at,locale,parent_email_digest")
+    .select(
+      "device_token_digest,status,expires_at,locale,parent_email_digest,decided_at,created_at",
+    )
     .eq("link_digest", hashed)
     .maybeSingle();
   if (deviceError) return "unavailable";
@@ -606,9 +631,23 @@ async function handleView(
   if (found === "unavailable") {
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
-  if (!found) return deadLink();
+  if (!found) return viewDecided(env, body.token);
   const { admin, row, device } = found;
   if (device) {
+    if (
+      noticeMode().takeBackByLink &&
+      (device.status === "withdrawn" ||
+        (device.status === "approved" &&
+          // Same 30 day window as motion_consume_device_consent.
+          Date.parse(device.created_at) >= Date.now() - RETENTION_MS))
+    ) {
+      return Response.json({
+        status: device.status,
+        subject: "device",
+        decidedAt: device.decided_at,
+        locale: device.locale,
+      });
+    }
     if (
       device.status !== "pending" || Date.parse(device.expires_at) < Date.now()
     ) {
@@ -637,6 +676,56 @@ async function handleView(
     refusal: keepsAfterRefusal(String(body.token)) ? "kept" : "deleted",
     expiresAt: row.expires_at,
     locale: row.locale,
+  });
+}
+
+// O2-057: true while the account is of an age that needs a parent. After that
+// the link of the mail ends: it must neither show an address of a grown-up nor
+// say "withdrawn" where nothing becomes limited. null: could not be read.
+async function needsParent(
+  admin: Admin,
+  userId: string,
+): Promise<boolean | null> {
+  const { data, error } = await admin.rpc("motion_account_needs_parent", {
+    p_user_id: userId,
+  });
+  return error || typeof data !== "boolean" ? null : data;
+}
+
+// O2-057: an approval removes the link digest, but the same link still manages
+// the account (`manage_digest`) as long as the account needs a parent: the
+// parent can come back and take the approval back. Off: the neutral answer, as
+// for every used link.
+async function viewDecided(env: Env, linkToken: unknown): Promise<Response> {
+  if (
+    !noticeMode().takeBackByLink || typeof linkToken !== "string" ||
+    linkToken.length < 32
+  ) return deadLink();
+  const admin = adminClient(env);
+  const { data, error } = await admin
+    .from("motion_parental_consents")
+    .select("user_id,status,locale,decided_at")
+    .eq("manage_digest", await digest(linkToken))
+    .maybeSingle();
+  if (error) {
+    return Response.json({ error: "server_unavailable" }, { status: 503 });
+  }
+  if (!data || (data.status !== "approved" && data.status !== "withdrawn")) {
+    return deadLink();
+  }
+  const needed = await needsParent(admin, data.user_id);
+  if (needed === null) {
+    return Response.json({ error: "server_unavailable" }, { status: 503 });
+  }
+  if (!needed) return deadLink();
+  const { data: account } = await admin.auth.admin.getUserById(data.user_id);
+  return Response.json({
+    status: data.status,
+    ...(data.status === "approved"
+      ? { teenEmail: maskEmail(account.user?.email ?? "") }
+      : {}),
+    decidedAt: data.decided_at,
+    locale: data.locale,
   });
 }
 
@@ -939,7 +1028,7 @@ async function handleRequestDevice(
   const copy = deviceConsentEmail(locale, {
     link,
     expiresAt: expiresAt.slice(0, 10),
-  });
+  }, noticeMode());
   if (!(await sendMail(env, parentEmail, copy.subject, copy.text))) {
     // Never delivered: drop the claim of this link and return the slots.
     await admin.rpc("motion_device_consent_mail_failed_v2", {
@@ -1038,6 +1127,15 @@ async function withdrawAccount(
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
   if (!data) return null;
+  if (noticeMode().takeBackByLink) {
+    const needed = await needsParent(admin, data.user_id);
+    if (needed === null) {
+      return Response.json({ error: "server_unavailable" }, { status: 503 });
+    }
+    if (!needed) {
+      return Response.json({ error: "invalid_link" }, { status: 404 });
+    }
+  }
   if (data.status === "withdrawn") {
     return Response.json({ status: "withdrawn" });
   }

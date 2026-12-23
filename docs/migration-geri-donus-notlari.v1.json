@@ -187,6 +187,22 @@
    "uygulamalara_etkisi": "Yalnız sunucu. Dört uygulama sürümü denied durumunu tanır; yeni istek yanıtı already_decided eski sürümlerde genel istek hatası olarak görünür."
   },
   {
+   "dosya": "20261222180000_motion_age_table.sql",
+   "ne_degisir": "Ülke rıza yaşı tablosu sürüme bağlanır: '2026-10-21.1' ile yapılan beyan ilk tabloyla (DK 13, tanınmayan ülke 16), her başka sürüm yeni tabloyla (DK 15, tanınmayan ülke 18) değerlendirilir. motion_account_restricted, motion_store_age_declaration ve motion_unconsented_classes beyanın sürümünü kullanır. Yeni motion_account_needs_parent(uuid) yaşın veli isteyip istemediği kuralını tek yerde tutar; kısıt ve veli postasındaki geri alma bağlantısı onu sorar, yalnız sunucu çağırabilir. Onaysız hesap kurallarının parmak izi değiştiği için 30 günlük bekleme baştan başlar.",
+   "geri_alma": "Yeni migration: motion_consent_age(text, text) işlevini create or replace ile düzelt. Eski yaşlara dönülecekse bu işlev her sürüm için motion_consent_age(text) döndürür; beyan satırlarına dokunma. Yeni tabloyu soran bir uygulama sürümü yayındaysa önce onun için karar ver: uygulama sınırlı, sunucu açık der. motion_account_needs_parent işlevini düşürme: motion_account_restricted ona dayanır.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Yalnız işlev tanımları; hiçbir satır değişmez, hiçbir hesap silinmez.",
+   "uygulamalara_etkisi": "Var olan hesaplar ve bugünkü uygulama sürümleri aynı sonucu alır (test: motion_age_consent.sql). Yeni sonuç yalnız '2026-12-22.1' tablosunu soran sürümlerde görülür; migration o sürümden önce uygulanır."
+  },
+  {
+   "dosya": "20261222190000_motion_consent_approved_at.sql",
+   "ne_degisir": "motion_parental_consents tablosuna boş olabilen approved_at sütunu ve onu dolduran tetikleyici eklenir: veli onayını geri alınca onayın günü silinmez, geri almanın günüyle (decided_at) yan yana durur. Uygulama anında onaylı olan satırlara karar günü yazılır. Onaysız hesap kurallarının parmak izi değiştiği için 30 günlük bekleme baştan başlar.",
+   "geri_alma": "Yeni migration: onay ya da ret yazılamıyorsa yalnız motion_consent_keep_approval tetikleyicisini kaldır. Sütunu düşürme: geri alınmış onayların tek kanıtıdır.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Yalnız ekleme; var olan sütun ve satır silinmez. (Sonradan sütunu düşürmek onay günlerini kaybettirir.)",
+   "uygulamalara_etkisi": "Yok: istemciler sütunu okuyamaz, tablo ve yanıt biçimi aynıdır."
+  },
+  {
    "dosya": "20261222200000_motion_counter_retention.sql",
    "ne_degisir": "motion_purge_old_request_counters() işlevini ekler: 28 günden eski mağaza ucu sayaçlarını (motion_edge_rate_limits) siler ve 28 gün önceki ya da daha eski veli isteklerindeki (hesap ve cihaz) günlük istek sayısını 0 yapar. Silinen sayacın günü, daha yeni bir uygulama günü yoksa, motion_account_app_days'e son kullanım günü ('unknown') olarak yazılır; kullanılmayan hesap kuralları o izi okuduğu için hesap erken aday olmaz ('unknown' günü olan hesap silme listesine girmez). Zamanlaması motion_schedule_request_counter_purge() ile kapalı kaydedilir. motion_purge_old_deletion_receipts() 3 yılı artık her oturumda UTC ile sayar. İki işi ve iki zamanlayıcıyı yalnız sahibi çalıştırabilir (service_role yetkisi kalkar).",
    "geri_alma": "Önce zamanlama kapatılır (cron.alter_job, active := false); işler başka hiçbir yerden çağrılmaz. Hatalı işlev yeni migration ile create or replace edilir. Makbuz işinin eski hâli: alter function ... reset timezone ve makbuz işi ile zamanlayıcısı için service_role'e grant execute.",

@@ -8,6 +8,7 @@ export 'src/entitlement_status.dart';
 export 'src/flutter_purchase_adapter.dart';
 export 'src/lesson_access.dart';
 export 'src/motion_trial_gate.dart';
+export 'src/new_purchase_check.dart';
 export 'src/purchase_account_conflict.dart';
 export 'src/purchase_adapter.dart';
 export 'src/purchase_coordinator.dart';

@@ -88,3 +88,8 @@ Aynı yerel yığını, aynı bekçileri (bağlı dizin, sabit portlar, colima s
 
 ## Taban testleri (053/054/083 bunların üstüne kurulur)
 `supabase/functions/tests/local/`: `membership_local_test.ts` (kimliksiz 401, satırsız hesap, mağaza çağrısı sayacı) ve `consent_request_local_test.ts` (veli izni isteği: 1 posta, 1 bekleyen satır). Üretim işleyicileri süreç içinde yerel gerçek yığına karşı koşar; mağaza ana makineleri sayaçlı saplamadır, başka dış ana makine hata verir.
+
+## Şifre için yakın zamanda giriş (O2-060, OST-093)
+`config.toml` içinde `secure_password_change = true`: 24 saatten eski oturumla şifre değişmez, sunucu `reauthentication_needed` döner. Canlı projenin ayrı ayarı vardır; bu dosya onu değiştirmez.
+- `password_change_local_test.ts` (koşucu ve CI): girişten hemen sonra ve sıfırlama bağlantısından şifre değişir.
+- `supabase/tests/secure_password_change_local.py` (CI'da değil, `up` sonrası elle): 23 ve 25 saatlik oturum, yenilenen belirteç, eski şifrenin kalması, bir günden uzun açık kalan sıfırlama formu. Oturumun yaşı API'den değişmediği için `psql` kullanır; yalnız `127.0.0.1:55322` kabul edilir. İz bırakır: ardından `test` koşulacaksa önce `reset` gerekir, yoksa bir SQL dosyası kırmızı olur.

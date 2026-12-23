@@ -84,7 +84,7 @@ class _MotionMembershipPageState extends State<MotionMembershipPage> {
         FlutterPurchaseAdapter(
           appId: _appId,
           currentUserId: () => widget.account.currentUser?.id,
-          // One Motion+ free trial per Motion account (server ledger).
+          // Whether a Motion+ free trial is available is the server's answer.
           trialGate: SupabaseMotionTrialGate(
             supabase: widget.account.supabase,
             appId: _appId,

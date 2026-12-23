@@ -63,6 +63,9 @@ export function useHandlerEnv(env: LocalEnv): void {
   Deno.env.set("SUPABASE_URL", env.apiUrl);
   Deno.env.set("SUPABASE_ANON_KEY", env.anonKey);
   Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", env.serviceKey);
+  // Off by default (O2-051). On here: the tests read from the trial answer
+  // whether every row could be verified.
+  Deno.env.set("MOTION_PLUS_TRIAL_OFFER", "on");
 }
 
 export type Handler = (request: Request) => Promise<Response>;

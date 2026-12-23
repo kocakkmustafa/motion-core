@@ -3,6 +3,8 @@
 // with it (keepsRefusedAccount in motion-parental-consent): `kept` or `deleted`.
 // Unsupported locales fall back to English, like the app catalog.
 
+import { type NoticeMode, withConsentNotice } from "./motion_consent_notice.ts";
+
 type Mail = { subject: string; text: string };
 type Copy = Mail & { refusal: { kept: string; deleted: string } };
 
@@ -150,6 +152,7 @@ export function consentEmail(
   locale: string,
   values: { link: string; expiresAt: string },
   refusal: "kept" | "deleted",
+  mode: NoticeMode = { notice: false, takeBackByLink: false },
 ): Mail {
   const language = locale.split("-")[0].toLowerCase();
   const key = copy[locale]
@@ -171,5 +174,8 @@ export function consentEmail(
       (_, name: "link" | "expiresAt" | "refusal") =>
         name === "refusal" ? chosen.refusal[refusal] : values[name],
     );
-  return { subject: chosen.subject, text: fill(chosen.text) };
+  return {
+    subject: chosen.subject,
+    text: fill(withConsentNotice(chosen.text, key, mode, "account")),
+  };
 }

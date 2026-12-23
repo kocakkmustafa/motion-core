@@ -413,5 +413,27 @@ void main() {
       expect(error, isA<MotionPurchaseRestoreRequired>());
       expect(error, isNot(isA<MotionPurchaseAccountConflict>()));
     });
+
+    // O2-046: a new purchase before the age is stated.
+    for (final (code, status, type) in [
+      ('purchase_age_required', 409, isA<MotionPurchaseAgeRequired>()),
+      ('purchase_age_required', 403, isNot(isA<MotionPurchaseAgeRequired>())),
+    ]) {
+      test('$status $code has its own type only for a 409', () async {
+        final error = await send(
+          _evidence().withRestoreRequested(false),
+          http.Response(
+            jsonEncode({'error': code}),
+            status,
+            headers: {'content-type': 'application/json'},
+          ),
+          [],
+        );
+        expect(error, type);
+        expect(error, isA<FunctionsHttpException>());
+        expect((error! as FunctionsHttpException).status, status);
+        expect(error, isNot(isA<MotionPurchaseAccountConflict>()));
+      });
+    }
   });
 }

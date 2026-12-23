@@ -364,10 +364,11 @@ the paid path, which remains closed for the first release.
 
 The shared account is 13+ in every country. `MotionAgePolicy` maps an ISO
 3166-1 alpha-2 region to its digital-consent age (EU/EEA GDPR Art. 8 values,
-US 13, others in the source table; unknown regions use 16). These are
-engineering defaults pending counsel review, not legal advice; the SQL copy in
-`supabase/migrations/20261021190000_motion_age_consent_retention.sql` must stay
-identical (a package test checks parity).
+US 13, others in the source table; unknown regions use 18). These are
+product decisions, not legal advice. A declaration is judged by the table version
+it was made with; the SQL copy in
+`supabase/migrations/20261222180000_motion_age_table.sql` must stay identical (a
+package test checks parity).
 
 `MotionAccountPage` asks a neutral birth month and year (no preselection, no
 day) before sign-up. Pass the store/device region as `countryCode`. Under 13 no
@@ -480,7 +481,8 @@ Free trial (0.5.0): `StoreProductRef.freeTrialPeriod` is filled only when the
 store offers this account a free trial — on Google Play a free-trial offer
 attached to the base plan (bought through that offer's token), on the App
 Store the StoreKit 2 introductory free trial confirmed by
-`isIntroductoryOfferEligible`. The membership page then shows "N days free,
+`isIntroductoryOfferEligible`. For Motion+ the server must also have the shared
+trial on offer (`MotionTrialGate`). The membership page then shows "N days free,
 then {store price} per month/year" and the trial renewal/cancellation terms;
 without a store trial nothing about a trial is shown. No price or trial length
 is hard-coded.

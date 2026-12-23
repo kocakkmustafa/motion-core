@@ -24,6 +24,26 @@ MotionAgeDeclaration _born(int year, int month, String? country) =>
 MotionAgeBand _band(int year, int month, String? country) =>
     MotionAgePolicy.bandFor(_born(year, month, country), today: _today);
 
+/// The body of the newest definition of a function in the migrations.
+String _newestSql(String signature) {
+  final files =
+      Directory('../../supabase/migrations')
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.sql'))
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
+  final definition = RegExp(
+    'create (?:or replace )?function public\\.$signature'
+    r'.*?\$\$(.*?)\$\$;',
+    dotAll: true,
+  );
+  return [
+    for (final file in files)
+      ...definition.allMatches(file.readAsStringSync()).map((m) => m.group(1)!),
+  ].last;
+}
+
 void main() {
   group('policy', () {
     test('under 13 is blocked everywhere, including the US', () {
@@ -51,10 +71,48 @@ void main() {
       expect(_band(2010, 9, 'DE'), MotionAgeBand.teen);
       expect(_band(2010, 9, 'IN'), MotionAgeBand.parentalConsentRequired);
       expect(_band(2010, 9, 'TR'), MotionAgeBand.parentalConsentRequired);
-      // Unknown region uses the strictest GDPR value (16).
+      // Unknown region: 18 (O3). Denmark 15, Norway 13, Turkey 18 (O1, O2).
       expect(_band(2011, 9, null), MotionAgeBand.parentalConsentRequired);
-      expect(_band(2010, 9, 'ZZ'), MotionAgeBand.teen);
+      expect(_band(2009, 9, 'ZZ'), MotionAgeBand.parentalConsentRequired);
+      expect(_band(2008, 9, 'ZZ'), MotionAgeBand.adult);
+      expect(_band(2012, 9, 'DK'), MotionAgeBand.parentalConsentRequired);
+      expect(_band(2011, 9, 'DK'), MotionAgeBand.teen);
+      expect(_band(2013, 9, 'NO'), MotionAgeBand.teen);
+      expect(_band(2009, 9, 'TR'), MotionAgeBand.parentalConsentRequired);
       expect(_band(2008, 9, 'IN'), MotionAgeBand.adult);
+    });
+
+    test('an account keeps the table it was asked with', () {
+      MotionAgeBand band(int year, String? country, String version) =>
+          MotionAgePolicy.bandFor(
+            MotionAgeDeclaration(
+              birthYear: year,
+              birthMonth: 9,
+              countryCode: country,
+              policyVersion: version,
+            ),
+            today: _today,
+          );
+      const first = MotionAgePolicy.firstVersion;
+      expect(band(2013, 'DK', first), MotionAgeBand.teen);
+      expect(band(2010, null, first), MotionAgeBand.teen);
+      expect(band(2010, 'ZZ', first), MotionAgeBand.teen);
+      expect(band(2011, 'ZZ', first), MotionAgeBand.parentalConsentRequired);
+      for (final version in [MotionAgePolicy.version, 'unknown', '']) {
+        expect(
+          band(2013, 'DK', version),
+          MotionAgeBand.parentalConsentRequired,
+        );
+        expect(
+          band(2010, 'ZZ', version),
+          MotionAgeBand.parentalConsentRequired,
+        );
+      }
+      // Every other country: the two tables agree.
+      for (final MapEntry(:key, :value) in MotionAgePolicy.rules.entries) {
+        if (key == 'DK') continue;
+        expect(MotionAgePolicy.consentAgeFor(key, first), value.consentAge);
+      }
     });
 
     test('teen purchase policy differs only for a consent-pending teen', () {
@@ -130,24 +188,71 @@ void main() {
       }
     });
 
-    test('the SQL consent-age table matches the Dart table exactly', () {
-      final sql = File(
-        '../../supabase/migrations/20261021190000_motion_age_consent_retention.sql',
-      ).readAsStringSync();
-      final pairs = RegExp(r"when '([A-Z]{2})' then (\d+)").allMatches(sql);
-      final fromSql = {
-        for (final match in pairs) match.group(1)!: int.parse(match.group(2)!),
+    // One table, two copies: the newest definition in the migrations and the
+    // Dart table. A changed age on one side only, or a changed table under an
+    // old version, turns this red.
+    test('the SQL consent-age tables match the Dart tables exactly', () {
+      Map<String, int> named(String body) => {
+        for (final m in RegExp(
+          r"when '([A-Z]{2})' then (\d+)",
+        ).allMatches(body))
+          m.group(1)!: int.parse(m.group(2)!),
       };
-      expect(fromSql, {
+      int other(String body) =>
+          int.parse(RegExp(r'else (\d+)\s').firstMatch(body)!.group(1)!);
+
+      final first = _newestSql(r'motion_consent_age\(\s*p_country text\s*\)');
+      expect(named(first).keys.toSet(), MotionAgePolicy.rules.keys.toSet());
+      for (final MapEntry(:key, :value) in named(first).entries) {
+        expect(
+          MotionAgePolicy.consentAgeFor(key, MotionAgePolicy.firstVersion),
+          value,
+          reason: key,
+        );
+      }
+      expect(
+        MotionAgePolicy.consentAgeFor('ZZ', MotionAgePolicy.firstVersion),
+        other(first),
+      );
+
+      final present = _newestSql(
+        r'motion_consent_age\(\s*p_country text,\s*p_policy_version text\s*\)',
+      );
+      expect(named(present), {
         for (final entry in MotionAgePolicy.rules.entries)
           entry.key: entry.value.consentAge,
       });
+      expect(other(present), MotionAgePolicy.defaultRule.consentAge);
+      // The only version that keeps an older table, on both sides.
       expect(
-        RegExp(r'else (\d+)\s+end;').firstMatch(sql)!.group(1),
-        '${MotionAgePolicy.defaultRule.consentAge}',
+        RegExp(
+          r"p_policy_version = '([^']+)'",
+        ).allMatches(present).map((m) => m.group(1)),
+        [MotionAgePolicy.firstVersion],
       );
-      expect(sql, contains('< 13'));
-      expect(sql, contains('< 18'));
+      final band = _newestSql(
+        r'motion_age_band\([^)]*p_policy_version text\s*\)',
+      );
+      expect(band, contains('< ${MotionAgePolicy.minimumAge}\n'));
+      expect(band, contains('< ${MotionAgePolicy.adultAge}\n'));
+    });
+
+    // A changed age without a new version would change accounts that were
+    // asked before. Whoever changes the table changes both lines.
+    test('the table of this version is pinned', () {
+      final table = [
+        for (final entry in MotionAgePolicy.rules.entries)
+          '${entry.key}${entry.value.consentAge}',
+        '*${MotionAgePolicy.defaultRule.consentAge}',
+      ].join(' ');
+      expect(MotionAgePolicy.version, '2026-12-22.1');
+      expect(
+        table,
+        'AT14 BE13 BG14 HR16 CY14 CZ15 DK15 EE13 FI13 FR15 DE16 GR15 HU16 IE16 '
+        'IT14 LV13 LT14 LU16 MT13 NL16 PL16 PT13 RO16 SK16 SI15 ES14 SE13 IS13 '
+        'LI16 NO13 GB13 CH16 US13 CA14 BR16 MX18 AR16 KR14 CN14 JP16 IN18 ID18 '
+        'SA18 AE18 TR18 AU16 *18',
+      );
     });
   });
 
@@ -572,6 +677,273 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    const undeclared = MotionAgeStatus(
+      declaration: null,
+      consent: MotionParentalConsent.none,
+    );
+    const limitedText =
+        'Until you answer, some account features stay closed. You keep what '
+        'you have bought, and practice on this device keeps working.';
+    const decidedText =
+        'Your parent or guardian did not approve this account, or took the '
+        'approval back. The account stays limited; practice on this device '
+        'keeps working.';
+
+    testWidgets(
+      'an undeclared account is limited only where the host says so',
+      (tester) async {
+        for (final limited in [false, true]) {
+          final account = _AgeAccount(userId: 'legacy-a', status: undeclared);
+          await _pump(tester, account, limitUndeclaredAge: limited);
+          await tester.pump();
+          await tester.enterText(_displayName, 'Name');
+          await tester.pump();
+          expect(_saveProfile(tester).onPressed, limited ? isNull : isNotNull);
+          expect(
+            find.text(limitedText),
+            limited ? findsOneWidget : findsNothing,
+          );
+          // The answer ends the limit.
+          await _chooseAge(tester, 1990, 5);
+          account.status = MotionAgeStatus(
+            declaration: _born(1990, 5, 'DE'),
+            consent: MotionParentalConsent.none,
+          );
+          await tester.tap(find.text('Confirm age'));
+          await tester.pumpAndSettle();
+          expect(_saveProfile(tester).onPressed, isNotNull);
+          expect(find.text(limitedText), findsNothing);
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+      },
+    );
+
+    testWidgets('question only: an adult answers and the page is done', (
+      tester,
+    ) async {
+      final account = _AgeAccount(userId: 'legacy-a', status: undeclared);
+      var closed = 0;
+      await _pump(
+        tester,
+        account,
+        limitUndeclaredAge: true,
+        ageQuestionOnly: true,
+        onAgeQuestionClosed: () => closed++,
+      );
+      await tester.pump();
+      expect(find.text(limitedText), findsOneWidget);
+      expect(_displayName, findsNothing);
+      expect(find.text('Sign out'), findsNothing);
+      expect(closed, 0);
+      await _chooseAge(tester, 1990, 5);
+      account.status = MotionAgeStatus(
+        declaration: _born(1990, 5, 'DE'),
+        consent: MotionParentalConsent.none,
+      );
+      await tester.tap(find.text('Confirm age'));
+      await tester.pumpAndSettle();
+      expect(account.declarations, hasLength(1));
+      expect(closed, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('question only: "Not now" writes nothing', (tester) async {
+      final account = _AgeAccount(userId: 'legacy-a', status: undeclared);
+      var closed = 0;
+      await _pump(
+        tester,
+        account,
+        ageQuestionOnly: true,
+        onAgeQuestionClosed: () => closed++,
+      );
+      await tester.pump();
+      await tester.tap(find.text('Not now'));
+      await tester.tap(find.text('Not now'));
+      await tester.pump();
+      expect(closed, 1);
+      expect(account.declarations, isEmpty);
+    });
+
+    testWidgets('question only: waiting for the parent, then approved', (
+      tester,
+    ) async {
+      final account = _AgeAccount(userId: 'legacy-a', status: undeclared);
+      var closed = 0;
+      await _pump(
+        tester,
+        account,
+        ageQuestionOnly: true,
+        onAgeQuestionClosed: () => closed++,
+      );
+      await tester.pump();
+      await _chooseAge(tester, 2012, 9);
+      account.status = MotionAgeStatus(
+        declaration: _born(2012, 9, 'DE'),
+        consent: MotionParentalConsent.pending,
+      );
+      await tester.tap(find.text('Confirm age'));
+      await tester.pumpAndSettle();
+      expect(closed, 0);
+      expect(find.text('Send approval request'), findsOneWidget);
+      account.status = MotionAgeStatus(
+        declaration: _born(2012, 9, 'DE'),
+        consent: MotionParentalConsent.approved,
+      );
+      await tester.tap(find.text('Refresh account'));
+      await tester.pumpAndSettle();
+      expect(closed, 1);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a refresh without a connection keeps the waiting page', (
+      tester,
+    ) async {
+      final account = _AgeAccount(
+        userId: 'teen-a',
+        status: MotionAgeStatus(
+          declaration: _born(2012, 9, 'DE'),
+          consent: MotionParentalConsent.none,
+        ),
+      );
+      await _pump(tester, account);
+      await tester.pump();
+      await tester.enterText(_displayName, 'Teen');
+      account.status = null; // The read fails from here on.
+      await tester.ensureVisible(find.text('Refresh account'));
+      await tester.tap(find.text('Refresh account'));
+      // Closed in every frame: while the read runs and after it failed.
+      for (var i = 0; i < 4; i++) {
+        await tester.pump();
+        expect(find.text('Send approval request'), findsOneWidget);
+        expect(_saveProfile(tester).onPressed, isNull);
+      }
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('question only: a refresh that fails is said, the page stays', (
+      tester,
+    ) async {
+      final account = _AgeAccount(
+        userId: 'teen-a',
+        status: MotionAgeStatus(
+          declaration: _born(2012, 9, 'DE'),
+          consent: MotionParentalConsent.pending,
+        ),
+      );
+      await _pump(tester, account, ageQuestionOnly: true);
+      await tester.pump();
+      account.status = null; // The read fails from here on.
+      await tester.tap(find.text('Refresh account'));
+      await tester.pumpAndSettle();
+      expect(find.text('Send approval request'), findsOneWidget);
+      expect(find.text(_failedText), findsOneWidget);
+    });
+
+    testWidgets('an age the host refuses for an earlier answer is explained', (
+      tester,
+    ) async {
+      final account = _AgeAccount(userId: 'legacy-a', status: undeclared)
+        ..refusal = const MotionAgeAnswerRefused();
+      await _pump(tester, account, ageQuestionOnly: true);
+      await tester.pump();
+      await _chooseAge(tester, 1990, 1);
+      await tester.tap(find.text('Confirm age'));
+      await tester.pumpAndSettle();
+      expect(account.declarations, isEmpty);
+      expect(
+        find.textContaining('An age under 13 was already given'),
+        findsOneWidget,
+      );
+      expect(find.text(_failedText), findsNothing);
+    });
+
+    testWidgets('a refusal or a withdrawal shows no form that can only fail', (
+      tester,
+    ) async {
+      for (final consent in [
+        MotionParentalConsent.denied,
+        MotionParentalConsent.withdrawn,
+      ]) {
+        final account = _AgeAccount(
+          userId: 'teen-a',
+          status: MotionAgeStatus(
+            declaration: _born(2012, 9, 'DE'),
+            consent: consent,
+          ),
+        );
+        await _pump(tester, account);
+        await tester.pump();
+        expect(find.text(decidedText), findsOneWidget);
+        expect(find.text('Send approval request'), findsNothing);
+        await tester.enterText(_displayName, 'Teen');
+        await tester.pump();
+        expect(_saveProfile(tester).onPressed, isNull);
+        expect(find.text('Delete Yula Lab account'), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    });
+
+    testWidgets('a refusal that arrived meanwhile is named, not "failed"', (
+      tester,
+    ) async {
+      final account = _AgeAccount(
+        userId: 'teen-a',
+        status: MotionAgeStatus(
+          declaration: _born(2012, 9, 'DE'),
+          consent: MotionParentalConsent.pending,
+        ),
+      );
+      await _pump(tester, account);
+      await tester.pump();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Parent or guardian email'),
+        'parent@example.invalid',
+      );
+      await tester.tap(find.text('Send approval request'));
+      await tester.pump();
+      account.status = MotionAgeStatus(
+        declaration: _born(2012, 9, 'DE'),
+        consent: MotionParentalConsent.denied,
+      );
+      account.consentReply.single.completeError(
+        const MotionConsentRequestRefused(
+          MotionConsentRequestError.alreadyDecided,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(decidedText), findsOneWidget);
+      expect(find.text('Send approval request'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('a signed-in account under 13 is never led to a second one', (
+      tester,
+    ) async {
+      final account = _AgeAccount(userId: 'legacy-a', status: undeclared);
+      var blocked = 0;
+      var handedOff = 0;
+      await _pump(
+        tester,
+        account,
+        limitUndeclaredAge: true,
+        onAgeBlocked: () => blocked++,
+        onUnderThirteen: () => handedOff++,
+      );
+      await tester.pump();
+      await _chooseAge(tester, 2015, 1);
+      await tester.tap(find.text('Confirm age'));
+      await tester.pump();
+      expect(handedOff, 0);
+      expect(blocked, 1);
+      expect(account.declarations, isEmpty);
+      expect(
+        find.textContaining('This account stays limited;'),
+        findsOneWidget,
+      );
+      expect(find.text('Delete Yula Lab account'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('deletion dialog explains other apps and offline devices', (
       tester,
     ) async {
@@ -604,6 +976,10 @@ Future<void> _pump(
   String? countryCode = 'DE',
   Future<String?> Function()? storefront,
   Future<MotionStoreAgeSignal?> Function()? storeAge,
+  bool limitUndeclaredAge = false,
+  bool ageQuestionOnly = false,
+  VoidCallback? onAgeQuestionClosed,
+  VoidCallback? onUnderThirteen,
 }) async {
   tester.view.physicalSize = const Size(1200, 2400);
   tester.view.devicePixelRatio = 1;
@@ -625,6 +1001,11 @@ Future<void> _pump(
         ageBlocked: ageBlocked,
         onAgeBlocked: onAgeBlocked,
         clearLocalData: (_) async {},
+        limitUndeclaredAge: limitUndeclaredAge,
+        ageQuestionOnly: ageQuestionOnly,
+        onAgeQuestionClosed: onAgeQuestionClosed,
+        underThirteenConsentEnabled: onUnderThirteen != null,
+        onUnderThirteen: onUnderThirteen,
       ),
     ),
   );
@@ -665,6 +1046,7 @@ class _AgeAccount implements MotionAccountClient {
   final _changes = StreamController<AuthState>.broadcast(sync: true);
   final String? _userId;
   MotionAgeStatus? status;
+  Exception? refusal;
   final signUps = <MotionAgeDeclaration>[];
   final declarations = <MotionAgeDeclaration>[];
   final consentRequests = <(String, String)>[];
@@ -715,6 +1097,7 @@ class _AgeAccount implements MotionAccountClient {
   Future<MotionAgeBand> recordAgeDeclaration(
     MotionAgeDeclaration declaration,
   ) async {
+    if (refusal case final refused?) throw refused;
     declarations.add(declaration);
     return MotionAgeBand.adult;
   }
@@ -755,6 +1138,10 @@ class _Auth implements GoTrueClient {
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
+
+final _failedText = MotionAccountLocalizations(
+  const Locale('en'),
+).text(MotionAccountString.requestFailed);
 
 const _blockedText =
     "Sorry, you can't create a Yula Lab account. Yula Lab accounts are for "

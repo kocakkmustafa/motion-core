@@ -91,6 +91,10 @@ function reset() {
 Deno.env.set("SUPABASE_URL", "http://127.0.0.1:54321");
 Deno.env.set("SUPABASE_ANON_KEY", "fixture-public");
 Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", "fixture-server");
+// The shared trial is off by default (O2-051, entitlement_owner_contract_test);
+// here it is on, so that the per-account rule stays covered and an unverified
+// row still shows in `motionPlusTrialAvailable`.
+Deno.env.set("MOTION_PLUS_TRIAL_OFFER", "on");
 Deno.env.set(
   "MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT",
   await fixtureGoogleServiceAccount(),
