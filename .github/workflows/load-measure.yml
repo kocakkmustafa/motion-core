@@ -1,0 +1,49 @@
+name: load-measure
+
+# MEASUREMENT ONLY, never merged (O2-102): the load run on the disposable local
+# stack of a hosted runner, because the shared Mac is seldom calm enough. No secret,
+# no remote project, made-up accounts only. The report is in the log.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  load:
+    name: load ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "short", args: "--short" }
+          - { name: "short, slow function (red on purpose)", args: "--short --slow-ms 1500" }
+          - { name: "full", args: "" }
+    env:
+      LOCAL_SUITE_DOCKER_SOCK: /var/run/docker.sock
+      ARGS: ${{ matrix.args }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Supabase CLI 2.117.0, SHA-256 checked
+        run: |
+          curl -sSfL -o supabase.tar.gz https://github.com/supabase/cli/releases/download/v2.117.0/supabase_2.117.0_linux_amd64.tar.gz
+          echo "69c05f85b9e47ee706d30f1a6ca8a526b4e337bfd12c7ef1ef522d24e7280d24  supabase.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf supabase.tar.gz -C "$RUNNER_TEMP/bin" supabase
+          rm supabase.tar.gz
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Load run
+        run: |
+          python3 --version; nproc; free -m
+          # shellcheck disable=SC2086
+          python3 -B tools/load_run/load_run.py local $ARGS --out-dir "$RUNNER_TEMP/load"
+
+      - name: Report
+        if: always()
+        run: cat "$RUNNER_TEMP/load/report.md"
