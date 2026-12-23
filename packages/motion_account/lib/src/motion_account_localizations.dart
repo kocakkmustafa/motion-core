@@ -116,6 +116,13 @@ enum MotionAccountString {
   trialRenewTerms,
   ageStoreMismatch,
   storeFamilyControlsNote,
+
+  // Appended (O2-057): existing indexes stay stable.
+  ageLimitedUntilAnswer,
+  ageBlockedAccount,
+  consentDecided,
+  answerLater,
+  ageAnswerKept,
 }
 
 /// Fourteen-locale account copy. Existing hosts may keep their locale resolver;
@@ -2219,5 +2226,94 @@ const _messages = <MotionAccountString, _Translations>{
     pl: "Zakupy osób poniżej 18 lat podlegają kontroli rodzicielskiej lub rodzinnej sklepu, która może wymagać zgody rodzica. Funkcje konta otwierają się po zgodzie rodzica.",
     hi: "18 वर्ष से कम उम्र के उपयोगकर्ताओं की खरीदारी स्टोर के परिवार या अभिभावक नियंत्रणों के अधीन है, जो अभिभावक की स्वीकृति माँग सकते हैं। खाते की सुविधाएँ अभिभावक की स्वीकृति के बाद खुलती हैं।",
     zhHans: "18 岁以下用户的购买受商店家庭或家长控制约束，商店可能会要求家长批准。账户功能在家长批准后开放。",
+  ),
+  MotionAccountString.ageLimitedUntilAnswer: _Translations(
+    tr: "Yanıtlayana kadar bazı hesap özellikleri kapalı kalır. Satın aldıkların sende kalır, bu cihazdaki pratik çalışmaya devam eder.",
+    en: "Until you answer, some account features stay closed. You keep what you have bought, and practice on this device keeps working.",
+    es419:
+        "Hasta que respondas, algunas funciones de la cuenta seguirán cerradas. Conservas lo que compraste y la práctica en este dispositivo sigue funcionando.",
+    ptBR:
+        "Até você responder, alguns recursos da conta ficam fechados. Você mantém o que comprou, e a prática neste dispositivo continua funcionando.",
+    de: "Bis du antwortest, bleiben einige Kontofunktionen geschlossen. Was du gekauft hast, behältst du, und das Üben auf diesem Gerät funktioniert weiter.",
+    fr: "Tant que tu n’as pas répondu, certaines fonctions du compte restent fermées. Tu gardes ce que tu as acheté, et l’entraînement sur cet appareil continue de fonctionner.",
+    ja: "回答するまで、一部のアカウント機能は利用できません。購入したものはそのまま使え、この端末での練習も続けられます。",
+    ar: "تبقى بعض ميزات الحساب مغلقة إلى أن تجيب. تحتفظ بما اشتريته، ويظل التمرين على هذا الجهاز متاحًا.",
+    it: "Finché non rispondi, alcune funzioni dell'account restano chiuse. Conservi ciò che hai acquistato e gli esercizi su questo dispositivo continuano a funzionare.",
+    ko: "답하기 전까지 일부 계정 기능은 닫혀 있습니다. 구매한 항목은 그대로 유지되며, 이 기기에서의 연습은 계속 이용할 수 있습니다.",
+    id: "Sampai kamu menjawab, beberapa fitur akun tetap ditutup. Yang sudah kamu beli tetap milikmu, dan latihan di perangkat ini tetap berjalan.",
+    pl: "Dopóki nie odpowiesz, niektóre funkcje konta pozostają zamknięte. Zachowujesz to, co masz kupione, a ćwiczenia na tym urządzeniu nadal działają.",
+    hi: "जब तक आप जवाब नहीं देते, खाते की कुछ सुविधाएँ बंद रहेंगी। आपने जो खरीदा है वह आपके पास रहेगा और इस डिवाइस पर अभ्यास चलता रहेगा।",
+    zhHans: "在你回答之前，部分账户功能将保持关闭。你已购买的内容会保留，此设备上的练习不受影响。",
+  ),
+  MotionAccountString.ageBlockedAccount: _Translations(
+    tr: "Yula Lab hesapları 13 yaş ve üzeri içindir. Bu hesap sınırlı kalır; bu cihazdaki pratik çalışmaya devam eder. Hesabı hesap sayfasından silebilirsin.",
+    en: "Yula Lab accounts are for people 13 and older. This account stays limited; practice on this device keeps working. You can delete the account on the account page.",
+    es419:
+        "Las cuentas de Yula Lab son para personas de 13 años o más. Esta cuenta seguirá limitada; la práctica en este dispositivo sigue funcionando. Puedes eliminar la cuenta en la página de la cuenta.",
+    ptBR:
+        "As contas Yula Lab são para pessoas com 13 anos ou mais. Esta conta continua limitada; a prática neste dispositivo continua funcionando. Você pode excluir a conta na página da conta.",
+    de: "Yula Lab-Konten gibt es ab 13 Jahren. Dieses Konto bleibt eingeschränkt; das Üben auf diesem Gerät funktioniert weiter. Du kannst das Konto auf der Kontoseite löschen.",
+    fr: "Les comptes Yula Lab sont réservés aux personnes de 13 ans et plus. Ce compte reste limité ; l’entraînement sur cet appareil continue de fonctionner. Tu peux supprimer le compte sur la page du compte.",
+    ja: "Yula Labアカウントは13歳以上の方が対象です。このアカウントは制限されたままですが、この端末での練習は続けられます。アカウントはアカウントページで削除できます。",
+    ar: "حسابات Yula Lab مخصّصة لمن تبلغ أعمارهم 13 عامًا فأكثر. يبقى هذا الحساب محدودًا، ويظل التمرين على هذا الجهاز متاحًا. يمكنك حذف الحساب من صفحة الحساب.",
+    it: "Gli account Yula Lab sono per chi ha almeno 13 anni. Questo account resta limitato; gli esercizi su questo dispositivo continuano a funzionare. Puoi eliminare l'account nella pagina dell'account.",
+    ko: "Yula Lab 계정은 만 13세 이상만 이용할 수 있습니다. 이 계정은 계속 제한되지만, 이 기기에서의 연습은 계속 이용할 수 있습니다. 계정은 계정 페이지에서 삭제할 수 있습니다.",
+    id: "Akun Yula Lab untuk orang berusia 13 tahun ke atas. Akun ini tetap dibatasi; latihan di perangkat ini tetap berjalan. Kamu dapat menghapus akun di halaman akun.",
+    pl: "Konta Yula Lab są dla osób w wieku 13 lat i starszych. To konto pozostaje ograniczone; ćwiczenia na tym urządzeniu nadal działają. Konto możesz usunąć na stronie konta.",
+    hi: "Yula Lab खाते 13 वर्ष या उससे अधिक उम्र के लोगों के लिए हैं। यह खाता सीमित रहेगा; इस डिवाइस पर अभ्यास चलता रहेगा। आप खाता पेज पर खाता हटा सकते हैं।",
+    zhHans: "Yula Lab 账户仅面向 13 岁及以上用户。此账户将继续受限；此设备上的练习不受影响。你可以在账户页面删除账户。",
+  ),
+  MotionAccountString.consentDecided: _Translations(
+    tr: "Ebeveynin ya da vasin bu hesap için onay vermedi veya onayını geri aldı. Hesap sınırlı kalır; bu cihazdaki pratik çalışmaya devam eder.",
+    en: "Your parent or guardian did not approve this account, or took the approval back. The account stays limited; practice on this device keeps working.",
+    es419:
+        "Tu madre, padre o tutor no aprobó esta cuenta o retiró la aprobación. La cuenta seguirá limitada; la práctica en este dispositivo sigue funcionando.",
+    ptBR:
+        "Seu responsável não aprovou esta conta ou retirou a aprovação. A conta continua limitada; a prática neste dispositivo continua funcionando.",
+    de: "Deine Eltern oder Erziehungsberechtigten haben diesem Konto nicht zugestimmt oder die Zustimmung zurückgenommen. Das Konto bleibt eingeschränkt; das Üben auf diesem Gerät funktioniert weiter.",
+    fr: "Ton parent ou tuteur n’a pas approuvé ce compte ou a retiré son accord. Le compte reste limité ; l’entraînement sur cet appareil continue de fonctionner.",
+    ja: "保護者の方がこのアカウントを承認しなかったか、承認を取り消しました。アカウントは制限されたままですが、この端末での練習は続けられます。",
+    ar: "لم يوافق وليّ أمرك أو الوصي على هذا الحساب، أو سحب موافقته. يبقى الحساب محدودًا، ويظل التمرين على هذا الجهاز متاحًا.",
+    it: "Il tuo genitore o tutore non ha approvato questo account o ha ritirato l'approvazione. L'account resta limitato; gli esercizi su questo dispositivo continuano a funzionare.",
+    ko: "보호자가 이 계정을 승인하지 않았거나 승인을 철회했습니다. 계정은 계속 제한되지만, 이 기기에서의 연습은 계속 이용할 수 있습니다.",
+    id: "Orang tua atau walimu tidak menyetujui akun ini atau menarik persetujuannya. Akun tetap dibatasi; latihan di perangkat ini tetap berjalan.",
+    pl: "Rodzic lub opiekun nie zatwierdził tego konta albo wycofał zgodę. Konto pozostaje ograniczone; ćwiczenia na tym urządzeniu nadal działają.",
+    hi: "आपके माता-पिता या अभिभावक ने इस खाते को स्वीकृति नहीं दी या स्वीकृति वापस ले ली। खाता सीमित रहेगा; इस डिवाइस पर अभ्यास चलता रहेगा।",
+    zhHans: "你的家长或监护人未批准此账户，或已撤回批准。账户将继续受限；此设备上的练习不受影响。",
+  ),
+  MotionAccountString.answerLater: _Translations(
+    tr: "Şimdi değil",
+    en: "Not now",
+    es419: "Ahora no",
+    ptBR: "Agora não",
+    de: "Nicht jetzt",
+    fr: "Pas maintenant",
+    ja: "あとで",
+    ar: "ليس الآن",
+    it: "Non ora",
+    ko: "나중에",
+    id: "Nanti saja",
+    pl: "Nie teraz",
+    hi: "अभी नहीं",
+    zhHans: "暂时不要",
+  ),
+  MotionAccountString.ageAnswerKept: _Translations(
+    tr: "Bu cihazda daha önce 13 yaşından küçük olduğu belirtildi; bu yüzden burada başka bir yaş kabul edilmez. Sen başka biriysen support@yulalab.com adresine yaz.",
+    en: "An age under 13 was already given on this device, so no other age is accepted here. If you are someone else, write to support@yulalab.com.",
+    es419:
+        "En este dispositivo ya se indicó una edad menor de 13 años, así que aquí no se acepta otra edad. Si eres otra persona, escribe a support@yulalab.com.",
+    ptBR:
+        "Neste dispositivo já foi informada uma idade abaixo de 13 anos, por isso nenhuma outra idade é aceita aqui. Se você é outra pessoa, escreva para support@yulalab.com.",
+    de: "Auf diesem Gerät wurde bereits ein Alter unter 13 angegeben, deshalb wird hier kein anderes Alter angenommen. Wenn du jemand anderes bist, schreib an support@yulalab.com.",
+    fr: "Un âge inférieur à 13 ans a déjà été indiqué sur cet appareil ; aucun autre âge n’est donc accepté ici. Si tu es une autre personne, écris à support@yulalab.com.",
+    ja: "この端末ではすでに13歳未満と回答されているため、ここでは別の年齢を受け付けられません。別の方の場合は、support@yulalab.com までご連絡ください。",
+    ar: "سبق أن ذُكر على هذا الجهاز عمر أقل من 13 عامًا، لذلك لا يُقبل هنا أي عمر آخر. إذا كنت شخصًا آخر، فاكتب إلى support@yulalab.com.",
+    it: "Su questo dispositivo è già stata indicata un'età inferiore a 13 anni, quindi qui non viene accettata un'altra età. Se sei un'altra persona, scrivi a support@yulalab.com.",
+    ko: "이 기기에서 이미 만 13세 미만이라고 답했으므로 여기서는 다른 나이를 입력할 수 없습니다. 다른 사용자라면 support@yulalab.com으로 메일을 보내 주세요.",
+    id: "Usia di bawah 13 tahun sudah pernah diisi di perangkat ini, jadi usia lain tidak diterima di sini. Jika kamu orang lain, tulis ke support@yulalab.com.",
+    pl: "Na tym urządzeniu podano już wiek poniżej 13 lat, dlatego inny wiek nie jest tu przyjmowany. Jeśli jesteś inną osobą, napisz na support@yulalab.com.",
+    hi: "इस डिवाइस पर पहले ही 13 वर्ष से कम उम्र बताई जा चुकी है, इसलिए यहाँ कोई दूसरी उम्र स्वीकार नहीं की जाती। अगर आप कोई और हैं, तो support@yulalab.com पर लिखें।",
+    zhHans:
+        "此设备上已填写过未满 13 岁的年龄，因此这里不接受其他年龄。如果你是其他人，请写信至 support@yulalab.com。",
   ),
 };

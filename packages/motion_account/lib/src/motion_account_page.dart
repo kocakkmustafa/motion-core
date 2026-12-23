@@ -47,6 +47,9 @@ class MotionAccountPage extends StatefulWidget {
     this.onUnderThirteen,
     this.clock = DateTime.now,
     this.teenPurchasePolicy = MotionTeenPurchasePolicy.parentalConsentRequired,
+    this.limitUndeclaredAge = false,
+    this.ageQuestionOnly = false,
+    this.onAgeQuestionClosed,
   });
 
   final MotionAccountClient account;
@@ -102,6 +105,23 @@ class MotionAccountPage extends StatefulWidget {
   /// consent-gated under either [MotionTeenPurchasePolicy].
   final MotionTeenPurchasePolicy teenPurchasePolicy;
 
+  /// Opt-in (default false = as before). When true a signed-in account that
+  /// never stated an age stays limited on this page until it answers: the
+  /// shared profile cannot be saved, and the page says what stays closed.
+  /// Nothing is refused by the server for it, so a host on an older version
+  /// sees no difference.
+  final bool limitUndeclaredAge;
+
+  /// Opt-in (default false = the whole account page). When true the page of a
+  /// signed-in account shows only the age question and, when the answer needs
+  /// it, the request to the parent. The host opens it for an account without
+  /// a stated age and removes it in [onAgeQuestionClosed].
+  final bool ageQuestionOnly;
+
+  /// Called once with [ageQuestionOnly]: the age is stated and nothing more is
+  /// needed, or the person chose "Not now".
+  final VoidCallback? onAgeQuestionClosed;
+
   @override
   State<MotionAccountPage> createState() => _MotionAccountPageState();
 }
@@ -144,6 +164,9 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
   // Loaded per owner; null while unknown (the server still enforces RLS).
   MotionAgeStatus? _ageStatus;
   int _ageStatusGeneration = 0;
+  bool _ageStatusFailed = false;
+  String? _ageStatusUserId;
+  bool _ageQuestionClosed = false;
 
   bool get _canSaveProfile => _displayNameEdited || _profileReadSucceeded;
   // ignore: deprecated_member_use_from_same_package
@@ -313,12 +336,28 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
       ) ??
       false;
 
+  bool get _undeclaredLimited =>
+      widget.limitUndeclaredAge && _ageStatus?.declared == false;
+
+  void _closeAgeQuestion() {
+    if (!widget.ageQuestionOnly || _ageQuestionClosed) return;
+    _ageQuestionClosed = true;
+    widget.onAgeQuestionClosed?.call();
+  }
+
   /// Owner-scoped status read. Failure shows nothing extra: the server's RLS
   /// still closes restricted writes, and no unobserved state is invented.
-  Future<void> _loadAgeStatus() async {
+  ///
+  /// [keepShown] is for a refresh by hand: what the page shows stays until the
+  /// new answer is here, and stays when the read fails. Otherwise a tap without
+  /// a connection would take a waiting child's form away. The failed read is
+  /// said. Another account always starts from nothing.
+  Future<void> _loadAgeStatus({bool keepShown = false}) async {
     final generation = ++_ageStatusGeneration;
     final userId = widget.account.currentUser?.id;
-    _ageStatus = null;
+    if (!keepShown || _ageStatusUserId != userId) _ageStatus = null;
+    _ageStatusUserId = userId;
+    _ageStatusFailed = false;
     if (userId == null) return;
     try {
       final status = await Future<MotionAgeStatus>.sync(
@@ -330,22 +369,34 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
         return;
       }
       setState(() => _ageStatus = status);
+      if (status.declared && !_restricted) _closeAgeQuestion();
     } catch (_) {
       // Unknown status: keep the page usable; enforcement is server-side.
+      if (mounted && generation == _ageStatusGeneration) {
+        setState(() {
+          _ageStatusFailed = _ageStatus == null;
+          if (!_ageStatusFailed) _message = MotionAccountString.requestFailed;
+        });
+      }
     }
   }
 
   /// Under 13: the permanent block (flag off, today's behavior) or, with
   /// [MotionAccountPage.underThirteenConsentEnabled], a hand-off to the host.
+  /// The hand-off makes a new account after the parent's approval, so a
+  /// signed-in account never takes it: it would end in a second account.
   void _blockAge() {
     final handOff = widget.onUnderThirteen;
-    if (widget.underThirteenConsentEnabled && handOff != null) {
+    final signedIn = widget.account.currentUser != null;
+    if (widget.underThirteenConsentEnabled && handOff != null && !signedIn) {
       handOff();
       return;
     }
     // Flag off, or no host hand-off: stay closed (safe; no account is made).
     _ageBlocked = true;
-    _message = MotionAccountString.ageBlocked;
+    _message = signedIn
+        ? MotionAccountString.ageBlockedAccount
+        : MotionAccountString.ageBlocked;
     widget.onAgeBlocked?.call();
   }
 
@@ -404,9 +455,10 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
           MotionConsentRequestError.parentEmailIsTeen =>
             MotionAccountString.consentEmailInvalid,
           MotionConsentRequestError.mailUnavailable ||
-          MotionConsentRequestError.invalidDeviceToken ||
-          MotionConsentRequestError.alreadyDecided =>
+          MotionConsentRequestError.invalidDeviceToken =>
             MotionAccountString.requestFailed,
+          MotionConsentRequestError.alreadyDecided =>
+            MotionAccountString.consentDecided,
           MotionConsentRequestError.notRequired ||
           MotionConsentRequestError.alreadyApproved => null,
         };
@@ -596,9 +648,11 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
         return;
       }
       setState(() {
-        _message = error is MotionLocalCleanupPending
-            ? MotionAccountString.cleanupPending
-            : MotionAccountString.requestFailed;
+        _message = switch (error) {
+          MotionLocalCleanupPending() => MotionAccountString.cleanupPending,
+          MotionAgeAnswerRefused() => MotionAccountString.ageAnswerKept,
+          _ => MotionAccountString.requestFailed,
+        };
       });
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -829,6 +883,8 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
               _recoveryForm()
             else if (user == null)
               _signInForm()
+            else if (widget.ageQuestionOnly)
+              _ageQuestion()
             else
               _profile(user),
             const SizedBox(height: 16),
@@ -1012,6 +1068,16 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
     if (!status.declared) {
       return [
         Text(_text(MotionAccountString.ageUndeclared)),
+        if (widget.limitUndeclaredAge) ...[
+          const SizedBox(height: 8),
+          Text(_text(MotionAccountString.ageLimitedUntilAnswer)),
+        ],
+        // A block kept from an earlier start says why the fields are closed.
+        if (_ageBlocked &&
+            _message != MotionAccountString.ageBlockedAccount) ...[
+          const SizedBox(height: 8),
+          Text(_text(MotionAccountString.ageBlockedAccount)),
+        ],
         ..._ageFields(),
         FilledButton.tonal(
           onPressed: _isBusy || _ageBlocked ? null : _confirmDeclaredAge,
@@ -1021,6 +1087,20 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
       ];
     }
     if (!_restricted) return const [];
+    // A refusal and a withdrawal are the parent's word: this page offers no
+    // new request. The server may still accept one while a refusal waits for
+    // its clean-up; that way is not offered here.
+    if (status.consent == MotionParentalConsent.denied ||
+        status.consent == MotionParentalConsent.withdrawn) {
+      return [
+        if (_message != MotionAccountString.consentDecided)
+          Semantics(
+            liveRegion: true,
+            child: Text(_text(MotionAccountString.consentDecided)),
+          ),
+        const SizedBox(height: 16),
+      ];
+    }
     return [
       Semantics(
         liveRegion: true,
@@ -1045,6 +1125,33 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
       ),
       const SizedBox(height: 16),
     ];
+  }
+
+  Widget _ageQuestion() => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      if (_ageStatus == null && !_ageStatusFailed)
+        const LinearProgressIndicator(),
+      if (_ageStatusFailed) Text(_text(MotionAccountString.requestFailed)),
+      ..._ageSection(),
+      if (_ageStatusFailed || (_ageStatus?.declared ?? false))
+        TextButton(
+          onPressed: _isBusy ? null : _refreshAccount,
+          child: Text(_text(MotionAccountString.refreshAccount)),
+        ),
+      TextButton(
+        key: const ValueKey('motion-age-later'),
+        onPressed: _isBusy ? null : _closeAgeQuestion,
+        child: Text(_text(MotionAccountString.answerLater)),
+      ),
+    ],
+  );
+
+  /// Also reads the parent's answer again: an approval opens the account here
+  /// without leaving the page.
+  Future<void> _refreshAccount() async {
+    await _run(() async => widget.onRetryIdentity?.call());
+    if (mounted) await _loadAgeStatus(keepShown: true);
   }
 
   Widget _profile(User user) => Column(
@@ -1083,7 +1190,10 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
       ],
       FilledButton.tonal(
         // A consent-pending account cannot write the shared profile (RLS).
-        onPressed: _isBusy || !_canSaveProfile || _restricted
+        // With [MotionAccountPage.limitUndeclaredAge] neither can one without
+        // a stated age.
+        onPressed:
+            _isBusy || !_canSaveProfile || _restricted || _undeclaredLimited
             ? null
             : () => _saveDisplayName(user.id),
         child: Text(_text(MotionAccountString.saveProfile)),
@@ -1108,11 +1218,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
           child: Text(_text(MotionAccountString.membershipOptions)),
         ),
       TextButton(
-        onPressed: _isBusy
-            ? null
-            : () => _run(() async {
-                await widget.onRetryIdentity?.call();
-              }),
+        onPressed: _isBusy ? null : _refreshAccount,
         child: Text(
           _sells
               ? _text(MotionAccountString.refreshAccountAndMembership)

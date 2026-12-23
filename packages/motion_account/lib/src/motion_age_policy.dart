@@ -1,8 +1,11 @@
 /// Country-based age rules for the shared Motion account (13+ product).
 ///
-/// Engineering defaults for the first release, NOT legal advice. Every value
-/// below needs counsel review before a store submission; [MotionAgePolicy.version]
-/// is stored with each declaration so a later table change can be re-applied.
+/// Not legal advice. Denmark, Norway, Turkey and the unknown country follow
+/// the accepted legal answers (founder's word 2026-12-22, O1 to O3).
+/// [MotionAgePolicy.version] is stored with each declaration, and a declaration
+/// is always judged by the table it was made with
+/// ([MotionAgePolicy.consentAgeFor]). A changed age is therefore a new version
+/// here plus a new migration for the server copy; older tables stay.
 ///
 /// - Nobody under [MotionAgePolicy.minimumAge] (13) gets a Motion account in
 ///   any country (US COPPA and the product's 13+ audience decision).
@@ -110,14 +113,17 @@ class MotionAgeDeclaration {
 class MotionAgePolicy {
   const MotionAgePolicy._();
 
-  static const version = '2026-10-21.1';
+  static const version = '2026-12-22.1';
+
+  /// The first table. Every declaration made before [version] carries it.
+  static const firstVersion = '2026-10-21.1';
   static const minimumAge = 13;
   static const adultAge = 18;
 
-  /// Unknown or unlisted region: the strictest GDPR Art. 8 value.
+  /// Unknown or unlisted region: the age of majority, the strictest value.
   static const defaultRule = MotionAgeRule(
-    16,
-    'Unknown/unlisted region: strictest GDPR Art. 8 age as a safe default',
+    18,
+    'Unknown/unlisted region: age of majority as a safe default',
   );
 
   /// Reviewed entries. EU/EEA values follow each member state's GDPR Art. 8
@@ -130,7 +136,7 @@ class MotionAgePolicy {
     'HR': MotionAgeRule(16, 'GDPR Art. 8 / HR'),
     'CY': MotionAgeRule(14, 'GDPR Art. 8 / CY'),
     'CZ': MotionAgeRule(15, 'GDPR Art. 8 / CZ'),
-    'DK': MotionAgeRule(13, 'GDPR Art. 8 / DK'),
+    'DK': MotionAgeRule(15, 'GDPR Art. 8 / DK'),
     'EE': MotionAgeRule(13, 'GDPR Art. 8 / EE'),
     'FI': MotionAgeRule(13, 'GDPR Art. 8 / FI'),
     'FR': MotionAgeRule(15, 'GDPR Art. 8 / FR'),
@@ -175,8 +181,27 @@ class MotionAgePolicy {
     'AU': MotionAgeRule(16, 'Children\'s Online Privacy Code pending'),
   };
 
+  /// The rule of the present table ([version]).
   static MotionAgeRule ruleFor(String? countryCode) =>
       rules[countryCode?.toUpperCase()] ?? defaultRule;
+
+  /// What the first table ([firstVersion]) said where it differs from [rules].
+  static const _firstConsentAges = <String, int>{'DK': 13};
+  static const _firstDefaultConsentAge = 16;
+
+  /// The consent age by the table a declaration was made with, so an account
+  /// keeps the result it was asked under. A version that is not known here
+  /// gets the present table. The server decides the same way
+  /// (`motion_consent_age(country, version)`).
+  static int consentAgeFor(String? countryCode, String policyVersion) {
+    final country = countryCode?.toUpperCase();
+    final present = rules[country];
+    if (policyVersion != firstVersion) {
+      return (present ?? defaultRule).consentAge;
+    }
+    if (present == null) return _firstDefaultConsentAge;
+    return _firstConsentAges[country] ?? present.consentAge;
+  }
 
   /// Age in whole years with only a birth month. The birthday is treated as
   /// not yet reached during the birth month, so age is never overstated.
@@ -197,7 +222,8 @@ class MotionAgePolicy {
           ? MotionAgeBand.underThirteenConsentRequired
           : MotionAgeBand.blocked;
     }
-    if (age < ruleFor(declaration.countryCode).consentAge) {
+    if (age <
+        consentAgeFor(declaration.countryCode, declaration.policyVersion)) {
       return MotionAgeBand.parentalConsentRequired;
     }
     if (age < adultAge) return MotionAgeBand.teen;

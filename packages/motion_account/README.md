@@ -364,10 +364,11 @@ the paid path, which remains closed for the first release.
 
 The shared account is 13+ in every country. `MotionAgePolicy` maps an ISO
 3166-1 alpha-2 region to its digital-consent age (EU/EEA GDPR Art. 8 values,
-US 13, others in the source table; unknown regions use 16). These are
-engineering defaults pending counsel review, not legal advice; the SQL copy in
-`supabase/migrations/20261021190000_motion_age_consent_retention.sql` must stay
-identical (a package test checks parity).
+US 13, others in the source table; unknown regions use 18). These are
+product decisions, not legal advice. A declaration is judged by the table version
+it was made with; the SQL copy in
+`supabase/migrations/20261222180000_motion_age_table.sql` must stay identical (a
+package test checks parity).
 
 `MotionAccountPage` asks a neutral birth month and year (no preselection, no
 day) before sign-up. Pass the store/device region as `countryCode`. Under 13 no

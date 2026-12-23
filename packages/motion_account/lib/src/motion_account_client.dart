@@ -397,6 +397,14 @@ class MotionLocalCleanupPending implements Exception {
   const MotionLocalCleanupPending();
 }
 
+/// A host that wraps the client throws this from `signUpWithAge` or
+/// `recordAgeDeclaration` when "under 13" was answered on this device before
+/// (O2-057), and for no other reason: the page says exactly that. Nothing was
+/// sent.
+class MotionAgeAnswerRefused implements Exception {
+  const MotionAgeAnswerRefused();
+}
+
 /// A thin client around Supabase Auth and the RLS-protected Motion tables.
 ///
 /// Initialize Supabase once in the host app with the same Motion project URL

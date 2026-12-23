@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (O2-057)
+
+New ages for Denmark and for unknown or unlisted countries; additive options for accounts that never stated an age. No existing signature changes.
+
+- `MotionAgePolicy.version` is `2026-12-22.1`: Denmark 15 (was 13), unknown or unlisted country 18 (was 16). All other ages are unchanged.
+- An age is judged by the table it was stated with: `MotionAgePolicy.consentAgeFor(country, policyVersion)`. Declarations with `2026-10-21.1` keep their result in the app and on the server, so no existing account becomes restricted or open. **The server needs migration `20261222180000` before a consumer publishes this revision**; without it a person in Denmark who is 13 or 14 is limited in the app while the server calls the account open, and the request to the parent answers `consent_not_required`. **All five apps move their pin to this revision before the first one with the new table is published**: an older revision ignores the version of a declaration and shows an account as open that the server keeps limited.
+- `MotionAccountPage(limitUndeclaredAge: false)`: true keeps the profile of a signed-in account without a stated age closed until it answers. `ageQuestionOnly: false`: true shows nothing but the age question (and the way to a parent, if one is needed), with "Not now". `onAgeQuestionClosed` tells the host when the question is over.
+- A signed-in account that answers with an age under 13 is no longer handed to `onUnderThirteen`: that way makes a second account. It gets `onAgeBlocked` and its own text.
+- "Refresh account" also reads the age and the parent's answer again. What the page shows stays until the new answer is here, and stays when the read fails; the page then says that the request failed.
+- After a parent's refusal or withdrawal the page says so and no longer offers a form that can only fail. `already_decided` has its own text.
+- `MotionAgeAnswerRefused`: a host that wraps the client throws it when an earlier answer on the device stands against a new age; the page explains it instead of "request failed".
+- Appended strings (14 languages): `ageLimitedUntilAnswer`, `ageBlockedAccount`, `consentDecided`, `answerLater`, `ageAnswerKept`.
+
 ## Unreleased (O2-058)
 
 The current session is checked again after a replacement. No public API change except one optional parameter of `forTesting`.
