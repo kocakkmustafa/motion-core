@@ -95,6 +95,30 @@ jobs:
         with:
           deno-version: v2.9.7
 
+      # O2-060: a password change on the local stack, where it needs a recent sign-in (config.toml).
+      # The keys stay in this step's process and are masked; fewer than 2 tests is RED.
+      - name: Password change test (password_change_local_test.ts, at least 2 tests)
+        run: |
+          set -euo pipefail
+          status="$(supabase status -o env 2>/dev/null)"
+          value() { printf '%s\n' "$status" | sed -n "s/^$1=\"\\(.*\\)\"\$/\\1/p" | head -1; }
+          MOTION_LOCAL_ANON_KEY="$(value ANON_KEY)"
+          MOTION_LOCAL_SERVICE_ROLE_KEY="$(value SERVICE_ROLE_KEY)"
+          [ -n "$MOTION_LOCAL_ANON_KEY" ] && [ -n "$MOTION_LOCAL_SERVICE_ROLE_KEY" ] ||
+            { echo "FAIL: the local stack reported no keys"; exit 1; }
+          echo "::add-mask::$MOTION_LOCAL_ANON_KEY"
+          echo "::add-mask::$MOTION_LOCAL_SERVICE_ROLE_KEY"
+          export MOTION_LOCAL_ANON_KEY MOTION_LOCAL_SERVICE_ROLE_KEY
+          export MOTION_LOCAL_API_URL=http://127.0.0.1:55321
+          export MOTION_LOCAL_MAILPIT_URL=http://127.0.0.1:55324
+          NO_COLOR=1 deno test --allow-env --allow-net=127.0.0.1 \
+            supabase/functions/tests/local/password_change_local_test.ts 2>&1 | tee "$RUNNER_TEMP/password.log"
+          counts="$(sed -n 's/.*| \([0-9][0-9]*\) passed | \([0-9][0-9]*\) failed.*/\1 \2/p' "$RUNNER_TEMP/password.log" | tail -1)"
+          read -r passed failed <<< "${counts:-0 1}"
+          ignored="$(sed -n 's/.*| \([0-9][0-9]*\) ignored.*/\1/p' "$RUNNER_TEMP/password.log" | tail -1)"
+          [ "$passed" -ge 2 ] && [ "$failed" -eq 0 ] && [ "${ignored:-0}" -eq 0 ] ||
+            { echo "FAIL: ${passed} passed, ${failed} failed, ${ignored:-0} ignored; need at least 2, 0 and 0"; exit 1; }
+
       # O2-097, O2-099: gözlem uç noktası ve sağlık alarmı bu işin kendi YEREL yığınına karşı (API + veritabanı).
       # Anahtarlar yalnız bu adımın sürecinde kalır ve yazdırılmaz; 10'dan az test KIRMIZI.
       - name: Gözlem kanalı ve sağlık alarmı testi (observation_local_test.ts, health_alarm_local_test.ts, en az 10 test)
