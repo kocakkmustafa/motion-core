@@ -1,0 +1,55 @@
+name: health-alarm
+
+# O2-099: the watch outside the project (docs/94-SAGLIK-ALARMI.md). It calls the
+# alarm function once and turns red when nobody could be told, once per outage.
+# Off until the repository variable HEALTH_ALARM_WATCH is "on": every run is
+# skipped before that. Address and key are repository secrets.
+on:
+  schedule:
+    - cron: "11,41 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  # Reads whether the last run left an open outage.
+  actions: read
+
+concurrency:
+  group: health-alarm
+  cancel-in-progress: false
+
+jobs:
+  watch:
+    name: Health alarm
+    if: vars.HEALTH_ALARM_WATCH == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ask the alarm
+        id: ask
+        env:
+          HEALTH_ALARM_URL: ${{ secrets.HEALTH_ALARM_URL }}
+          HEALTH_ALARM_KEY: ${{ secrets.HEALTH_ALARM_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+          # On a schedule this is always the main branch.
+          BRANCH: ${{ github.ref_name }}
+        run: python3 -I tools/health_alarm/watch.py
+
+      # The next run reads which of these two steps ran (watch.py).
+      - name: Database outage was mailed
+        if: steps.ask.outputs.mailed == 'true'
+        run: echo "The database is down; the alarm has told its recipient."
+
+      - name: Nobody could be told
+        if: steps.ask.outputs.untold == 'true'
+        run: echo "No proper check this time."
+
+      - name: Red once per outage
+        if: steps.ask.outputs.red == 'true'
+        run: |
+          echo "The health alarm could not tell anybody. See docs/94-SAGLIK-ALARMI.md."
+          exit 1
