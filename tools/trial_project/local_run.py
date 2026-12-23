@@ -37,6 +37,8 @@ from fake_provider import DatabaseError, FakeProvider  # noqa: E402
 SUITE = source.ROOT / "tools/local_supabase/run_local_suite.sh"
 LOCK = Path(os.environ.get("TMPDIR", "/tmp")) / "ostinato-motion-local-supabase.lock"
 API = "http://127.0.0.1:55321"
+# The same choice as in run_local_suite.sh: Colima here, another socket in CI.
+DOCKER = "unix://" + (os.environ.get("LOCAL_SUITE_DOCKER_SOCK") or f"{Path.home()}/.colima/default/docker.sock")
 REF, LIVE, PASSWORD = "a" * 20, "b" * 20, "x" * 16
 CLEAN = {k: v for k, v in os.environ.items()
          if not k.upper().startswith(("PG", "SUPABASE_", "DOCKER_", "MOTION_"))}
@@ -64,7 +66,7 @@ def suite(*args: str, root: Path = source.ROOT) -> None:
 class Local:
     def __init__(self) -> None:
         done = subprocess.run(["supabase", "status", "-o", "env"], cwd=source.ROOT, text=True,
-                              env={**CLEAN, "DOCKER_HOST": f"unix://{Path.home()}/.colima/default/docker.sock"},
+                              env={**CLEAN, "DOCKER_HOST": DOCKER},
                               capture_output=True, check=True)
         values = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
         self.url, self.anon = values["DB_URL"].strip('"'), values["ANON_KEY"].strip('"')
@@ -238,7 +240,7 @@ def main() -> int:
     code, started = 1, False
     try:
         running = subprocess.run(["supabase", "status"], cwd=source.ROOT, capture_output=True,
-                                 env={**CLEAN, "DOCKER_HOST": f"unix://{Path.home()}/.colima/default/docker.sock"})
+                                 env={**CLEAN, "DOCKER_HOST": DOCKER})
         if running.returncode == 0:
             print("REFUSED: a local stack is already running", file=sys.stderr)
             return 2

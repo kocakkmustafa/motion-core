@@ -175,7 +175,7 @@ class LocalPlace(Place):
         try:
             done = subprocess.run(
                 ["docker", "stats", "--no-stream", "--format", "{{.Name}} {{.CPUPerc}} {{.MemUsage}}"],
-                env={**local_run.CLEAN, "DOCKER_HOST": DOCKER}, capture_output=True, text=True, timeout=30)
+                env={**local_run.CLEAN, "DOCKER_HOST": local_run.DOCKER}, capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.SubprocessError):
             return found
         for line in done.stdout.splitlines():
@@ -195,9 +195,6 @@ class LocalPlace(Place):
         except OSError:
             return f"{status} {json.dumps(answer)} in {ms:.0f} ms; the mailbox could not be read"
         return f"{status} {json.dumps(answer)} in {ms:.0f} ms; newest mail: {mails[0]['Subject'] if mails else 'none'}"
-
-
-DOCKER = f"unix://{Path.home()}/.colima/default/docker.sock"
 
 
 class TrialPlace(Place):
@@ -416,7 +413,7 @@ def local_stack(slow_ms: int) -> Iterator[LocalPlace]:
     (local_run.LOCK / "pid").write_text(str(os.getpid()))
     try:
         running = subprocess.run(["supabase", "status"], cwd=source.ROOT, capture_output=True,
-                                 env={**local_run.CLEAN, "DOCKER_HOST": DOCKER})
+                                 env={**local_run.CLEAN, "DOCKER_HOST": local_run.DOCKER})
         if running.returncode == 0:
             raise Refusal("a local stack is already running")
         with tempfile.TemporaryDirectory() as scratch:
