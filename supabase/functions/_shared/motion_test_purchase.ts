@@ -10,6 +10,13 @@
 // The store names the environment in every answer, so nothing about it is
 // stored: a purchase is judged again each time it is verified. Both ways into
 // `motion_entitlements` (purchase and refresh) pass through here first.
+//
+// One more way in exists for the trial project only (O2-107): a running grant
+// already answers "member" by itself, so with it buying, refund and expiry
+// could never be seen. `MOTION_TEST_PURCHASES=made-up` admits a test purchase
+// without a grant for the accounts of tools/trial_project, known by their fixed
+// ids. The sign-in service draws the ids of real accounts, so the setting gives
+// them nothing. Without the setting nothing changes.
 import type { ProviderVerifiedPurchase } from "./motion_purchase_claim.ts";
 import { reviewGrantIsActive } from "./motion_review_access.ts";
 
@@ -27,14 +34,22 @@ export type PurchaseAdmission =
   /** The grant could not be read: no verdict. */
   | { kind: "unavailable" };
 
+export const TEST_PURCHASES_ENV = "MOTION_TEST_PURCHASES";
+// Same rule as tools/trial_project/people.py `account_id`.
+const MADE_UP_ACCOUNT = /^0a220000-\d{4}-4000-8000-\d{12}$/;
+
 export async function admitPurchase(
   admin: ReviewGrantTable,
   purchase: ProviderVerifiedPurchase,
   userId: string,
   now: Date,
+  env: (name: string) => string | undefined = (name) => Deno.env.get(name),
 ): Promise<PurchaseAdmission> {
   // A real purchase costs no extra read and changes in nothing.
   if (!purchase.testPurchase) return { kind: "admitted", purchase };
+  if (MADE_UP_ACCOUNT.test(userId) && env(TEST_PURCHASES_ENV) === "made-up") {
+    return { kind: "admitted", purchase };
+  }
   const { data: grant, error } = await admin
     .from("motion_store_review_access")
     .select("user_id,purpose,expires_at")

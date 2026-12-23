@@ -486,6 +486,11 @@ geri yükleme, yenileme, iade ve bildirimde her seferinde yeniden okur
 - Deneme satın alması ücretli bir hakkın yerine geçmez ve Motion+ ücretsiz deneme
   defterine yazılmaz.
 - İnceleme izni okunamazsa karar verilmez (`503`), satır değişmez.
+- Deneme projesinde izin tek başına üyelik verdiği için satın alma, iade ve bitiş
+  görülemez. Yalnız orada `MOTION_TEST_PURCHASES=made-up` kurulur: izinsiz deneme
+  satın alması yalnız `tools/trial_project` hesaplarında (sabit kimlik) sayılır.
+  Gerçek hesap kimliklerini oturum servisi rastgele verir; ayar onlara hak vermez.
+  Canlı projede kurulmaz; ayar yokken davranış değişmez (O2-107).
 
 **Sonuç:** mağaza incelemecisi ve test eden kişi, izni olan hesapla girmelidir;
 izinsiz bir hesapta deneme satın alması bilerek başarısız görünür.

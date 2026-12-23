@@ -3,9 +3,13 @@
   "settings": {
     "MOTION_PLUS_TRIAL_OFFER": { "kind": "switch", "on": ["on"], "rows": ["O2-049"] },
     "MOTION_PURCHASE_AGE_RULE": { "kind": "switch", "on": ["on"], "rows": ["O2-049"] },
+    "MOTION_TEST_PURCHASES": { "kind": "switch", "on": ["made-up"], "rows": ["O2-107"] },
     "MOTION_CONSENT_REFUSAL": { "kind": "switch", "on": ["keep"], "rows": ["O2-045"] },
+    "MOTION_CONSENT_NOTICE": { "kind": "switch", "on": ["on"], "rows": ["O2-108"] },
+    "MOTION_CONSENT_WITHDRAW": { "kind": "switch", "on": ["link"], "rows": ["O2-108"] },
     "MOTION_OSTINATO_PROGRESS_MODE": { "kind": "switch", "on": ["read", "on"], "rows": ["O2-090", "O2-102", "O2-106"] },
     "MOTION_OBSERVE_MODE": { "kind": "switch", "on": ["crash", "all"], "rows": ["O2-106"] },
+    "MOTION_HEALTH_ALARM_MODE": { "kind": "switch", "on": ["on"], "rows": [] },
     "MOTION_RECOMMENDED_MIN_VERSIONS": { "kind": "plain", "rows": [] },
     "MOTION_CONSENT_PAGE_URL": { "kind": "plain", "rows": ["O2-045"] },
     "MOTION_CONSENT_ALLOWED_ORIGINS": { "kind": "plain", "rows": ["O2-045"] },
@@ -25,6 +29,8 @@
     "MOTION_APPLE_IAP_PRIVATE_KEY": { "kind": "secret", "rows": ["O2-049"] },
     "MOTION_GOOGLE_PLAY_SERVICE_ACCOUNT": { "kind": "secret", "rows": ["O2-049"] },
     "MOTION_RTDN_PUSH_SERVICE_ACCOUNT": { "kind": "secret", "rows": [] },
-    "MOTION_OBSERVE_RECIPIENT_DSN": { "kind": "secret", "rows": [] }
+    "MOTION_OBSERVE_RECIPIENT_DSN": { "kind": "secret", "rows": [] },
+    "MOTION_HEALTH_ALARM_KEY": { "kind": "secret", "rows": [] },
+    "MOTION_HEALTH_ALARM_TO": { "kind": "secret", "rows": [] }
   }
 }
