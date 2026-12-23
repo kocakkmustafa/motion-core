@@ -32,6 +32,8 @@ DB = re.compile(r"postgresql://postgres:[^@/]+@127\.0\.0\.1:55322/postgres")
 UUID = re.compile(r"[0-9a-f-]{36}")
 FIRST, SECOND, THIRD = (f"Local-{n}-{'a1B!' * 4}" for n in (1, 2, 3))
 failed = 0
+# No proxy sees the local keys.
+direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def check(name: str, good: bool, detail: object = "") -> None:
@@ -70,7 +72,7 @@ def call(method: str, path: str, body: object = None, token: str | None = None,
     request = urllib.request.Request(f"{API}/auth/v1/{path}", method=method, headers=headers,
                                      data=None if body is None else json.dumps(body).encode())
     try:
-        with urllib.request.urlopen(request, timeout=20) as reply:
+        with direct.open(request, timeout=20) as reply:
             text, status = reply.read(), reply.status
     except urllib.error.HTTPError as error:
         text, status = error.read(), error.code
