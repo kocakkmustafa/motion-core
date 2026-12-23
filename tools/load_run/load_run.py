@@ -422,6 +422,9 @@ def run(place: Place, profile: Profile, out: Path, say: Callable[[str], None] = 
         failed, facts.failed = error, f"{type(error).__name__}: {str(error)[:300]}"
     except (SystemExit, KeyboardInterrupt) as error:
         failed, facts.failed = error, "stopped from outside"
+        if crowd is not None:
+            facts.planned, facts.unresolved = crowd.planned, len(crowd.pending)
+            facts.lost, facts.mixed = crowd.lost, crowd.mixed
     finally:
         place.logs(out, password)
         facts.left_behind = tidy(place, before, say, pause)
@@ -429,7 +432,8 @@ def run(place: Place, profile: Profile, out: Path, say: Callable[[str], None] = 
     if crowd is not None and crowd.samples:
         verdict, reasons = judge(crowd.samples, facts, profile)
         write_report(out, place, profile, crowd, facts, minutes, alarms, queries, verdict, reasons)
-        say("\n".join([verdict, *reasons]))
+        with contextlib.suppress(OSError):  # a closed terminal must not hide what is left
+            say("\n".join([verdict, *reasons]))
     if facts.left_behind is None or facts.left_behind:
         raise DataLeft(str(facts.left_behind or "it could not be checked"))
     if failed:
@@ -505,7 +509,9 @@ def write_report(out: Path, place: Place, profile: Profile, crowd: crowds.Crowd,
              "| total ms | calls | mean | max | role | query |", "|---|---|---|---|---|---|"]
     text += [f"| {q['total_ms']} | {q['calls']} | {q['mean_ms']} | {q['max_ms']} | {q['role']} | "
              f"`{q['query'].replace('|', '/').replace('`', '')}` |" for q in queries]
-    text += ["", "## Each minute", *(f"- {json.dumps(m, default=float)}" for m in minutes), ""]
+    if not queries:
+        text += ["", "They were not read."]
+    text += ["", "## Each minute",*(f"- {json.dumps(m, default=float)}" for m in minutes), ""]
     (out / "report.md").write_text("\n".join(text), encoding="utf-8")
 
 
