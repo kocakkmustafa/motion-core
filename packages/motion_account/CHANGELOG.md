@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (O2-058, session restore ordering)
+
+No public API change.
+
+- Writes and removals of a host's `sessionStorage` are applied in their order; a restored record only continues the open session. The restore at the start and the renewal of a record past its expiry work as before.
+- `MotionAccountRuntime` applies Auth events in order with sign-in, sign-out, guest choice and account change: after one of these a session starts with a sign-in event. A host that calls `recoverSession`, or `setSession` in a way that refreshes, for a person whose session it has closed has to use a sign-in instead; otherwise the device ends signed out.
+
 ## Unreleased (O2-057)
 
 New ages for Denmark and for unknown or unlisted countries; additive options for accounts that never stated an age. No existing signature changes.

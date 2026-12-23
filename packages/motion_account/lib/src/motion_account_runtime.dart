@@ -9,6 +9,7 @@ import 'auth_callback_failure.dart';
 import 'motion_account_client.dart';
 import 'motion_account_deadline.dart';
 import 'motion_auth_callback.dart';
+import 'motion_session_restore_order.dart';
 
 enum MotionIdentityPhase { signedOut, verifying, verified, unavailable }
 
@@ -141,9 +142,15 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     _observedSession = _client.auth.currentSession;
     _announcedSession = _observedSession;
     _membershipOwner = _client.auth.currentUser?.id;
+    _openUserId = _membershipOwner;
     _subscription = _client.auth.onAuthStateChange.listen(
       (state) {
         if (_disposed) return;
+        if (!_followsOpenSession(state)) {
+          _observeCurrentSession();
+          unawaited(_discardSession(state.session!));
+          return;
+        }
         if (state.session != null) _announcedSession = state.session;
         _observeCurrentSession();
         if (_disposed) return;
@@ -261,6 +268,9 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   // The last Session an Auth event carried, and the one last sent for a check.
   Session? _announcedSession;
   Session? _checkedSession;
+  // Whose session is open, and whose was closed since their last sign-in.
+  String? _openUserId;
+  final Set<String> _endedUserIds = {};
   // Generation of the check that is still waiting for its answer, if any.
   int? _runningGeneration;
   // A replaced Session is checked after this short pause. A check started in
@@ -421,6 +431,8 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   /// An offline user may use guest-only data after discarding the unverified
   /// cached session. Local account files are preserved for a later sign-in.
   Future<void> continueAsGuest() async {
+    final leaving = _client.auth.currentUser?.id;
+    if (leaving != null) _endedUserIds.add(leaving);
     _verificationGeneration++;
     _clearIdentityProof();
     _notifyIdentityVerification();
@@ -447,6 +459,43 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     _userId.value = null;
     _phase.value = MotionIdentityPhase.signedOut;
     _notifyIdentityVerification();
+  }
+
+  /// Whether [state] is in order: a sign-in event opens a session, every other
+  /// event only continues one.
+  bool _followsOpenSession(AuthState state) {
+    final open = _openUserId;
+    final id = state.session?.user.id;
+    if (state.event == AuthChangeEvent.signedOut) {
+      // The event carries the session of a sign-in that came in between.
+      if (open != null && open != id) _endedUserIds.add(open);
+      _openUserId = id;
+      return true;
+    }
+    if (id == null) return true;
+    if (state.event == AuthChangeEvent.signedIn ||
+        state.event == AuthChangeEvent.initialSession ||
+        state.event == AuthChangeEvent.passwordRecovery) {
+      if (open != null && open != id) _endedUserIds.add(open);
+      _endedUserIds.remove(id);
+    } else if (_endedUserIds.contains(id)) {
+      return false;
+    }
+    _openUserId = id;
+    return true;
+  }
+
+  /// Takes [session] off this device again, if it is still the current one.
+  Future<void> _discardSession(Session session) async {
+    if (!identical(_client.auth.currentSession, session)) return;
+    final deadline = MotionDeadline(_guestTimeout);
+    try {
+      await deadline.race(_client.auth.signOut(scope: SignOutScope.local));
+    } catch (_) {
+      // The SDK drops the memory Session before it asks the server.
+    } finally {
+      deadline.close();
+    }
   }
 
   @override
@@ -814,15 +863,19 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       throw ArgumentError('Invalid Motion account configuration');
     }
 
+    final ordered = sessionStorage == null
+        ? null
+        : MotionOrderedSessionStorage(sessionStorage);
     final supabase = await Supabase.initialize(
       url: url,
       publishableKey: publishableKey,
       authOptions: motionAuthOptions(
         redirect: redirect,
-        sessionStorage: sessionStorage,
+        sessionStorage: ordered,
       ),
     );
     final client = supabase.client;
+    ordered?.follow(client.auth);
     // This client never receives the user's session, so a receipt remains
     // readable after Auth has already discarded an expired cached session.
     final receiptClient = SupabaseClient(
