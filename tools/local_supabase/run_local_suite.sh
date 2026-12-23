@@ -443,6 +443,7 @@ release_lock() {
 STACK_STARTED=0
 finish() {
   local rc=$?
+  trap '' INT TERM HUP # a second signal does not cut the clean-up short
   if [ "$STACK_STARTED" = 1 ]; then
     STACK_STARTED=0
     if ! do_down >/dev/null 2>&1; then
@@ -465,6 +466,10 @@ case "$CMD" in
   all)
     acquire_lock
     trap finish EXIT
+    # A signal waits for the running step: a stop during `supabase start` finds
+    # the whole stack and takes it down.
+    trap 'exit 130' INT
+    trap 'exit 143' TERM HUP
     if in_root supabase status -o env >/dev/null 2>&1; then
       reject "a local Supabase stack is already running (project_id is shared by every worktree); stop it first: run_local_suite.sh down"
     fi

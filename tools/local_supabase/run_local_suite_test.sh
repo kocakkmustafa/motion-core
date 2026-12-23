@@ -106,6 +106,7 @@ case "\${1:-}" in
     printf 'JWT_SECRET="super-secret-jwt-token-fixture-0123456789"\n'
     ;;
   start)
+    if [ -n "\${SHIM_HANG_START:-}" ]; then : > "$HANGING"; sleep 4; echo "start ended" >> "$CALLS"; fi
     : > "$STACKUP"
     printf 'anon key: $JWT_FIXTURE\n'
     printf 'JWT secret │ super-secret-jwt-token-fixture-0123456789\n'
@@ -558,6 +559,23 @@ for sig in TERM HUP; do
     && ! grep -Eq -- '--all|--no-backup' "$CALLS" && [ ! -d "$LOCKDIR" ]; then
     ok "all: SIG$sig during the reset still runs 'supabase stop' (no --all) and releases the lock"
   else no "all must stop the stack and release the lock on SIG$sig (rc=$rc)"; fi
+done
+# A stop while the stack is still coming up: `supabase start` ends first, then the
+# whole stack goes down; nothing is left running without a lock.
+for sig in TERM HUP; do
+  reset_logs
+  build_env
+  ( export SHIM_STATUS_DOWN_UNTIL_START=1 SHIM_HANG_START=1; exec env "${RUNENV[@]}" "$RUNNER" all ) > "$OUT" 2>&1 &
+  pid=$!
+  i=0
+  while [ ! -e "$HANGING" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  kill -"$sig" "$pid" 2>/dev/null
+  wait "$pid"; rc=$?
+  order="$(grep -oE '^(start ended|supabase (start|stop|db))' "$CALLS" | tr '\n' ',')"
+  if [ "$rc" -eq 143 ] && [ "$order" = "supabase start,start ended,supabase stop," ] \
+    && [ ! -e "$STACKUP" ] && [ ! -d "$LOCKDIR" ]; then
+    ok "all: SIG$sig during the start waits for the start, then stops the stack and releases the lock"
+  else no "SIG$sig during the start must not leave a stack behind (rc=$rc, saw: $order)"; fi
 done
 
 # 14) every gate of the test stage turns the run red ON ITS OWN. Each case
