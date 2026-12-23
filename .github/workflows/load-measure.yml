@@ -20,6 +20,9 @@ jobs:
         include:
           - { name: "short", args: "--short" }
           - { name: "short, slow function (red on purpose)", args: "--short --slow-ms 1500" }
+          - { name: "short, 100 people", args: "--short --people 100" }
+          - { name: "short, 200 people", args: "--short --people 200" }
+          - { name: "short, 400 people", args: "--short --people 400" }
           - { name: "full", args: "" }
     env:
       LOCAL_SUITE_DOCKER_SOCK: /var/run/docker.sock
@@ -47,3 +50,10 @@ jobs:
       - name: Report
         if: always()
         run: cat "$RUNNER_TEMP/load/report.md"
+
+      - name: Container logs
+        if: always()
+        run: |
+          for f in "$RUNNER_TEMP"/load/log-*.txt; do
+            echo "=== $(basename "$f")"; head -n 1 "$f"; tail -n 60 "$f" | cut -c1-400
+          done
