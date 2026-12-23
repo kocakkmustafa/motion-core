@@ -225,6 +225,9 @@ def judge(samples: list[Sample], facts: Facts, profile: Profile) -> tuple[str, l
 # used-up quota would restrict them as well.
 FREE_CALLS, FREE_BYTES = 500_000, 5_000_000_000
 KEEP_FREE = 0.80  # the run may not take the organization past this share
+# A read moves about 20.5 KB (the open answer from the database to the function),
+# 2.6 KB (the packed one) and small change; a write 4 KB. Two of three calls read.
+NEED_PER_CALL = 17_500
 
 
 @dataclass(frozen=True)
@@ -240,6 +243,9 @@ def budget(profile: Profile, used_calls: int, used_mb: int, own_mb: int) -> Budg
     calls = profile.calls()
     if used_calls + calls > KEEP_FREE * FREE_CALLS:
         raise ValueError(f"{calls} calls would take the organization past 80 % of the free plan")
+    need = math.ceil(calls * NEED_PER_CALL / 1_000_000)
+    if own_mb < need:
+        raise ValueError(f"{own_mb} MB would end the run too early: it needs about {need} MB")
     if (used_mb + own_mb) * 1_000_000 > KEEP_FREE * FREE_BYTES:
         raise ValueError(f"{own_mb} MB would take the organization past 80 % of the free plan")
     return Budget(calls, own_mb * 1_000_000)

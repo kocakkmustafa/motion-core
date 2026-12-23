@@ -91,6 +91,14 @@ def post(base: str, path: str, headers: dict[str, str], body: Any,
 _TLS = ssl.create_default_context()
 
 
+OVERHEAD = 2_000  # bytes for each call, a careful guess
+
+
+def stamp_of(record: dict) -> Any:
+    body = record["payload"]
+    return (json.loads(body) if isinstance(body, str) else body)["updatedAt"]
+
+
 class Crowd:
     """All people, their samples and what must be true about their records."""
 
@@ -141,12 +149,13 @@ class Crowd:
         if status in ("200", "204"):
             try:
                 status = "ok" if good(answer) else "wrong_answer"
-            except (KeyError, TypeError, IndexError):
+            except (KeyError, TypeError, IndexError, AttributeError, ValueError):
                 status = "wrong_answer"
         with self._lock:
             # The function itself fetched the open answer through the project's own
-            # address, and the provider may count that way too: both are counted.
-            self.moved += sent + received + 2 * opened
+            # address, and the provider may count that way too. OVERHEAD: the headers
+            # and the question who the person is.
+            self.moved += sent + received + opened + OVERHEAD
             if due < self.profile.end:  # the last repeats are no load
                 self.samples.append(Sample(due, number, route, status, ms, connected,
                                            sent, received, late))
@@ -176,7 +185,7 @@ class Crowd:
         user = self.users[number][0]
         answer, status = self._call(number, READ, due, "motion-ostinato-progress",
                                     {"action": "pull", "expectedUserId": user},
-                                    lambda a: isinstance(a["records"], list))
+                                    lambda a: all(r["versionTag"] and stamp_of(r) for r in a["records"]))
         if status != "ok":
             return
         missing = {lesson(n) for n in range(LESSONS)}
@@ -186,9 +195,7 @@ class Crowd:
                 self._count("mixed")
                 continue
             missing.remove(name)
-            body = record.get("payload")
-            stamp = (json.loads(body) if isinstance(body, str) else body or {}).get("updatedAt")
-            if not self.expected(user, name, record["versionTag"], stamp):
+            if not self.expected(user, name, record["versionTag"], stamp_of(record)):
                 self._count("lost")
         self._count("lost", len(missing))
 

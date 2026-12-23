@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import signal
 import socket
 import sys
 import tempfile
@@ -192,6 +193,14 @@ class CrowdTest(unittest.TestCase):
             self.assertGreater(getattr(crowd, want), 0)
             self.assertEqual(verdict, "RED", reasons)
 
+    def test_a_record_without_its_fields_is_a_wrong_answer(self) -> None:
+        for record in ({}, {"versionTag": "a"}, {"versionTag": "a", "payload": "no json"}, {"versionTag": "a", "payload": 5}):
+            crowd = self.crowd()
+            crowd.began = time.monotonic()
+            with mock.patch.object(crowds, "post", return_value=("200", {"records": [record]}, 1, 1, 1, 1, 1)):
+                crowd._read(0, 1.0)
+            self.assertEqual(crowd.samples[0].status, "wrong_answer")
+
     def test_a_confirmed_write_that_is_rolled_back_is_lost(self) -> None:
         undone: dict = {}  # of a write that is not sent twice
 
@@ -364,9 +373,9 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(percentile(range(1, 101), .95), 95)
 
     def test_the_budget_looks_at_the_whole_organization(self) -> None:
-        self.assertEqual(budget(FULL, 0, 0, 2000).calls, FULL.calls())
+        self.assertEqual(budget(FULL, 0, 0, 3000).calls, FULL.calls())
         self.assertLess(FULL.calls(), 200_000)
-        for used, mb, own in ((400_000 - FULL.calls() + 1, 0, 1), (0, 2001, 2000), (-1, 0, 1), (0, 0, 0)):
+        for used, mb, own in ((400_000 - FULL.calls() + 1, 0, 3000), (0, 1001, 3000), (-1, 0, 3000), (0, 0, 0), (0, 0, 2000)):
             with self.assertRaises(ValueError):
                 budget(FULL, used, mb, own)
 
@@ -430,7 +439,7 @@ class TrialTest(unittest.TestCase):
                 with contextlib.redirect_stderr(io.StringIO()) as said, \
                         mock.patch.dict(os.environ, {"MOTION_TRIAL_REF": LIVE}):
                     code = load_run.main(["trial", "--out-dir", str(out), "--used-calls", used,
-                                          "--used-mb", "0", "--own-mb", "1000", "--period-began", "2026-12-01"])
+                                          "--used-mb", "0", "--own-mb", "3000", "--period-began", "2026-12-01"])
                 self.assertEqual(code, 2)
                 self.assertIn(want, said.getvalue())
                 self.assertFalse(out.exists())
@@ -452,6 +461,16 @@ class TrialTest(unittest.TestCase):
             load_run.book_in(book, 5, 1_000_000)
             self.assertEqual(load_run.used_here(book, "2026-12-01"), (161_010, 4))
             self.assertEqual(load_run.used_here(book, "9999-01-01"), (0, 0))
+
+    def test_a_run_that_the_page_does_not_show_yet_is_added(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            book, now = Path(folder) / "used.jsonl", time.time()
+            load_run.book_in(book, 161_005, 3_000_000)
+            for later, expected in ((0, (391_005, 503)), (5 * 86_400, (230_000, 500))):
+                self.assertEqual(load_run.used(book, "2026-12-01", 230_000, 500, now + later), expected)
+            self.assertEqual(load_run.used(book, "2026-12-01", 0, 0, now + 5 * 86_400), (161_005, 3))
+            with self.assertRaises(ValueError):
+                load_run.used(book, "9999-01-01", 0, 0, now)
 
 
 class MadeUpPlace(load_run.Place):
@@ -510,7 +529,7 @@ class RunTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(load_run.signal, "signal"):
             try:
                 end: object = load_run.run(place, profile, Path(folder), said.append, 0.01)
-            except Exception as error:
+            except (Exception, SystemExit) as error:
                 end = type(error).__name__
             report = Path(folder) / "report.md"
             return end, report.read_text() if report.exists() else "", place, "\n".join(said)
@@ -521,7 +540,7 @@ class RunTest(unittest.TestCase):
         self.assertIn("# Load run: GREEN (NOT the full plan", report)
         self.assertIn("test data left: nothing", said)
         # The provider hiccups twice while tidying up; the third attempt does it.
-        end, report, place, said = self.walk(broken={"delete from auth.users": 2, "pg_stat_statements s": 1})
+        end, report, place, said = self.walk(broken={"delete from auth.users": 2, "as stamp": 1})
         self.assertEqual((end, place.cleaned), ("Failure", 1), said)
         self.assertIn("# Load run: RED", report)
         self.assertIn("the run itself failed", report)
@@ -534,8 +553,27 @@ class RunTest(unittest.TestCase):
             self.assertIn(want, said)
             self.assertIn("# Load run: RED", report)
 
+    def test_a_run_stopped_from_outside_cleans_and_says_what_is_left(self) -> None:
+        for left, want in ((0, "SystemExit"), (3, "DataLeft")):
+            with mock.patch.object(crowds.Crowd, "run", side_effect=SystemExit(143)):
+                end, _, place, _ = self.walk(left=left)
+            self.assertEqual(end, want)
+            self.assertGreater(place.cleaned, 0)
+
 
 class TreeTest(unittest.TestCase):
+    def test_cleaning_goes_on_without_a_terminal_and_gives_the_signals_back(self) -> None:
+        def closed(_: str) -> None:
+            raise OSError("closed")
+        handler, answers = signal.getsignal(signal.SIGTERM), [load_run.Failure("x"), {}]
+        with mock.patch.object(load_run, "left_behind", side_effect=answers):
+            self.assertEqual(load_run.tidy(mock.Mock(clean="", name="x"), {}, closed, 0), {})
+        self.assertIs(signal.getsignal(signal.SIGTERM), handler)
+
+    def test_accounts_and_cleaning_wait_for_each_other(self) -> None:
+        for sql in (load_run.seed_sql("x" * 12, 2), load_run.CLEAN, load_run.LocalPlace.clean):
+            self.assertTrue(sql.startswith(load_run.ONE_AT_A_TIME))
+
     def test_the_local_copy_is_switched_on_and_can_be_made_slow(self) -> None:
         path = local_run.source.ROOT / "supabase/functions/motion-ostinato-progress/index.ts"
         before = path.read_bytes()
