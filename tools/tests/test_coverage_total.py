@@ -71,7 +71,10 @@ class CoverageTotalTest(unittest.TestCase):
 
     def test_a_line_named_twice_counts_once(self):
         self.package("one", "SF:lib/a.dart\nDA:1,0\nend_of_record\nSF:lib/a.dart\nDA:1,2\nend_of_record\n")
-        self.assertIn("one: 1/1 = 100.00 %", self.run_tool()[1])
+        self.package("two", "SF:lib/a.dart\nDA:1,2\nend_of_record\nSF:lib/a.dart\nDA:1,0\nend_of_record\n")
+        out = self.run_tool()[1]
+        self.assertIn("one: 1/1 = 100.00 %", out)
+        self.assertIn("two: 1/1 = 100.00 %", out)
 
     def test_a_file_no_test_loads_is_named(self):
         self.package(
@@ -81,9 +84,22 @@ class CoverageTotalTest(unittest.TestCase):
             b="// nobody loads this\nint b() => 2;",
             links="/// All of it.\nlibrary one;\nexport 'a.dart'\n    show a;\n",
         )
-        out = self.run_tool()[1]
+        code, out = self.run_tool()
+        self.assertEqual(code, 0)
         self.assertIn("no test loads lib/b.dart", out)
         self.assertNotIn("links.dart", out)
+        self.assertEqual(self.run_tool("--floor", "50")[0], 2)
+
+    def test_long_comments_and_gaps_do_not_stall_it(self):
+        text = "\n" * 5000 + "// // " * 5000 + "\n" + "/* a */ " * 5000
+        self.assertTrue(tool.only_links(text))
+        self.assertFalse(tool.only_links(text + "int b = 1;"))
+
+    def test_a_floor_that_can_never_be_red_is_refused(self):
+        self.package("one", "SF:lib/a.dart\nDA:1,0\nend_of_record\n")
+        for floor in ("nan", "-1", "0", "101"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.run_tool(f"--floor={floor}")
 
 
 if __name__ == "__main__":
