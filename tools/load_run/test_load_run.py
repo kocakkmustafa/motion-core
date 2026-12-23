@@ -1,7 +1,9 @@
 """Offline tests of the load run: made-up people, a made-up server on this machine."""
 from __future__ import annotations
 
+import base64
 import contextlib
+import dataclasses
 import hashlib
 import io
 import json
@@ -29,7 +31,7 @@ from verdict import (FULL, MEMBER, OVERLOAD, READ, SHORT, USAGE, WRITE, Facts, P
                      budget, judge, percentile, table)
 
 TRIAL, LIVE, OTHER = "a" * 20, "b" * 20, "c" * 20
-TINY = Profile(people=4, jump_people=8, ramp=1, steady=6, jump=2, recovery=4, settle=1, slot=1,
+TINY = Profile(people=4, jump_people=8, ramp=1, steady=4, jump=2, recovery=3, settle=1, slot=1,
                member_every=3, usage_every=2, repeat_every=2)
 
 
@@ -43,7 +45,7 @@ class Server:
     def __init__(self) -> None:
         self.rows = {(user(n), crowds.lesson(i)): {
             "lessonId": crowds.lesson(i), "versionTag": crowds.seeded_tag(user(n), crowds.lesson(i)),
-            "deviceId": crowds.device(user(n))} for n in range(TINY.jump_people) for i in range(crowds.LESSONS)}
+            "deviceId": crowds.device(user(n)), "payload": {"updatedAt": 1}} for n in range(TINY.jump_people) for i in range(crowds.LESSONS)}
         self.delay = 0.0
         self.fault = lambda name, who, body: None
         self.lock = threading.Lock()
@@ -88,13 +90,14 @@ class Server:
             tag = hashlib.sha256(json.dumps(change).encode()).hexdigest()
             if row["versionTag"] not in (tag, change["baseTag"]):
                 return 200, {"results": [{"outcome": "conflict"}]}
-            row["versionTag"] = tag
+            row.update(versionTag=tag, payload=change["payload"])
             if fault == "after":  # stored, but the answer gets lost
                 return 503, {"error": "server_unavailable"}
             return 200, {"results": [{"outcome": "applied", "versionTag": tag}]}
 
     def records(self) -> list[dict]:
-        return [{"id": u, "lesson": k, "tag": r["versionTag"], "device": r["deviceId"]}
+        return [{"id": u, "lesson": k, "tag": r["versionTag"], "device": r["deviceId"],
+                 "stamp": str(r["payload"]["updatedAt"])}
                 for (u, k), r in self.rows.items()]
 
     def close(self) -> None:
@@ -130,7 +133,7 @@ class CrowdTest(unittest.TestCase):
     def test_a_deliberately_slow_function_is_red(self) -> None:
         self.server.delay = 0.6
         verdict, reasons = self.walk(self.crowd())
-        self.assertNotEqual(verdict, "GREEN")
+        self.assertEqual(verdict, "RED", reasons)
         self.assertTrue(any(r.startswith("steady: read p95") for r in reasons), reasons)
 
     def test_waiting_for_the_answer_before_is_not_the_delay_of_this_computer(self) -> None:
@@ -176,6 +179,62 @@ class CrowdTest(unittest.TestCase):
         self.assertGreater(crowd.mixed, 0)
         self.assertEqual(verdict, "RED", reasons)
 
+    def test_one_foreign_or_one_missing_record_is_seen(self) -> None:
+        for change, want in ((lambda rows: rows + [self.server.rows[user(1), crowds.lesson(0)]], "mixed"),
+                             (lambda rows: rows[1:], "lost")):
+            def fault(name: str, who: str, body: dict):
+                if body.get("action") == "pull" and who == user(0):
+                    return 200, {"records": change([r for (u, _), r in self.server.rows.items() if u == who])}
+                return None
+            self.server.fault = fault
+            crowd = self.crowd()
+            verdict, reasons = self.walk(crowd)
+            self.assertGreater(getattr(crowd, want), 0)
+            self.assertEqual(verdict, "RED", reasons)
+
+    def test_a_confirmed_write_that_is_rolled_back_is_lost(self) -> None:
+        undone: dict = {}  # of a write that is not sent twice
+
+        def fault(name: str, who: str, body: dict):
+            if body.get("action") == "push" and who == user(1) and not undone:
+                row = self.server.rows[who, body["operations"][0]["lessonId"]]
+                undone.update(row=row, old=dict(row))
+            elif undone.get("old"):
+                undone["row"].update(undone.pop("old"))
+            return None
+        self.server.fault = fault
+        crowd = self.crowd()
+        self.assertEqual(self.walk(crowd)[0], "RED")
+        self.assertGreater(crowd.lost + load_run.compare(self.server.records(), crowd)[0], 0)
+
+    def test_a_repeat_that_ends_in_a_conflict_is_lost(self) -> None:
+        seen: set[str] = set()
+
+        def fault(name: str, who: str, body: dict):
+            if body.get("action") == "push":
+                known = body["operations"][0]["operationId"]
+                if known in seen:
+                    return 200, {"results": [{"outcome": "conflict"}]}
+                seen.add(known)
+            return None
+        self.server.fault = fault
+        crowd = self.crowd()
+        self.assertEqual(self.walk(crowd)[0], "RED")
+        self.assertGreater(crowd.lost, 0)
+
+    def test_a_route_that_always_fails_is_red(self) -> None:
+        for route in ("push", "pull"):
+            self.server.fault = lambda name, who, body: (503, {}) if body.get("action") == route else None
+            self.assertEqual(self.walk(self.crowd())[0], "RED")
+
+    def test_a_stall_of_this_computer_counts_for_every_call_it_delays(self) -> None:
+        crowd = self.crowd()
+        crowd.began = time.monotonic() - 60  # all calls are a minute late
+        crowd.waits[0].append((crowd.began + 5, crowd.began + 15))  # ten seconds of it the server's
+        crowd._read(0, 1.0)
+        crowd._read(0, 8.0)
+        self.assertEqual([round(s.late_ms / 1000) for s in crowd.samples], [49, 45])
+
     def test_the_budget_ends_the_run(self) -> None:
         crowd = self.crowd(load_run.Budget(20, 10**9))
         self.assertNotEqual(self.walk(crowd)[0], "GREEN")
@@ -219,19 +278,34 @@ class CrowdTest(unittest.TestCase):
 
 
 def good_samples(profile: Profile) -> list[Sample]:
-    return [Sample(at, n % profile.people, route, "ok", 100, 1, 10, 10, 1)
-            for n in range(400) for route in (READ, WRITE, MEMBER, USAGE)
-            for at in (profile.ramp + n % profile.steady, profile.end - 1 - n % 50)]
+    """400 of each route in each phase, all good."""
+    begin = {"ramp": (0, profile.ramp), "steady": (profile.ramp, profile.steady),
+             "jump": (profile.ramp + profile.steady, profile.jump),
+             "settling": (profile.end - profile.recovery, profile.settle),
+             "recovered": (profile.end - profile.recovery + profile.settle, profile.recovery - profile.settle)}
+    return [Sample(start + n % long, n % profile.people, route, "ok", 100, 1, 10, 10, 1)
+            for start, long in begin.values() for n in range(400) for route in (READ, WRITE, MEMBER, USAGE)]
+
+
+PLANNED = dict.fromkeys(("ramp", "steady", "jump", "settling", "recovered"), 1600)
 
 
 class VerdictTest(unittest.TestCase):
     def facts(self, **change) -> Facts:
-        values = {"planned": 3200, "read_and_wrote": SHORT.people, "sign_in": [100.0], "day_start_ms": [4.0],
+        values = {"planned": PLANNED, "read_and_wrote": SHORT.people, "sign_in": [100.0], "day_start_ms": [4.0],
                   "left_behind": {}}
         return Facts(**{**values, **change})
 
     def judged(self, samples=None, **change) -> str:
         return judge(samples or good_samples(SHORT), self.facts(**change), SHORT)[0]
+
+    def spoiled(self, phase: str, count: int, route: str = "", **change) -> list[Sample]:
+        """The good samples; the first `count` of the phase (and route) changed."""
+        samples = good_samples(SHORT)
+        found = [i for i, s in enumerate(samples) if SHORT.phase(s.at) == phase and s.route == (route or s.route)]
+        for i in found[:count]:
+            samples[i] = samples[i]._replace(**change)
+        return samples
 
     def test_the_plan_is_that_of_the_road_map(self) -> None:
         self.assertEqual((FULL.people, FULL.jump_people), (1000, 2000))
@@ -256,22 +330,32 @@ class VerdictTest(unittest.TestCase):
                 self.assertEqual(self.judged(samples), want, (route, ms))
 
     def test_one_percent_of_errors_is_red_and_a_refusal_for_the_rate_counts(self) -> None:
-        for count, want in ((15, "GREEN"), (16, "RED")):
-            samples = good_samples(SHORT)
-            steady = [i for i, s in enumerate(samples) if SHORT.phase(s.at) == "steady"][:count]
-            for i in steady:
-                samples[i] = samples[i]._replace(status="429", ms=1)
-            self.assertEqual(self.judged(samples), want)
+        for phase in ("ramp", "steady", "recovered"):
+            for count, want in ((3, "GREEN"), (4, "RED")):  # of the 400 of one route
+                self.assertEqual(self.judged(self.spoiled(phase, count, WRITE, status="429", ms=1)), want, phase)
+
+    def test_an_outage_in_the_jump_is_red(self) -> None:
+        for count, want in ((19, "GREEN"), (20, "RED"), (400, "RED")):
+            self.assertEqual(self.judged(self.spoiled("jump", count, READ, status="503")), want, count)
+        self.assertEqual(self.judged(self.spoiled("jump", 1600, status="no_answer:ConnectionResetError")), "RED")
 
     def test_without_the_load_nothing_is_green(self) -> None:
-        for change in ({"planned": 3300}, {"planned": 0}, {"read_and_wrote": SHORT.people - 1},
-                       {"day_start_ms": None}):
+        for change in ({"planned": {}}, {"read_and_wrote": SHORT.people - 1}, {"day_start_ms": None},
+                       *({"planned": {**PLANNED, phase: 1617}} for phase in PLANNED)):
             self.assertEqual(self.judged(**change), "NOT_A_MEASUREMENT", change)
-        late = [s._replace(late_ms=300) for s in good_samples(SHORT)]
-        self.assertEqual(self.judged(late), "NOT_A_MEASUREMENT")
+        for phase in PLANNED:
+            self.assertEqual(self.judged(self.spoiled(phase, 100, late_ms=300)), "NOT_A_MEASUREMENT", phase)
         no_reads = [s for s in good_samples(SHORT) if s.route != READ]
-        self.assertEqual(self.judged(no_reads, planned=2400), "NOT_A_MEASUREMENT")
-        self.assertNotEqual(judge([], Facts(), SHORT)[0], "GREEN")
+        self.assertEqual(self.judged(no_reads, planned=dict.fromkeys(PLANNED, 1200)), "NOT_A_MEASUREMENT")
+        self.assertNotEqual(judge([], Facts({}), SHORT)[0], "GREEN")
+
+    def test_a_fault_of_the_server_stays_red_when_the_rest_is_void(self) -> None:
+        slow = self.spoiled("steady", 400, READ, ms=9000)
+        self.assertEqual(self.judged(slow, day_start_ms=None, stopped="the database"), "RED")
+        self.assertEqual(self.judged(slow, planned={**PLANNED, "recovered": 9999}), "RED")
+        # In a phase that this computer did not serve, the time says nothing.
+        self.assertEqual(self.judged(slow, planned={**PLANNED, "steady": 9999}), "NOT_A_MEASUREMENT")
+        self.assertEqual(self.judged(failed="Failure: x"), "RED")
 
     def test_a_fast_refusal_does_not_make_the_time_better(self) -> None:
         samples = [Sample(1, 0, READ, "429", 1, 1, 1, 1, 0)] * 9 + [Sample(1, 0, READ, "ok", 900, 1, 1, 1, 0)]
@@ -338,17 +422,117 @@ class TrialTest(unittest.TestCase):
                 self.place()
 
     def test_the_command_refuses_before_it_makes_anything(self) -> None:
-        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, self.env, clear=True):
+        del self.env["MOTION_TRIAL_API"]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch.object(load_run, "BOOK", Path(folder) / "used.jsonl"):
             out = Path(folder) / "out"
             for used, want in (("450000", "80 %"), ("0", "forbidden (live)")):
                 with contextlib.redirect_stderr(io.StringIO()) as said, \
                         mock.patch.dict(os.environ, {"MOTION_TRIAL_REF": LIVE}):
                     code = load_run.main(["trial", "--out-dir", str(out), "--used-calls", used,
-                                          "--used-mb", "0", "--own-mb", "1000"])
+                                          "--used-mb", "0", "--own-mb", "1000", "--period-began", "2026-12-01"])
                 self.assertEqual(code, 2)
                 self.assertIn(want, said.getvalue())
                 self.assertFalse(out.exists())
         self.assertEqual(self.provider.log, [])
+
+    def test_a_foreign_entry_for_the_checks_is_refused(self) -> None:
+        for words in (["clean-trial"], ["trial", "--out-dir", "/nowhere/x", "--used-calls", "0", "--used-mb", "0",
+                                        "--own-mb", "1", "--period-began", "2026-12-01"]):
+            with mock.patch.dict(os.environ, self.env), contextlib.redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(load_run.main(words), 2)
+            self.assertIn("MOTION_TRIAL_API", said.getvalue())
+        self.assertEqual(self.provider.log, [])
+
+    def test_what_was_used_here_counts_from_the_first_day_of_the_period(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            book = Path(folder) / "a/used.jsonl"
+            self.assertEqual(load_run.used_here(book, "2026-12-01"), (0, 0))
+            load_run.book_in(book, 161_005, 3_000_000)
+            load_run.book_in(book, 5, 1_000_000)
+            self.assertEqual(load_run.used_here(book, "2026-12-01"), (161_010, 4))
+            self.assertEqual(load_run.used_here(book, "9999-01-01"), (0, 0))
+
+
+class MadeUpPlace(load_run.Place):
+    """The made-up server, and a database that can fail at chosen statements."""
+    name, key = "made-up place", "key"
+
+    def __init__(self, server: Server) -> None:
+        self.server, self.broken, self.left, self.cleaned = server, {}, 0, 0
+
+    def base(self) -> str:
+        return self.server.base
+
+    def prove(self) -> None:
+        pass
+
+    def fail(self, sql: str) -> None:
+        for part, times in self.broken.items():
+            if part in sql and times:
+                self.broken[part] -= 1
+                raise load_run.Failure("the provider did not answer")
+
+    def execute(self, sql: str) -> None:
+        self.fail(sql)
+        self.cleaned += "delete from auth.users" in sql
+
+    def rows(self, sql: str) -> list[dict]:
+        self.fail(sql)
+        if sql == load_run.OUR_ROWS:
+            return [{"users": self.left if self.cleaned else 0}]
+        return {load_run.ROWS: [], load_run.RECORDS: self.server.records(), load_run.QUERIES: [],
+                load_run.DATABASE: [{"mb": 1}], load_run.DAY_START: [{"result": "ok", "ms": 3}]}.get(sql, [{}])
+
+
+class RunTest(unittest.TestCase):
+    """The whole way: accounts, load, comparison, tidying up, report."""
+
+    def walk(self, **broken) -> tuple[object, str, MadeUpPlace, str]:
+        server = Server()
+        self.addCleanup(server.close)
+        token = lambda who: "x." + base64.urlsafe_b64encode(json.dumps({"exp": 9e9, "sub": who}).encode()).decode()
+
+        def fault(name: str, who: str, body: dict):
+            if "email" in body:
+                number = int(body["email"].split("-")[-1][:4]) - 1
+                return 200, {"user": {"id": user(number)}, "access_token": token(user(number))}
+            return None
+        server.fault = fault
+        plain = server.answer
+        server.answer = lambda name, who, body: plain(
+            name, json.loads(base64.urlsafe_b64decode(who[2:]))["sub"] if who else "", body)
+        place = MadeUpPlace(server)
+        place.left = broken.pop("left", 0)
+        place.broken = broken.pop("broken", {})
+        said: list[str] = []
+        profile = dataclasses.replace(TINY, minute=2)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(load_run.signal, "signal"):
+            try:
+                end: object = load_run.run(place, profile, Path(folder), said.append, 0.01)
+            except Exception as error:
+                end = type(error).__name__
+            report = Path(folder) / "report.md"
+            return end, report.read_text() if report.exists() else "", place, "\n".join(said)
+
+    def test_from_the_accounts_to_the_report(self) -> None:
+        end, report, place, said = self.walk()
+        self.assertEqual(end, 0, said)
+        self.assertIn("# Load run: GREEN (NOT the full plan", report)
+        self.assertIn("test data left: nothing", said)
+        # The provider hiccups twice while tidying up; the third attempt does it.
+        end, report, place, said = self.walk(broken={"delete from auth.users": 2, "pg_stat_statements s": 1})
+        self.assertEqual((end, place.cleaned), ("Failure", 1), said)
+        self.assertIn("# Load run: RED", report)
+        self.assertIn("the run itself failed", report)
+
+    def test_data_that_may_be_left_is_never_a_harmless_end(self) -> None:
+        for how, want in (({"broken": {"delete from auth.users": 99}}, "TEST DATA MAY BE LEFT"),
+                          ({"left": 3}, "test data left: {'auth.users': 3}")):
+            end, report, _, said = self.walk(**how)
+            self.assertEqual(end, "DataLeft")
+            self.assertIn(want, said)
+            self.assertIn("# Load run: RED", report)
 
 
 class TreeTest(unittest.TestCase):
@@ -381,6 +565,9 @@ class TreeTest(unittest.TestCase):
         self.assertIn("like '0a220000-0102-%'", load_run.CLEAN)
         self.assertIn(people.MADE_UP, load_run.CLEAN)
         self.assertEqual(load_run.OURS, user(0)[:14] + "%")
+        # Without a word of a person clean-trial leaves the nameless counters alone.
+        self.assertNotIn("counters", load_run.CLEAN)
+        self.assertIn("not like 'n:%'", load_run.TrialPlace.clean)
 
 
 if __name__ == "__main__":
