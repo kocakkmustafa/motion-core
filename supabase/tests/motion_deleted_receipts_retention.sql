@@ -114,8 +114,9 @@ begin
 end;
 $test$;
 
--- Server only: neither client role may call the purge, the scheduler helper
--- or read the table; service_role may call both functions.
+-- Owner only: neither client role may call the purge, the scheduler helper
+-- or read the table. Since O2-090 service_role may not call them either
+-- (motion_counter_retention.sql tries every role).
 do $test$
 begin
   set local role authenticated;
@@ -157,9 +158,6 @@ begin
   exception when insufficient_privilege then
     null;
   end;
-  reset role;
-  set local role service_role;
-  perform public.motion_purge_old_deletion_receipts();
   reset role;
 end;
 $test$;

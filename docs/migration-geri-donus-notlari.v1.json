@@ -201,6 +201,14 @@
    "veri_kaybi_riski": "yok",
    "veri_kaybi_aciklama": "Yalnız ekleme; var olan sütun ve satır silinmez. (Sonradan sütunu düşürmek onay günlerini kaybettirir.)",
    "uygulamalara_etkisi": "Yok: istemciler sütunu okuyamaz, tablo ve yanıt biçimi aynıdır."
+  },
+  {
+   "dosya": "20261222200000_motion_counter_retention.sql",
+   "ne_degisir": "motion_purge_old_request_counters() işlevini ekler: 28 günden eski mağaza ucu sayaçlarını (motion_edge_rate_limits) siler ve 28 gün önceki ya da daha eski veli isteklerindeki (hesap ve cihaz) günlük istek sayısını 0 yapar. Silinen sayacın günü, daha yeni bir uygulama günü yoksa, motion_account_app_days'e son kullanım günü ('unknown') olarak yazılır; kullanılmayan hesap kuralları o izi okuduğu için hesap erken aday olmaz ('unknown' günü olan hesap silme listesine girmez). Zamanlaması motion_schedule_request_counter_purge() ile kapalı kaydedilir. motion_purge_old_deletion_receipts() 3 yılı artık her oturumda UTC ile sayar. İki işi ve iki zamanlayıcıyı yalnız sahibi çalıştırabilir (service_role yetkisi kalkar).",
+   "geri_alma": "Önce zamanlama kapatılır (cron.alter_job, active := false); işler başka hiçbir yerden çağrılmaz. Hatalı işlev yeni migration ile create or replace edilir. Makbuz işinin eski hâli: alter function ... reset timezone ve makbuz işi ile zamanlayıcısı için service_role'e grant execute.",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Migration kendisi satır silmez ve değiştirmez. İş çalışınca eski sayaçlar ve 3 yılı geçmiş makbuzlar kalıcı gider (bilerek). Satın alma, deneme, onay, ret, geri çekme ve hesap kayıtları silinmez.",
+   "uygulamalara_etkisi": "Yok: hız sınırı penceresi dakikalarla ölçülür, silinen sayaç hiçbir sınırı gevşetmez. İstemciler ve uç işlevler bu işlevleri çağırmaz."
   }
  ]
 }

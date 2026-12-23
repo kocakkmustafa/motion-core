@@ -62,6 +62,9 @@ jobs:
       - name: SQL testi (motion_consent_request_claim.sql)
         run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_consent_request_claim.sql
 
+      - name: SQL testi (motion_counter_retention.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_counter_retention.sql
+
       - name: SQL testi (motion_deleted_receipts_retention.sql)
         run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_deleted_receipts_retention.sql
 

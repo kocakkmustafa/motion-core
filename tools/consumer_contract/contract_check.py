@@ -53,7 +53,7 @@ EXPECTED_APPS = ("choreia", "gravita", "jablab", "lissom")
 # them is an Orchestration decision. `MIN_BASELINE_MIGRATIONS` = migration files on main at the
 # moment the baseline was last moved.
 MIN_USED_TYPES = {"choreia": 60, "gravita": 89, "jablab": 104, "lissom": 72}
-MIN_BASELINE_MIGRATIONS = 25
+MIN_BASELINE_MIGRATIONS = 26
 MIN_SERVER_CONTRACT = {"tables": 5, "rpcs": 1, "edge_functions": 5}
 
 K1_DECISION = "Orchestration kararı + tabanı taşıyan ayrı PR"
