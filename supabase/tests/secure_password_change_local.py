@@ -12,6 +12,7 @@ deleted. A session cannot be aged through the API, hence psql.
     python3 supabase/tests/secure_password_change_local.py
     tools/local_supabase/run_local_suite.sh down
 
+It leaves traces behind: run `reset` before `test`, or one SQL file is red.
 Not part of CI (like unconsented_accounts_local.py). Exit code 0 = all passed.
 """
 from __future__ import annotations
