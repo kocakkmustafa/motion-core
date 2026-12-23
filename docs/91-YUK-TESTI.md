@@ -1,55 +1,102 @@
-# Yük Testi Şablonu: Hesap, Doğrulama ve Üyelik (OST-027)
+# Yük Testi: 1.000 kişi ve 2.000'e sıçrama (O2-102, OST-027)
 
-**Statü:** şablon · ölçülmedi · maliyet 0 USD · senaryo `docs/yuk/k6-hesap-uyelik.js` (k6) · bu belge ve senaryo koşulmadı; k6 bu işte kurulmadı.
+**Statü:** betikler, sınırlar ve yeşil bir tam yerel koşu var. Barındırılan deneme projesinde (O2-022) koşulmadı. Canlı proje hiçbir zaman hedef değildir.
 
-Amaç: hesap, doğrulama ve üyelik uçlarının 1000+ eşzamanlı sanal kullanıcıda hata oranı ve p95 eşiklerini tutup tutmadığını kanıtlamak. Ölçüm bu belgeyle yapılmaz; H1 ya da yerel koşu doldurur.
+**Yerel sayılar barındırılan projenin sayıları DEĞİLDİR.** Tek bir bilgisayarda, yük üreticisiyle aynı işlemcileri paylaşan geliştirme yığınını anlatırlar; müşteriye verilen bir sözle karşılaştırılmazlar. Bu yüzden her sayının yanında o bilgisayarın yükü durur.
 
-## Hedef ve eşikler (senaryodaki `thresholds`)
-| Ölçü | Eşik |
+| Dosya (`tools/load_run/`) | Görevi |
 |---|---|
-| Sanal kullanıcı | 1000 (ramp 1 dk, sabit 5 dk, iniş 30 sn) |
-| Hata (`http_req_failed`) | < %1 |
-| `checks` | > %99 |
-| p95 giriş (Auth parola girişi) | < 1500 ms |
-| p95 üyelik (`motion-check-membership`) | < 1000 ms |
-| p95 doğrulama (`motion-parental-consent`, `action=status`) | < 800 ms |
+| `load_run.py` | Yer (yerel yığın ya da deneme projesi), hesaplar, temizlik, rapor |
+| `crowd.py` | Kişiler: her birinin kendi hesabı, oturumu ve iş parçacığı vardır |
+| `verdict.py` | Plan, sınırlar ve nedenleri, karar, ücretsiz planın payı |
+| `test_load_run.py` | Yığınsız testler (CI: `offline-tool-tests`) |
 
-p95 değerleri başlangıç tahminidir; ilk gerçek koşudan sonra gözden geçirilir. Eşiği gevşetmek ayrı karardır.
+## Yük
+- 5 dk'da 1.000 kişiye çıkış, 30 dk sabit, 2 dk için 2.000 kişi, 10 dk toparlanma (yol haritası, bölüm 6).
+- Kişi başına dakikada iki ilerleme okuması ve bir yazma, 10 dakikada bir üyelik okuması, en çok dört kullanım olayı. Her kişinin 20 çalışılmış dersi vardır; okuma hepsini getirir, uygulama da öyle yapar.
+- Çağrıların zamanı önceden bellidir, önceki yanıta göre kaymaz. Bir kişi aynı anda tek çağrı yapar: önceki yanıtı beklerken zamanı gelen çağrı yanıttan hemen sonra gider. Her çağrı yeni bir bağlantı açar.
+- Sıçramada gelen 1.000 kişi 20 saniye içinde gelir, tek anda değil.
+- Yanıtı gelmeyen yazma aynı işlem numarasıyla yeniden gönderilir; her 20'nci yazma bilerek iki kez gider (kötü ağ).
+- Giriş ayrı ve önce ölçülür; yük sırasında kimse giriş yapmaz.
+- **Üyelik okumasında mağazaya sorulmaz.** Gerçek mağaza süresi bu koşuda yoktur; mağaza saplamasıyla ölçüm aşağıdaki O2-101 bölümündedir.
 
-## Kapsanan uçlar
-`motion-check-membership` (`POST {appId}`, JWT) · `motion-parental-consent` (`POST {action:"status", deviceToken}`, JWT kapısı yok) · Supabase Auth parola girişi. `motion-delete-account` KAPSAM DIŞI: geri alınamaz silme yapar. Uç adları `supabase/functions/` altından alındı. Üyelik ucunda kullanıcı başına 90 çağrı/10 dk sınırı vardır (`_shared/motion_edge_rate_limit.ts`); senaryo çağrıları 10 sn arayla yapar; hesap paylaşımı için aşağıdaki "Yerel giriş sınırı" bölümüne bak.
+## Sınırlar ve nedenleri
+| Ölçü | Sınır | Neden |
+|---|---|---|
+| p95 ilerleme okuması | 500 ms | yol haritası, bölüm 6 |
+| p95 ilerleme yazması | 1.000 ms | yol haritası, bölüm 6 |
+| p95 üyelik okuması | 500 ms | O2-101 ile aynı sınır |
+| p95 kullanım olayı | 1.000 ms | yazmadır, kimse beklemez |
+| Hatalı çağrı (429 dahil) | %1'in altı; her evrede, toplamda ve her çağrı türünde ayrı | yol haritası |
+| Hatalı çağrı, 2 dakikalık sıçramada | %5'in altı | uygulama yeniden dener; fazlası kesintidir |
+| Kaybolan yazma, başka kişinin kaydı | 0 | yol haritası |
+| Sıçramadan sonra | 5 dakika içinde yine bu sınırlar | yol haritası |
+| Günün ilk olay yazması, ortanca | 50 ms | yol haritası; O2-103 bu yükte 4,1 ms, bütün tavanlar doluyken 35,9 ms ölçtü |
+| p95 giriş | 1.500 ms | ilk tahmin (OST-027) |
+| Kalan test verisi | 0 satır | her koşunun sonunda sayılır |
 
-## Yerel giriş sınırı (429) nasıl ele alınır
-Yerel `supabase/config.toml` içinde `sign_in_sign_ups = 30` (5 dk'da IP başına). Tek makineden her döngüde parola girişi bu sınıra takılır. Bu yüzden senaryo girişi döngüde yapmaz: `setup()` her hesap için bir kez giriş yapar ve belirteçleri `default` fonksiyonuna paylaşır (`K6_TOKEN_MAX`, varsayılan 30, sınırı aşmaz). Sonuçlar:
-- `K6_VUS` belirteç sayısından çoksa sanal kullanıcılar belirteçleri dönüşümlü paylaşır. Üyelik ucunun kullanıcı başına 90 çağrı/10 dk sınırı bu durumda aşılır ve 429 görülür; bu beklenen ve ölçülen bir sonuçtur, hata gizlenmez.
-- 1000 ayrı hesapla giriş için yerel sınırın yükseltilmesi gerekir. `supabase/config.toml` bu işte değiştirilmez; yerel sınırı yükseltmek ayrı bir karardır, canlı ayara dokunulmaz.
-- 429 oranı senaryodaki `yanit_429` (Rate) ve `yanit_429_say` (Counter) metriklerinden okunur ve rapor şablonundaki "429 oranı" alanına yazılır. k6 varsayılanı 429'u `http_req_failed` içinde sayar; rapor hata oranını yorumlarken bu ayrım notlanır.
-- `K6_VUS` hazırlanmış hesap sayısını aşarsa `setup()` yalnız var olan hesaplarla giriş yapar; eksik hesap 429 değil 400 verir ve rapora yazılır.
+Süre sınırları `steady` ve `recovered` evrelerinde geçerlidir. Sıçramadaki süre ve sonraki 5 dakikanın (`settling`) süre ve hataları yazılır ama yargılanmaz; kayıp ve karışma her evrede yargılanır. Az çağrılı bir türde (kısa koşu, yineleme) tek hata %1'i aşabilir ve kırmızı olur; bu bilerek katıdır. Kayıp sayısı görülme sayısıdır: aynı kayıp yazma birden çok kez sayılabilir.
 
-## Nasıl koşulur
-1. Hedef yalnız yerel yığın: `docs/80-YEREL-SUPABASE.md` (API `http://127.0.0.1:55321`, koşucuya kilitli port). Canlı adres ve canlı anahtar bu senaryoya verilmez.
-2. Yerel yığında `k6-user-1@example.test` … `k6-user-1000@example.test` hesaplarını (e-posta onaylı, ortak test parolası) önceden hazırla.
-3. Ortam: `K6_API_KEY` (yerel yayımlanabilir anahtar; `supabase status -o env` çıktısından yalnız süreç ortamına), `K6_PASSWORD`; isteğe bağlı `K6_BASE_URL`, `K6_VUS`, `K6_DURATION`, `K6_RAMP`. Anahtar ve parola dosyaya, komut satırına, rapora yazılmaz.
-4. `k6 run docs/yuk/k6-hesap-uyelik.js` (ağır iştir: `agir-is-kilidi` ile).
-5. Önce `K6_VUS=10 K6_DURATION=30s` ile kısa deneme; beklenen durum kodları (200) bu denemede doğrulanır, senaryoda henüz doğrulanmadı (koşulmadı). Cihaz belirteci uç noktanın kuralına (`^[A-Za-z0-9_-]{43,128}$`) göre 48 karakter üretilir; bu da koşulmadı.
+## Karar
+| Karar | Anlamı | Çıkış |
+|---|---|---|
+| `GREEN` | Yük gerçekten oluştu ve bütün sınırlar tuttu | 0 |
+| `RED` | Yükün tam oluştuğu bir evrede sınır aşıldı. Kayıp, karışma, kalan veri ve aşırı yükte durma her durumda kırmızıdır | 1 |
+| `NOT_A_MEASUREMENT` | Yük oluşmadı: bir evrede planlanan çağrıların %99'undan azı yapıldı, bu bilgisayar çağrıları geç gönderdi (p95 250 ms üstü), bir çağrı türü hiç sorulmadı ya da herkes okuyup yazmadı. Yeşil değildir | 3 |
+| `REFUSED` | Koşu başlamadan reddedildi (hedef, kota, eski kalıntı) | 2 |
+| `TEST DATA LEFT` | Test verisi kaldı ya da kalıp kalmadığı okunamadı: `clean-trial` gerekir | 4 |
 
-## BLOCKED_BUDGET
-Ücretsiz/yerel ortamda 1000 eşzamanlı kullanıcının kanıtı alınamazsa (bellek, CPU, edge işlev sınırı) sonuç `BLOCKED_BUDGET` yazılır; ölçülen en yüksek eşzamanlılık ve darboğaz kaydedilir. Ücretli katman ya da bulut test ortamı kurucu adımıdır (OST-035); yeni para harcama kurucu sözü ister.
+Üç tam dakika art arda çağrıların beşte biri düşerse koşu kendisi durur. Kırmızı bir koşu yeşil olana kadar tekrarlanmaz; her koşu yazılır.
 
-## Rapor şablonu
-| Alan | Değer |
-|---|---|
-| Tarih (YYYY-MM-DD) | ölçülmedi |
-| Ortam ve makine | ölçülmedi |
-| Senaryo commit SHA | ölçülmedi |
-| Sanal kullanıcı (en çok) | ölçülmedi |
-| Hata oranı | ölçülmedi |
-| p95 giriş / üyelik / doğrulama | ölçülmedi |
-| Eşikler | ölçülmedi |
-| Sonuç (GEÇTİ / KALDI / BLOCKED_BUDGET) | ölçülmedi |
-| 429 oranı (`yanit_429`) ve sayısı (`yanit_429_say`) | ölçülmedi |
-| Setup'ta giriş yapılan hesap sayısı (`K6_TOKEN_MAX`) | ölçülmedi |
-| Notlar (darboğaz) | ölçülmedi |
+## Yerel koşu
+1. Mac sakin olmalı (`docs/80-YEREL-SUPABASE.md`: yük 30'un, boş bellek %15'in doğru tarafında) ve aynı anda başka ağır iş olmamalı. Betik bunu denetlemez.
+2. `python3 tools/load_run/load_run.py local --short --out-dir YENİ_KLASÖR` (40 kişi, 80'e sıçrama, yaklaşık 4 dakika yük).
+3. Aynı komut `--short` olmadan: tam koşu, 47 dakika yük. `--people N` daha az kişiyle koşar (sıçrama iki katıdır); rapor bunun tam plan olmadığını yazar.
+4. `--slow-ms 1500`: kopyadaki ilerleme işlevi bilerek yavaşlatılır; sonuç kırmızı **olmalıdır**.
+
+Betik `supabase/` klasörünün geçici bir kopyasını kullanır, yığını kendisi açar ve kapatır; depodaki ayarlar değişmez. Kopyada şunlar farklıdır ve rapora yazılır:
+- giriş ve belirteç yenileme sınırı yükselir, çünkü burada 2.000 kişi tek adresten girer;
+- veritabanı 400, geçit (Kong) 8.192 bağlantı kabul eder. 512 bağlantılı geçitte bekleyen çağrılar bütün bağlantıları tutuyor, işlevler aynı geçitten geçen kendi isteklerini yapamıyor ve yığın kalıcı olarak duruyordu;
+- giriş hizmeti veritabanına 20 bağlantılık bir havuzla bağlanır. Havuzsuz geliştirme ayarı her sorgu için yeni bağlantı açıyordu (dakikada yaklaşık 10.000);
+- ilerleme ve gözlem anahtarları açıktır, alarm postasını betiğin kendi posta kutusu alır.
+
+Bu üç bağlantı ayarı geliştirme yığınına aittir; barındırılan projenin ayarları hakkında bir şey söylemez.
+
+## Deneme projesi
+Kurulum ve değişkenler: `docs/93-DENEME-PROJESI-KURULUMU.md`. Ek olarak `MOTION_TRIAL_FORBIDDEN_NAME` (canlı projenin adı) ve `MOTION_TRIAL_PUBLISHABLE_KEY` gerekir.
+- Hedefin kimliği **her istekten önce** yeniden okunur; canlı proje hem kimliğiyle hem adıyla reddedilir. Veritabanına her yazmadan önce sağlayıcıya hangi proje olduğu yeniden sorulur.
+- Gizli anahtar kabul edilmez, yalnız yayımlanabilir anahtar.
+- `--period-began YYYY-AA-GG`: faturalama döneminin ilk günü. Betik kendi koşularının kullanımını bu bilgisayarda ayrıca yazar; sayfa geç güncellenebildiği için son iki günün koşuları elle verilen sayıya eklenir.
+- `--used-calls` ve `--used-mb`: sağlayıcının kullanım sayfasında **bütün kuruluşun** bu dönemki toplamı (kota projeye değil kuruluşa aittir). `--own-mb`: bu koşunun en çok taşıyabileceği veri. Temkinli sayılır: gönderilen, alınan, yanıtın açılmış boyutu (işlevin kendi veritabanı isteği de çıkış sayılabilir) ve çağrı başına 2 KB. Tam koşu yaklaşık 2.820 MB ister; daha azı verilirse koşu başlamaz. Sağlayıcının nasıl saydığı bilinmez: kısa koşudan sonra sayfadaki artış betiğin sayısıyla karşılaştırılır. Koşu kuruluşu ücretsiz planın %80'inin üstüne çıkaracaksa başlamaz; kendi payı dolunca durur.
+- Oturum koşudan önce bitecekse koşu başlamaz. Dakikada 28 girişle 2.000 kişi 71 dakika sürer; tam koşudan önce deneme projesinde giriş sınırı yükseltilmeli ve `--sign-ins-per-minute` buna göre verilmelidir.
+- Yarıda öldürülen koşunun kalıntısı: `load_run.py clean-trial`; gözlem sayaçları da koşudan kaldıysa `--with-counters`.
+- Barındırılan projenin işlemci ve bellek kullanımı okunmaz; sağlayıcının panelinden elle alınır.
+
+## Yerel koşuların sonuçları (2026-12-23)
+**Barındırılan projenin sayıları DEĞİLDİR.** Koşular bu Mac'te değil, GitHub'ın 4 işlemcili makinesinde, aynı tek kullanımlık yerel yığınla yapıldı: Mac'in yükü bütün sabah 35 ile 300 arasındaydı (sınır 30). "Yük" o makinenin 1 dakikalık ortalamasıdır; yükü üreten betik de aynı işlemcileri kullanır. Süreler p95, ms, `steady` evresi.
+
+| Koşu | Kişi (sıçrama) | Yük | Okuma | Yazma | Üyelik | Sonuç |
+|---|---|---|---|---|---|---|
+| 2 | 1.000 (2.000) | 1–25 | 3.153 | 3.328 | yanıt yok | `RED`, 9. dakikada durdu: geçidin 512 bağlantısı doldu (1. turda da aynı durma) |
+| 2 | 400 (800) | 4–17 | 3.152 | 149 | 4.372 | `NOT_A_MEASUREMENT`, hatalar %13,8'e kadar |
+| 3 | 400 (800) | 2–15 | 431 | 93 | 536 | `RED`, yalnız üyelik süresi (geçit genişletilmiş) |
+| 3 | 1.000 (2.000) | 2–20 | 9.884 | 9.773 | yanıt yok | `RED`, 7. dakikada durdu: giriş hizmeti dakikada yaklaşık 10.000 veritabanı bağlantısı açtı |
+| 4 | 40 (80) | 0–1 | 34 | 40 | 29 | `GREEN` |
+| 4 | 40 (80), ilerleme işlevi 1.500 ms yavaş | 0–1 | **1.535** | **1.538** | 21 | `RED`, istendiği gibi: yalnız okuma ve yazma süresi |
+| 4 | 400 (800) | 1 | 27 | 28 | 25 | `GREEN` (giriş hizmeti havuzlu) |
+| 4 | **1.000 (2.000), tam plan** | 2–6 | **58** | **73** | **52** | **`GREEN`** |
+| 5 | 40 (80) | 0–1 | 29 | 29 | 21 | `GREEN` |
+| 5 | 40 (80), ilerleme işlevi 1.500 ms yavaş | 0–1 | **1.527** | **1.532** | 19 | `RED`, istendiği gibi |
+| 5 | 400 (800) | 1–2 | 20 | 22 | 17 | `GREEN` |
+| 5 | **1.000 (2.000), tam plan, betiklerin son hali** | 1–3 | **117** | **149** | **106** | **`GREEN`** |
+
+Tam koşu (4): planlanan 152.266 çağrının hepsi yapıldı, 174'ü (%0,1) hatalı; kaybolan ve karışan kayıt 0, kalan veri 0. Sıçramada (yük 10–11) hatalar %0,7; p95 okuma 1.737, yazma 1.222, üyelik 4.503 ms. Son beş dakikada (yük 2–4) yine 54 / 69 / 43 ms. Giriş (2.000 kişi) p95 78 ms. Günün ilk olay yazması ortanca 7,0 ms (sınır 50). Tablodaki bütün koşularda, kırmızı olanlarda da, kaybolan ve karışan kayıt 0 ve kalan veri 0'dır; 2. turun tam koşusunda durma anında 1.000 yazmanın yanıtı yoktu.
+
+Tam koşu (5): 152.271 çağrının hepsi yapıldı, 83'i (%0,1) hatalı; kaybolan, karışan ve kalan 0. Sıçramada p95 okuma 299, yazma 373, üyelik 236 ms. Sayılan veri 2.621 MB (istenen pay 2.820 MB). İki yeşil tam koşu arasındaki fark (58 ve 117 ms) aynı yığında iki ayrı makinede ölçüldü; nedeni araştırılmadı.
+
+- **Kırmızı koşuların nedeni işlevlerimiz değil, geliştirme yığınının bağlantı ayarlarıydı.** Barındırılan projenin aynı yükü taşıyıp taşımadığını yalnız deneme projesindeki koşu gösterir.
+- Sağlık alarmı (O2-099) yük altında 40–154 ms içinde yanıt verdi. Yeşil tam koşuda her on dakikada `ok` dedi ve yalnız ilk çağrıda "alarm çalışıyor" postası gitti. Yavaş işlevli koşuda da ilk dakikada `ok`, sonra `too_soon` dedi: yavaşlığı bildirmedi. Kırmızı tam koşularda yalnız ilk dakikada, yani bozulmadan önce soruldu; bir kesintiyi bildirip bildirmediği burada **sınanmadı**.
+- En çok süre alan sorgu, her çağrıda yapılan erişim denetimidir (ortalama 1,0 ms).
 
 # Yerel p95 Ölçümü: Üyelik Okuması (O2-101, OST-217)
 
