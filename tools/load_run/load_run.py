@@ -20,6 +20,7 @@ import base64
 import contextlib
 import csv
 import dataclasses
+import email.header
 import json
 import os
 import re
@@ -113,7 +114,8 @@ order by s.total_exec_time desc limit 10"""
 
 DATABASE = """select count(*) as connections, count(*) filter (where state = 'active') as active,
   count(*) filter (where wait_event_type = 'Lock') as waiting,
-  (select round(pg_database_size(current_database()) / 1e6) from (select 1) x) as mb
+  (select round(pg_database_size(current_database()) / 1e6) from (select 1) x) as mb,
+  (select sessions from pg_stat_database where datname = current_database()) as opened
 from pg_stat_activity where datname = current_database()"""
 
 # The first event of a day, tomorrow's, on the tables as the run filled them.
@@ -312,7 +314,7 @@ def run(place: Place, profile: Profile, out: Path, say: Callable[[str], None] = 
             place.prove()
             found = {"minute": minute, **place.rows(DATABASE)[0], **place.machine()}
             minutes.append(found)
-            if minute == 1 or minute % 10 == 0 or minute * 60 == profile.end:
+            if minute == 1 or minute % 10 == 0 or minute == profile.end // 60:
                 if told := place.alarm():
                     alarms.append(f"minute {minute}: {told}")
             # In the middle of the steady load, ten times.
@@ -390,6 +392,7 @@ def write_report(out: Path, place: Place, profile: Profile, crowd: crowds.Crowd,
 
 # -------------------------------------------------------------- local stack
 MAIL_PORT = 55325
+DB_CONNECTIONS, GATEWAY_CONNECTIONS = 400, 8192
 
 
 class Mail(socketserver.StreamRequestHandler):
@@ -407,6 +410,7 @@ class Mail(socketserver.StreamRequestHandler):
                 while (line := self.rfile.readline(2000)) not in (b"", b".\r\n"):
                     if line.lower().startswith(b"subject:") and not subject:
                         subject = line[8:].decode("utf-8", "replace").strip()
+                subject = str(email.header.make_header(email.header.decode_header(subject)))
                 self.server.mails.append(subject or "without a subject")  # type: ignore[attr-defined]
             self.wfile.write({b"AUTH": b"235 ok\r\n", b"QUIT": b"221 bye\r\n"}.get(word, b"250 ok\r\n"))
             if word == b"QUIT":
@@ -442,7 +446,7 @@ def local_tree(root: Path, alarm_key: str, slow_ms: int) -> None:
     shutil.copytree(source.ROOT / "supabase", root / "supabase",
                     ignore=shutil.ignore_patterns(".temp", ".branches", ".env*", "tests"))
     path = root / "supabase/config.toml"
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8") + f"\n[db.settings]\nmax_connections = {DB_CONNECTIONS}\n"
     # 2,000 people do not sign in from one address, here they do.
     for old, new in (("sign_in_sign_ups = 30\n", "sign_in_sign_ups = 100000\n"),
                      ("token_refresh = 150\n", "token_refresh = 100000\n")):
@@ -460,6 +464,29 @@ def local_tree(root: Path, alarm_key: str, slow_ms: int) -> None:
         path.write_text(replace_once(path.read_text(encoding="utf-8"), first,
                                      f"{first}  await new Promise((go) => setTimeout(go, {slow_ms}));\n"),
                         encoding="utf-8")
+
+
+def widen_gateway() -> str:
+    """The development gateway allows 512 connections. Our functions ask the database
+    through the same gateway: when waiting calls hold all of them, no function can
+    finish, and the stack stands still for good. The hosted gateway is another one."""
+    env = {**local_run.CLEAN, "DOCKER_HOST": local_run.DOCKER}
+
+    def docker(*args: str) -> str:
+        done = subprocess.run(["docker", *args], env=env, capture_output=True, text=True, timeout=120)
+        if done.returncode:
+            raise Failure(f"docker {args[0]}: {done.stderr[-500:]}")
+        return done.stdout
+    names = [n for n in docker("ps", "--format", "{{.Names}}").splitlines() if n.startswith("supabase_kong_")]
+    if len(names) != 1:
+        raise Failure("the gateway of the local stack was not found")
+    docker("exec", "-e", f"KONG_NGINX_EVENTS_WORKER_CONNECTIONS={GATEWAY_CONNECTIONS}",
+           "-e", f"KONG_NGINX_MAIN_WORKER_RLIMIT_NOFILE={2 * GATEWAY_CONNECTIONS}", names[0], "kong", "reload")
+    text = docker("exec", names[0], "sh", "-c", "cat /usr/local/kong/nginx.conf")
+    if f"worker_connections {GATEWAY_CONNECTIONS};" not in text:
+        raise Failure("the gateway did not take the new number of connections")
+    time.sleep(5)  # the old worker hands over
+    return f"gateway connections {GATEWAY_CONNECTIONS} (512 before)"
 
 
 def replace_once(text: str, old: str, new: str) -> str:
@@ -486,7 +513,11 @@ def local_stack(slow_ms: int) -> Iterator[LocalPlace]:
             try:
                 local_run.suite("up", root=root)
                 local_run.suite("reset", root=root)
-                yield LocalPlace(alarm_key, mails)
+                raised = widen_gateway()
+                place = LocalPlace(alarm_key, mails)
+                limit = place.rows("select current_setting('max_connections') as n")[0]["n"]
+                place.note += f" Raised for this run only: {raised}, database connections {limit} (100 before)."
+                yield place
             finally:
                 local_run.suite("down", root=root)
     finally:

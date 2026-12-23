@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -131,6 +132,12 @@ class CrowdTest(unittest.TestCase):
         verdict, reasons = self.walk(self.crowd())
         self.assertNotEqual(verdict, "GREEN")
         self.assertTrue(any(r.startswith("steady: read p95") for r in reasons), reasons)
+
+    def test_waiting_for_the_answer_before_is_not_the_delay_of_this_computer(self) -> None:
+        self.server.delay = 1.5  # longer than a slot: every next call is due before the answer
+        crowd = self.crowd()
+        crowd.run(lambda minute: None, "restore")
+        self.assertLess(percentile([s.late_ms for s in crowd.samples], .95), 250)
 
     def test_a_lost_answer_is_sent_again_and_nothing_is_lost(self) -> None:
         seen: set[str] = set()
@@ -352,7 +359,9 @@ class TreeTest(unittest.TestCase):
             load_run.local_tree(Path(folder), "k" * 32, 1500)
             copy = Path(folder) / "supabase"
             self.assertIn("setTimeout(go, 1500)", (copy / "functions/motion-ostinato-progress/index.ts").read_text())
-            self.assertIn("sign_in_sign_ups = 100000", (copy / "config.toml").read_text())
+            settings = tomllib.loads((copy / "config.toml").read_text())
+            self.assertEqual(settings["db"]["settings"]["max_connections"], 400)
+            self.assertEqual(settings["auth"]["rate_limit"]["sign_in_sign_ups"], 100000)
             self.assertIn("MOTION_OSTINATO_PROGRESS_MODE=on\n", (copy / "functions/.env").read_text())
         self.assertEqual(path.read_bytes(), before)
 
@@ -361,12 +370,12 @@ class TreeTest(unittest.TestCase):
             talk = line.makefile("rwb")
             for say, want in (("", b"220"), ("EHLO x", b"250"), ("AUTH PLAIN eA==", b"235"), ("MAIL FROM:<a@b.c>", b"250"),
                               ("RCPT TO:<a@b.c>", b"250"), ("DATA", b"354"),
-                              ("Subject: load is high\r\n\r\nSubject: no\r\n.", b"250"), ("QUIT", b"221")):
+                              ("Subject: =?UTF-8?B?ecO8aw==?=\r\n\r\nSubject: no\r\n.", b"250"), ("QUIT", b"221")):
                 if say:
                     talk.write(say.encode() + b"\r\n")
                     talk.flush()
                 self.assertEqual(talk.readline()[:3], want, say)
-        self.assertEqual(mails, ["load is high"])
+        self.assertEqual(mails, ["yük"])
 
     def test_only_accounts_of_this_row_are_removed(self) -> None:
         self.assertIn("like '0a220000-0102-%'", load_run.CLEAN)
