@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (O2-116, no network while signed in)
+
+No public API change except one optional parameter of `forTesting`.
+
+- A person the server confirmed in this run stays signed in when the session cannot be renewed or checked because no answer comes (transport error, 5xx, timeout). Before, `MotionAccountRuntime` went to `unavailable` and `MotionIdentityGate` covered the app. Phase, `userId` and the screen under the gate stay as they are.
+- An unanswered check is repeated every 30 seconds and on app resume. A refusal (revoked session, deleted account, another person) closes the account when it arrives, also when it comes after the wait has ended.
+- `isCurrentSessionVerified` therefore also stays true, for the confirmed person only, while the server is out of reach. Requests to the server are still judged by the server. `refreshIdentity()` still completes with the error.
+- Unchanged: a start without a network does not open the account, a sign-in without a confirmation stays closed, other stream errors close, and the membership grace period keeps its limit.
+
 ## Unreleased (O2-058, session restore ordering)
 
 No public API change.

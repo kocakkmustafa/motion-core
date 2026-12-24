@@ -113,6 +113,11 @@ bool motionReplacedWithoutEvent(MotionAccountRuntime runtime) {
       !identical(real._client.auth.currentSession, real._announcedSession);
 }
 
+/// Whether [error] only says that the server could not be reached, while the
+/// open person is the one it confirmed before.
+bool motionStaysOpen(MotionAccountRuntime runtime, Object error) =>
+    _realRuntimes[runtime]?._staysOpen(error) ?? false;
+
 /// One small bootstrap for every Motion app. Hosts only need this package;
 /// the publishable key is public configuration, never a service-role secret.
 class MotionAccountRuntime with WidgetsBindingObserver {
@@ -129,6 +134,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     this._receiptReadTimeout,
     this._reconcileTimeout,
     this._guestTimeout,
+    this._outageRecheck,
     Duration? replacementWatch,
   ) : _userId = _OwnedValueNotifier<String?>(null),
       _phase = _OwnedValueNotifier<MotionIdentityPhase>(
@@ -167,6 +173,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         if (state.event == AuthChangeEvent.signedOut) {
           _verificationGeneration++;
           _clearIdentityProof();
+          _knownUserId = null;
           _userId.value = null;
           _phase.value = MotionIdentityPhase.signedOut;
           _notifyIdentityVerification();
@@ -202,17 +209,21 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         _observeCurrentSession();
         if (_disposed) return;
         _syncMembershipOwner();
+        // No answer is not a refusal: the SDK tries again by itself, and a
+        // refused renewal arrives as signedOut.
+        if (_staysOpen(error)) return;
         _verificationGeneration++;
         _clearIdentityProof();
+        _knownUserId = null;
         _userId.value = null;
         // OST-059: the SDK publishes a failed deep-link code exchange (a foreign
         // or malformed callback link, a missing PKCE verifier) as an AuthException
         // on this stream. That says nothing about the session that is already
         // open, so it must not close the account gate: let the server decide
         // (getUser). A sound session ends verified; an unreachable or
-        // contradicting server ends honestly unavailable. Network errors
-        // (AuthRetryableFetchException), non-auth errors and a signed-out device
-        // keep the old behaviour exactly.
+        // contradicting server ends honestly unavailable. Network errors of a
+        // person who is not confirmed yet, non-auth errors and a signed-out
+        // device keep the old behaviour exactly.
         if (_client.auth.currentUser != null && isCallbackAuthError(error)) {
           _phase.value = MotionIdentityPhase.verifying;
           _notifyIdentityVerification();
@@ -247,6 +258,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   final Duration _receiptReadTimeout;
   final Duration _reconcileTimeout;
   final Duration _guestTimeout;
+  final Duration _outageRecheck;
   // Admitted per-UUID cleanup. A UUID's erase runs at most once at a time:
   // identity, receipt and retried passes join the same ticket. A caller's
   // deadline ends only its own wait, never the admitted cleanup.
@@ -263,6 +275,11 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   Session? _acceptedSession;
   String? _acceptedUserId;
   String? _acceptedAccessToken;
+  // The person the server confirmed in this run and has not refused since. Ends
+  // with a refusal, a sign-out, a guest choice and a change of the account.
+  String? _knownUserId;
+  // Set while the last check of the open person got no answer.
+  Timer? _outageTimer;
   // Observation only: this reference is neither proof nor a host storage epoch.
   Session? _observedSession;
   // The last Session an Auth event carried, and the one last sent for a check.
@@ -313,6 +330,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     Duration operationTimeout = const Duration(seconds: 20),
     MotionMembershipCache? membershipCache,
     Duration? replacementWatch,
+    Duration outageRecheck = const Duration(seconds: 30),
   }) {
     final receipt = wasAccountDeleted ?? (_) async => false;
     return MotionAccountRuntime._(
@@ -336,6 +354,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       receiptReadTimeout,
       reconcileTimeout,
       guestTimeout,
+      outageRecheck,
       replacementWatch,
     );
   }
@@ -356,6 +375,9 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   ///
   /// A same-UUID/token replacement has no inherited proof. A valid proof for
   /// the unchanged Session stays usable while an ordinary refresh is pending.
+  /// When a check gets no answer at all (no network, server down), the person
+  /// confirmed before stays accepted, also with a renewed Session, until the
+  /// next answer; see [refreshIdentity].
   /// This is current proof, not evidence that a particular awaited call won.
   bool get isCurrentSessionVerified {
     final current = _client.auth.currentSession;
@@ -380,6 +402,54 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     _acceptedSession = null;
     _acceptedUserId = null;
     _acceptedAccessToken = null;
+  }
+
+  void _accept(Session session) {
+    _acceptedSession = session;
+    _acceptedUserId = session.user.id;
+    _acceptedAccessToken = session.accessToken;
+    _observedSession = session;
+    _knownUserId = session.user.id;
+    _userId.value = session.user.id;
+    _phase.value = MotionIdentityPhase.verified;
+    _notifyIdentityVerification();
+  }
+
+  /// Closes the account until the next accepted proof.
+  void _closeUnavailable() {
+    _outageTimer?.cancel();
+    _clearIdentityProof();
+    _knownUserId = null;
+    _userId.value = null;
+    _phase.value = MotionIdentityPhase.unavailable;
+    _notifyIdentityVerification();
+  }
+
+  /// No definite answer: transport failure, 5xx or the end of the wait.
+  static bool _isOutage(Object error) =>
+      error is AuthRetryableFetchException || error is TimeoutException;
+
+  bool _staysOpen(Object error) =>
+      !_disposed &&
+      _isOutage(error) &&
+      _knownUserId != null &&
+      _client.auth.currentUser?.id == _knownUserId;
+
+  /// Asks again later, for as long as no answer comes. A Session past its
+  /// expiry is not asked for: the SDK renews it, and that answer decides.
+  void _recheckAfterOutage() {
+    _outageTimer?.cancel();
+    _outageTimer = Timer(_outageRecheck, _recheckOutageNow);
+  }
+
+  void _recheckOutageNow() {
+    _outageTimer?.cancel();
+    _outageTimer = null;
+    final session = _client.auth.currentSession;
+    if (_disposed || session == null || session.user.id != _knownUserId) return;
+    if (_runningGeneration == _verificationGeneration) return;
+    if (session.isExpired) return _recheckAfterOutage();
+    unawaited(_verifyWithoutUnhandledError(explicit: false));
   }
 
   void _notifyIdentityVerification() {
@@ -409,6 +479,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     final current = _client.auth.currentSession;
     if (identical(current, _observedSession)) return;
     _observedSession = current;
+    if (current?.user.id != _knownUserId) _knownUserId = null;
     _clearIdentityProof();
     _notifyIdentityVerification();
   }
@@ -435,6 +506,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     if (leaving != null) _endedUserIds.add(leaving);
     _verificationGeneration++;
     _clearIdentityProof();
+    _knownUserId = null;
     _notifyIdentityVerification();
     if (_disposed) return;
     // The SDK discards the memory Session before remote logout. A stalled
@@ -502,6 +574,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _checkReplacedSession();
+      if (_outageTimer != null) _recheckOutageNow();
       unawaited(_reconcileWithoutUnhandledError());
     }
   }
@@ -613,10 +686,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       deletionSession = _client.auth.currentSession;
       deletionToken = deletionSession?.accessToken;
       deletionGeneration = ++_verificationGeneration;
-      _clearIdentityProof();
-      _userId.value = null;
-      _phase.value = MotionIdentityPhase.unavailable;
-      _notifyIdentityVerification();
+      _closeUnavailable();
     }
     await _onDeletedAccount(id);
     _observeCurrentSession();
@@ -696,10 +766,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     if (_recheckCount >= _maxRechecks) {
       // Replaced again and again: end closed, with retry and guest on screen.
       _checkedSession = current;
-      _clearIdentityProof();
-      _userId.value = null;
-      _phase.value = MotionIdentityPhase.unavailable;
-      _notifyIdentityVerification();
+      _closeUnavailable();
       return;
     }
     if (_recheckTimer?.isActive ?? false) return;
@@ -716,7 +783,9 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   /// Completion can also mean this request was superseded. Hosts query
   /// isCurrentSessionVerified and recheck their captured Session/storage ticket.
   /// An unchanged, already verified Session keeps its previous proof pending
-  /// refresh; a latest matching error or timeout invalidates it.
+  /// refresh; a latest matching refusal invalidates it. Without an answer the
+  /// call fails, but the person confirmed before stays accepted: the runtime
+  /// asks again by itself, and a refusal then closes the account at once.
   ///
   /// When the Session was replaced during the check, its answer is dropped and
   /// the current Session is checked by itself, with a limit on repeats. This
@@ -736,7 +805,9 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     final generation = ++_verificationGeneration;
     _checkedSession = claimedSession;
     _recheckTimer?.cancel();
-    if (claimedId == null) {
+    _outageTimer?.cancel();
+    _outageTimer = null;
+    if (claimedSession == null || claimedId == null) {
       _clearIdentityProof();
       _userId.value = null;
       _phase.value = MotionIdentityPhase.signedOut;
@@ -752,20 +823,22 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     _runningGeneration = generation;
     // One total budget for getUser and any cleanup/logout it admits.
     final deadline = MotionDeadline(_identityTotalTimeout);
+    bool isCurrent() => _isCurrentVerification(
+      generation,
+      claimedId,
+      claimedToken,
+      claimedSession,
+    );
+    final answer = _client.auth.getUser(claimedToken);
     try {
       final verified = await deadline.raceWithin(
         _identityVerificationTimeout,
-        _client.auth.getUser(claimedToken),
+        answer,
       );
       // Observe the actual Session, not the stale request's Session. A newer
       // accepted proof for the actual Session must survive this completion.
       _observeCurrentSession();
-      if (!_isCurrentVerification(
-        generation,
-        claimedId,
-        claimedToken,
-        claimedSession,
-      )) {
+      if (!isCurrent()) {
         _recheckIfReplaced(generation);
         return;
       }
@@ -773,30 +846,25 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         throw StateError('Motion account identity mismatch');
       }
       // Only a latest matching Auth success may capture accepted credentials.
-      _acceptedSession = claimedSession;
-      _acceptedUserId = claimedId;
-      _acceptedAccessToken = claimedToken;
-      _observedSession = claimedSession;
       _recheckCount = 0;
-      _userId.value = claimedId;
-      _phase.value = MotionIdentityPhase.verified;
-      _notifyIdentityVerification();
-    } on AuthException catch (error) {
+      _accept(claimedSession);
+    } catch (error) {
       _observeCurrentSession();
-      if (!_isCurrentVerification(
-        generation,
-        claimedId,
-        claimedToken,
-        claimedSession,
-      )) {
+      if (!isCurrent()) {
         _recheckIfReplaced(generation);
-        return;
+        if (error is AuthException) return;
+        rethrow;
       }
-      _clearIdentityProof();
-      _userId.value = null;
-      _phase.value = MotionIdentityPhase.unavailable;
-      _notifyIdentityVerification();
-      if (error.code == 'user_not_found') {
+      if (_staysOpen(error)) {
+        _recheckAfterOutage();
+        if (!isCurrentSessionVerified) _accept(claimedSession);
+        if (error is TimeoutException) {
+          _followLateAnswer(answer, claimedId, isCurrent);
+        }
+        rethrow;
+      }
+      _closeUnavailable();
+      if (error is AuthException && error.code == 'user_not_found') {
         // Explicit matching user_not_found admits this UUID's cleanup. When the
         // budget ends first the cleanup keeps running; this call reports it as
         // pending (not success) and the gate stays closed.
@@ -808,26 +876,32 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         return;
       }
       rethrow;
-    } catch (_) {
-      _observeCurrentSession();
-      if (_isCurrentVerification(
-        generation,
-        claimedId,
-        claimedToken,
-        claimedSession,
-      )) {
-        _clearIdentityProof();
-        _userId.value = null;
-        _phase.value = MotionIdentityPhase.unavailable;
-        _notifyIdentityVerification();
-      } else {
-        _recheckIfReplaced(generation);
-      }
-      rethrow;
     } finally {
       if (_runningGeneration == generation) _runningGeneration = null;
       deadline.close();
     }
+  }
+
+  /// The wait is over, the request is not: a refusal still closes the account
+  /// when it arrives, unless a newer check has taken over. A late success adds
+  /// nothing, the person is open already.
+  void _followLateAnswer(
+    Future<UserResponse> answer,
+    String id,
+    bool Function() isCurrent,
+  ) {
+    answer.then<void>(
+      (late) {
+        if (isCurrent() && late.user?.id != id) _closeUnavailable();
+      },
+      onError: (Object error) async {
+        if (_isOutage(error) || !isCurrent()) return;
+        _closeUnavailable();
+        if (error is AuthException && error.code == 'user_not_found') {
+          await _admitDeletedAccount(id);
+        }
+      },
+    ).ignore();
   }
 
   static Future<MotionAccountRuntime> initialize({
@@ -919,6 +993,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       receiptReadTimeout,
       const Duration(seconds: 20),
       const Duration(seconds: 20),
+      const Duration(seconds: 30),
       // The SDK's second restore is not awaited and reads the host's store,
       // which can be slow (Keychain, Keystore).
       const Duration(minutes: 1),
@@ -936,6 +1011,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     _receiptRetry?.cancel();
     _replacementWatch?.cancel();
     _recheckTimer?.cancel();
+    _outageTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _subscription.cancel();
     _receiptClient?.dispose();

@@ -187,13 +187,14 @@ void main() {
     expect(f.userChecks, 0);
   });
 
-  test('6. a retryable (network) auth error keeps the old unavailable behaviour',
+  test('6. a retryable (network) auth error keeps a verified session open',
       () async {
     final f = await _Fixture.boot();
     final checksBefore = f.userChecks;
     await f.flowError(AuthRetryableFetchException(message: 'offline'));
-    expect(f.runtime.phase.value, MotionIdentityPhase.unavailable);
-    expect(f.runtime.isCurrentSessionVerified, isFalse);
+    expect(f.phases, isEmpty);
+    expect(f.runtime.userId.value, _alice);
+    expect(f.runtime.isCurrentSessionVerified, isTrue);
     expect(f.userChecks, checksBefore);
   });
 

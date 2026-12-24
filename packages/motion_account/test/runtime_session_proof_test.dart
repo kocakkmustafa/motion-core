@@ -1076,7 +1076,7 @@ void main() {
     // The host storage epoch is outside Core; no filesystem behavior is claimed.
   });
 
-  testWidgets('latest real-zone timeout clears proof and ignores late success', (tester) async {
+  testWidgets('latest real-zone timeout keeps the accepted proof, also after a late success', (tester) async {
     final h = await _real(
       tester,
       () => _Harness.boot(tester: tester, timeout: const Duration(milliseconds: 100)),
@@ -1087,24 +1087,24 @@ void main() {
       final reply = await h.reply();
       expect(h.runtime.isCurrentSessionVerified, isTrue);
       await failed; // A bounded real-zone deadline; teardown needs no fake pump.
-      expect(h.runtime.isCurrentSessionVerified, isFalse);
-      expect(h.runtime.phase.value, MotionIdentityPhase.unavailable);
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
+      expect(h.runtime.phase.value, MotionIdentityPhase.verified);
       reply.succeed(_alice);
       await Future<void>.delayed(Duration.zero);
-      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      expect(h.runtime.isCurrentSessionVerified, isTrue);
       expect(h.clearedIds, isEmpty);
     });
   });
 
-  test('latest same-Session offline failure clears proof without cleanup', () async {
+  test('latest same-Session offline failure keeps the accepted proof without cleanup', () async {
     final h = await _Harness.boot();
     h.requests.hold = true;
     final failed = h.expectFailure(h.refresh(), throwsA(anything));
     final reply = await h.reply();
     reply.fail();
     await failed;
-    expect(h.runtime.isCurrentSessionVerified, isFalse);
-    expect(h.runtime.phase.value, MotionIdentityPhase.unavailable);
+    expect(h.runtime.isCurrentSessionVerified, isTrue);
+    expect(h.runtime.phase.value, MotionIdentityPhase.verified);
     expect(h.clearedIds, isEmpty);
   });
 
@@ -2083,7 +2083,9 @@ void main() {
   });
 
   for (final failure in ['denial', 'offline', 'timeout']) {
-    testWidgets('latest $failure hides admitted State without erasure and matching retry reveals it', (tester) async {
+    // Only a refusal hides the open account; no answer leaves it as it is.
+    final hides = failure == 'denial';
+    testWidgets('latest $failure ${hides ? 'hides' : 'keeps'} admitted State without erasure and matching retry reveals it', (tester) async {
       final h = await _real(tester, () => _Harness.boot(
         tester: tester, timeout: failure == 'timeout'
             ? const Duration(milliseconds: 100) : const Duration(seconds: 10),
@@ -2103,10 +2105,10 @@ void main() {
         if (failure == 'timeout') reply.succeed(_alice);
       });
       await tester.pump();
-      expect(h.runtime.isCurrentSessionVerified, isFalse);
+      expect(h.runtime.isCurrentSessionVerified, !hides);
       _expectRetained(ledger, state, navigator, route);
-      expect(state.acquire(), isFalse);
-      expect(find.text('ACCOUNT_PRIVATE initial'), findsNothing);
+      expect(state.acquire(), !hides);
+      expect(find.text('ACCOUNT_PRIVATE initial'), hides ? findsNothing : findsOneWidget);
       expect(h.clearedIds, isEmpty);
       await _real(tester, () async {
         h.requests.hold = false;

@@ -144,6 +144,8 @@ class _MotionIdentityGateBodyState extends State<_MotionIdentityGateBody> {
       (state) => _handleAuth(runtime, state),
       onError: (Object error, StackTrace __) {
         if (!_isBound(runtime) || runtime.isDisposed) return;
+        // A passing network error keeps the confirmed person's screen.
+        if (motionStaysOpen(runtime, error)) return;
         _guestRecovery = null; // A newer error supersedes any pending recovery.
         // OST-059: a deep-link callback failure says nothing about the open
         // session; the runtime re-verifies it with the server (phase verifying),
