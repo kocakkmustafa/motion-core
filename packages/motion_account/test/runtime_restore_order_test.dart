@@ -557,6 +557,23 @@ void main() {
       expect(host.record, isNotNull);
     });
 
+    test('a store without a note gets every queued write', () async {
+      final store = MotionOrderedSessionStorage(host);
+      final write = store.persistSession('synthetic');
+      final queued = store.persistSession(_session(_alice));
+      final removal = store.removePersistedSession();
+      host.waiting[0].complete();
+      await write;
+      await _until(() => host.waiting.length == 2);
+      host.waiting[1].complete();
+      await queued;
+      expect(host.record, _session(_alice));
+      await _until(() => host.waiting.length == 3);
+      host.waiting[2].complete();
+      await removal;
+      expect(host.record, isNull);
+    });
+
     test('a note that fails stops nothing', () async {
       final host = _NotingStore(_session(_alice))..noteFails = true;
       await MotionOrderedSessionStorage(host).removePersistedSession();

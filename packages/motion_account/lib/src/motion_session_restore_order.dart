@@ -9,11 +9,13 @@ import 'package:supabase_flutter/supabase_flutter.dart'
 abstract interface class MotionSignOutNote {
   /// Called when the account reports the sign-out, also while a write of the
   /// store is still running. That write must not lift the note when it ends;
-  /// only a later `persistSession` may.
+  /// only a later `persistSession` may. That one must win over a note that is
+  /// still being written: run both in one order.
   ///
   /// Only leave the note here, it may be called again: the removal follows in
   /// its order through `removePersistedSession` and leaves its own note too.
-  /// A store that wraps another implements this and forwards the call.
+  /// A store that wraps another implements this and forwards the call;
+  /// `MotionMigratingSessionStorage` does not do it by itself.
   Future<void> noteSignedOut();
 }
 
