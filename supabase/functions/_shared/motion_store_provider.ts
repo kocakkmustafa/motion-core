@@ -36,6 +36,35 @@ export interface StoreEvidence {
 
 export class StoreConfigurationError extends Error {}
 
+/** How long one lookup at a store may take, all its requests together (O2-116,
+ * release condition B25). A store that does not answer is a failed lookup,
+ * never a missing purchase: the row that was asked about stays as it is. A new
+ * purchase does not wait for an answer about the one it may replace
+ * (`motion_purchase_order.ts`), and another active row still counts. */
+export const STORE_REQUEST_TIMEOUT_MS = 8000;
+
+/** For the Apple library, which takes no abort signal: the wait ends, a late
+ * answer is not used. */
+export async function withinStoreLimit<T>(
+  work: Promise<T>,
+  limitMs = STORE_REQUEST_TIMEOUT_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("store request timed out")),
+          limitMs,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function requiredEnv(name: string): string {
   const value = Deno.env.get(name);
   if (!value) throw new StoreConfigurationError(`${name} is missing`);
@@ -145,7 +174,16 @@ export function lookupApplePurchase(
   return appleLookup(evidence, true);
 }
 
-async function appleLookup(
+/** One limit for both environments and the signature check, which asks Apple
+ * whether a certificate was withdrawn. */
+function appleLookup(
+  evidence: StoreEvidence,
+  notFoundIsAbsent: boolean,
+): Promise<StoreLookup> {
+  return withinStoreLimit(appleLookupSteps(evidence, notFoundIsAbsent));
+}
+
+async function appleLookupSteps(
   evidence: StoreEvidence,
   notFoundIsAbsent: boolean,
 ): Promise<StoreLookup> {
@@ -407,6 +445,7 @@ async function requestGoogleAccessToken(
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
       assertion,
     }),
+    signal: AbortSignal.timeout(STORE_REQUEST_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error("Google OAuth token request failed");
   const body: unknown = await response.json();
@@ -490,6 +529,8 @@ export async function lookupGooglePurchase(
   const token = evidence.verificationData;
   if (!token || token.length > 4096) return LOOKUP_ABSENT;
   const packageName = `com.yulalab.${evidence.originatingAppId}`;
+  // Runs from here on, so the access token and the purchase share it.
+  const limit = AbortSignal.timeout(STORE_REQUEST_TIMEOUT_MS);
   const accessToken = await googleAccessToken();
   const url =
     `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/purchases/subscriptionsv2/tokens/${
@@ -497,6 +538,7 @@ export async function lookupGooglePurchase(
     }`;
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
+    signal: limit,
   });
   if (response.status === 404) return LOOKUP_ABSENT;
   if (!response.ok) throw new Error("Google purchase lookup failed");
