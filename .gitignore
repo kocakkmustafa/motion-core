@@ -1,6 +1,7 @@
 .DS_Store
 build/
 .dart_tool/
+packages/*/coverage/
 node_modules/
 *.log
 
