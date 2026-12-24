@@ -27,10 +27,7 @@ Map<String, dynamic> _userJson(String id) => {
 String _token(String id, Duration left) => [
   for (final part in [
     {'alg': 'none'},
-    {
-      'sub': id,
-      'exp': DateTime.now().add(left).millisecondsSinceEpoch ~/ 1000,
-    },
+    {'sub': id, 'exp': DateTime.now().add(left).millisecondsSinceEpoch ~/ 1000},
   ])
     base64Url.encode(utf8.encode(jsonEncode(part))).replaceAll('=', ''),
   'x',
@@ -467,23 +464,26 @@ void main() {
   group('another person', () {
     const wait = Duration(milliseconds: 200);
 
-    test('signing in after an outage does not open without an answer', () async {
-      final rig = await _Rig.boot(outageRecheck: wait);
-      rig.user = _noNetwork;
-      await rig.renewalFails();
-      await expectLater(rig.runtime.refreshIdentity(), throwsA(anything));
-      expect(rig.open, isTrue);
-      await rig.client.auth.signInWithPassword(
-        email: 'b@example.invalid',
-        password: 'synthetic',
-      );
-      await rig.until(
-        () => rig.runtime.phase.value == MotionIdentityPhase.unavailable,
-      );
-      await Future<void>.delayed(wait * 2);
-      rig.expectClosed();
-      expect(rig.opened, [_alice]);
-    });
+    test(
+      'signing in after an outage does not open without an answer',
+      () async {
+        final rig = await _Rig.boot(outageRecheck: wait);
+        rig.user = _noNetwork;
+        await rig.renewalFails();
+        await expectLater(rig.runtime.refreshIdentity(), throwsA(anything));
+        expect(rig.open, isTrue);
+        await rig.client.auth.signInWithPassword(
+          email: 'b@example.invalid',
+          password: 'synthetic',
+        );
+        await rig.until(
+          () => rig.runtime.phase.value == MotionIdentityPhase.unavailable,
+        );
+        await Future<void>.delayed(wait * 2);
+        rig.expectClosed();
+        expect(rig.opened, [_alice]);
+      },
+    );
 
     test('is not closed or replaced by a late answer for the first', () async {
       for (final answer in [
@@ -513,8 +513,109 @@ void main() {
     });
   });
 
+  // A check that a newer one has overtaken still carries the server's word.
+  for (final (what, answer) in [
+    ('a revoked session', () => _refused('session_not_found')),
+    ('a deleted account', () => _refused('user_not_found')),
+    ('another person', () => _json(_userJson(_bob))),
+  ]) {
+    group('$what, told to an overtaken check', () {
+      const wait = Duration(milliseconds: 300);
+
+      /// Starts a check whose answer waits.
+      Future<Completer<http.Response>> ask(_Rig rig) async {
+        final waiting = Completer<http.Response>();
+        final asked = rig.userChecks;
+        rig.user = () => waiting.future;
+        unawaited(rig.runtime.refreshIdentity().catchError((Object _) {}));
+        await rig.until(() => rig.userChecks == asked + 1);
+        return waiting;
+      }
+
+      test('closes at once; only a confirmation opens again', () async {
+        for (final confirmed in [false, true]) {
+          final rig = await _Rig.boot(identityTimeout: wait);
+          final first = await ask(rig);
+          final second = await ask(rig);
+          first.complete(answer());
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          rig.expectClosed();
+          if (confirmed) second.complete(_json(_userJson(_alice)));
+          await Future<void>.delayed(wait * 2);
+          expect(rig.open, confirmed);
+          expect(rig.erased, isEmpty);
+        }
+      });
+
+      test('closes after the newer check got no answer', () async {
+        final rig = await _Rig.boot(identityTimeout: wait);
+        final first = await ask(rig);
+        rig.user = _noNetwork;
+        await expectLater(rig.runtime.refreshIdentity(), throwsA(anything));
+        expect(rig.open, isTrue);
+        first.complete(answer());
+        await rig.settle();
+        rig.expectClosed();
+        expect(rig.erased, isEmpty);
+      });
+
+      test('closes when it comes after its own wait as well', () async {
+        final rig = await _Rig.boot(identityTimeout: wait);
+        final first = await ask(rig);
+        await Future<void>.delayed(wait * 2);
+        rig.user = _noNetwork;
+        await expectLater(rig.runtime.refreshIdentity(), throwsA(anything));
+        expect(rig.open, isTrue);
+        first.complete(answer());
+        await rig.settle();
+        rig.expectClosed();
+      });
+
+      test('closes a session that was renewed without an answer', () async {
+        final rig = await _Rig.boot(identityTimeout: wait);
+        final first = await ask(rig);
+        rig.user = _noNetwork;
+        await rig.client.auth.refreshSession();
+        await rig.until(() => rig.open && rig.userChecks == 3);
+        first.complete(answer());
+        await rig.settle();
+        rig.expectClosed();
+      });
+
+      test('leaves a renewed session to its own running check', () async {
+        for (final confirmed in [false, true]) {
+          final rig = await _Rig.boot(identityTimeout: wait);
+          final first = await ask(rig);
+          final second = Completer<http.Response>();
+          rig.user = () => second.future;
+          await rig.client.auth.refreshSession();
+          await rig.until(() => rig.userChecks == 3);
+          first.complete(answer());
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          if (confirmed) second.complete(_json(_userJson(_alice)));
+          await Future<void>.delayed(wait * 2);
+          expect(rig.open, confirmed);
+          if (!confirmed) rig.expectClosed();
+          if (confirmed) expect(rig.phases, isEmpty);
+        }
+      });
+
+      test('is not used after a newer confirmation', () async {
+        final rig = await _Rig.boot(identityTimeout: wait);
+        final first = await ask(rig);
+        rig.user = () async => _json(_userJson(_alice));
+        await rig.runtime.refreshIdentity();
+        first.complete(answer());
+        await rig.settle();
+        expect(rig.open, isTrue);
+      });
+    });
+  }
+
   test('nothing is asked after dispose', () async {
-    final rig = await _Rig.boot(outageRecheck: const Duration(milliseconds: 50));
+    final rig = await _Rig.boot(
+      outageRecheck: const Duration(milliseconds: 50),
+    );
     rig.user = _noNetwork;
     await expectLater(rig.runtime.refreshIdentity(), throwsA(anything));
     final asked = rig.userChecks;

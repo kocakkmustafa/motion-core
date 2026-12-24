@@ -278,6 +278,8 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   // The person the server confirmed in this run and has not refused since. Ends
   // with a refusal, a sign-out, a guest choice and a change of the account.
   String? _knownUserId;
+  // Counts the confirmations, so that an older refusal is not used after one.
+  int _confirmations = 0;
   // Set while the last check of the open person got no answer.
   Timer? _outageTimer;
   // Observation only: this reference is neither proof nor a host storage epoch.
@@ -829,6 +831,9 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       claimedToken,
       claimedSession,
     );
+    final confirmations = _confirmations;
+    void overtakenRefusal() =>
+        _refuseOvertaken(claimedId, claimedSession, confirmations);
     final answer = _client.auth.getUser(claimedToken);
     try {
       final verified = await deadline.raceWithin(
@@ -839,6 +844,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       // accepted proof for the actual Session must survive this completion.
       _observeCurrentSession();
       if (!isCurrent()) {
+        if (verified.user?.id != claimedId) overtakenRefusal();
         _recheckIfReplaced(generation);
         return;
       }
@@ -847,10 +853,16 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       }
       // Only a latest matching Auth success may capture accepted credentials.
       _recheckCount = 0;
+      _confirmations++;
       _accept(claimedSession);
     } catch (error) {
       _observeCurrentSession();
       if (!isCurrent()) {
+        if (error is TimeoutException) {
+          _followLateAnswer(answer, claimedId, isCurrent, overtakenRefusal);
+        } else if (!_isOutage(error)) {
+          overtakenRefusal();
+        }
         _recheckIfReplaced(generation);
         if (error is AuthException) return;
         rethrow;
@@ -859,7 +871,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         _recheckAfterOutage();
         if (!isCurrentSessionVerified) _accept(claimedSession);
         if (error is TimeoutException) {
-          _followLateAnswer(answer, claimedId, isCurrent);
+          _followLateAnswer(answer, claimedId, isCurrent, overtakenRefusal);
         }
         rethrow;
       }
@@ -883,25 +895,47 @@ class MotionAccountRuntime with WidgetsBindingObserver {
   }
 
   /// The wait is over, the request is not: a refusal still closes the account
-  /// when it arrives, unless a newer check has taken over. A late success adds
-  /// nothing, the person is open already.
+  /// when it arrives. A late success adds nothing, the person is open already.
   void _followLateAnswer(
     Future<UserResponse> answer,
     String id,
     bool Function() isCurrent,
+    void Function() overtakenRefusal,
   ) {
-    answer.then<void>(
-      (late) {
-        if (isCurrent() && late.user?.id != id) _closeUnavailable();
-      },
-      onError: (Object error) async {
-        if (_isOutage(error) || !isCurrent()) return;
-        _closeUnavailable();
-        if (error is AuthException && error.code == 'user_not_found') {
-          await _admitDeletedAccount(id);
-        }
-      },
-    ).ignore();
+    answer
+        .then<void>(
+          (late) {
+            if (late.user?.id == id) return;
+            isCurrent() ? _closeUnavailable() : overtakenRefusal();
+          },
+          onError: (Object error) async {
+            if (_isOutage(error)) return;
+            if (!isCurrent()) return overtakenRefusal();
+            _closeUnavailable();
+            if (error is AuthException && error.code == 'user_not_found') {
+              await _admitDeletedAccount(id);
+            }
+          },
+        )
+        .ignore();
+  }
+
+  /// The server refused [session], but a newer check has begun since. That
+  /// check may get no answer, so the refusal must not be lost: it ends what
+  /// was known about the person, unless the server confirmed them meanwhile.
+  /// It never admits a cleanup.
+  void _refuseOvertaken(String id, Session session, int confirmations) {
+    if (_disposed || _knownUserId != id || confirmations != _confirmations) {
+      return;
+    }
+    // A renewed Session may still be good. While its own check is on the way,
+    // that answer decides; without one it closes, nobody is known any more.
+    if (!identical(_client.auth.currentSession, session) &&
+        _runningGeneration == _verificationGeneration) {
+      _knownUserId = null;
+      return;
+    }
+    _closeUnavailable();
   }
 
   static Future<MotionAccountRuntime> initialize({
