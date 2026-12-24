@@ -10,6 +10,7 @@ import 'membership_cache_calls.dart';
 import 'motion_account_client.dart';
 import 'motion_account_localizations.dart';
 import 'motion_app_brand.dart';
+import 'motion_legal_pages.dart';
 import 'motion_release_policy.dart';
 
 /// One small store-owned membership surface shared by the five host apps.
@@ -447,13 +448,15 @@ class _MotionMembershipPageState extends State<MotionMembershipPage> {
               child: Text(_text(MotionAccountString.manageInStore)),
             ),
             TextButton(
-              onPressed: () =>
-                  _openLegal(Uri.parse('https://yulalab.com/terms')),
+              onPressed: () => _openLegal(
+                motionTermsPage(MotionAccountLocalizations.of(context)),
+              ),
               child: Text(_text(MotionAccountString.termsOfUse)),
             ),
             TextButton(
-              onPressed: () =>
-                  _openLegal(Uri.parse('https://yulalab.com/privacy/motion')),
+              onPressed: () => _openLegal(
+                motionPrivacyPage(MotionAccountLocalizations.of(context)),
+              ),
               child: Text(_text(MotionAccountString.privacyPolicyTitle)),
             ),
             Text(_text(MotionAccountString.subscriptionDisclosure)),
