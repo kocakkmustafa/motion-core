@@ -4,6 +4,15 @@ import 'dart:convert';
 import 'package:supabase_flutter/supabase_flutter.dart'
     show GoTrueClient, LocalStorage;
 
+/// A host session store that keeps a note of a sign-out, so that its next start
+/// reads no earlier record. Optional: pass such a store as `sessionStorage`.
+abstract interface class MotionSignOutNote {
+  /// Called as soon as a sign-out begins, also while a write of the store is
+  /// still running. Only leave the note here: the removal follows in its order
+  /// through `removePersistedSession`. A store that wraps another forwards it.
+  Future<void> noteSignedOut();
+}
+
 /// Keeps reads and writes of the host's session store in their order.
 ///
 /// From [follow] on a record that is read continues the open session; any
@@ -65,8 +74,14 @@ class MotionOrderedSessionStorage extends LocalStorage {
       _change(() => _host.persistSession(persistSessionString));
 
   @override
-  Future<void> removePersistedSession() =>
-      _change(_host.removePersistedSession);
+  Future<void> removePersistedSession() {
+    if (_host case final MotionSignOutNote host) {
+      // Not behind a running write: the process may end before that does. The
+      // removal reports what goes wrong, so a failed note is not an error here.
+      Future.sync(host.noteSignedOut).ignore();
+    }
+    return _change(_host.removePersistedSession);
+  }
 
   Future<void> _change(Future<void> Function() change) {
     _used = true;

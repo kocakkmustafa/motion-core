@@ -10,6 +10,12 @@ No public API change except one optional parameter of `forTesting`.
 - Known limits: a renewed session is still covered by "Checking account…" while its own check waits (at most 10 seconds when the network hangs at that moment); the screen under it keeps its state. A broken sign-in link that is opened without a network still closes the account until the next check.
 - Unchanged: a start without a network does not open the account, a sign-in without a confirmation stays closed, other stream errors close, and the membership grace period keeps its limit.
 
+## Unreleased (O2-116, session restore ordering)
+
+One new optional interface; nothing changes for a host that does not use it.
+
+- `MotionSignOutNote`: a `sessionStorage` that implements it is told as soon as a sign-out begins, also while one of its writes is still running. The removal itself keeps its place after that write. A store that wraps another has to forward the call.
+
 ## Unreleased (O2-058, session restore ordering)
 
 No public API change.

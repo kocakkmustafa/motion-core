@@ -241,6 +241,35 @@ void main() {
       await expectStaysSignedOut(r);
     });
 
+    test(
+      'sign-out during a write that does not end, then a new start',
+      () async {
+        final first = _NotingStore(_session(_alice));
+        store = first;
+        final r = await startAsAlice();
+        first
+          ..hangs = true
+          ..writes = 0;
+        await Supabase.instance.client.auth.refreshSession();
+        await _until(() => first.writes == 1);
+        await r.account.signOut();
+        await _until(() => current() == null);
+        expect(first.removals, 0); // Still waits for the write.
+        await stop(); // The process ends here.
+
+        opened.clear();
+        asked.clear();
+        store = _NotingStore(first.record, noted: first.noted)..release();
+        final next = await start();
+        await _settle();
+        expect(current(), isNull);
+        expect(next.userId.value, isNull);
+        expect(next.phase.value, MotionIdentityPhase.signedOut);
+        expect(opened, isEmpty);
+        expect(asked, isEmpty);
+      },
+    );
+
     test('guest choice', () async {
       final r = await startAsAlice();
       await r.continueAsGuest();
@@ -490,6 +519,29 @@ void main() {
       expect(host.record, isNull);
     });
 
+    test('the note of a sign-out does not wait for a running write', () async {
+      final host = _NotingStore(_session(_alice))..hangs = true;
+      final store = MotionOrderedSessionStorage(
+        host,
+        writeWait: const Duration(milliseconds: 20),
+      );
+      unawaited(store.persistSession(_session(_alice)));
+      expect(host.noted, isFalse);
+      final removal = store.removePersistedSession();
+      expect(host.noted, isTrue);
+      expect(host.removals, 0);
+      await removal;
+      expect(host.removals, 1);
+      expect(host.record, isNull);
+    });
+
+    test('a note that fails stops nothing', () async {
+      final host = _NotingStore(_session(_alice))..noteFails = true;
+      await MotionOrderedSessionStorage(host).removePersistedSession();
+      expect(host.removals, 1);
+      expect(host.record, isNull);
+    });
+
     test('a failed change reaches its caller only', () async {
       final store = MotionOrderedSessionStorage(host);
       final write = store.persistSession(_session(_alice));
@@ -556,6 +608,46 @@ class _SlowVerifiers extends GotrueAsyncStorage {
   @override
   Future<void> removeItem({required String key}) =>
       Future<void>.delayed(removal);
+}
+
+/// Keeps a signed-out note, as an app's own store can: a record under the note
+/// is not read. A write can hang.
+class _NotingStore extends _HeldStore implements MotionSignOutNote {
+  _NotingStore(super.record, {this.noted = false});
+  bool noted;
+  bool hangs = false;
+  bool noteFails = false;
+  int writes = 0;
+  int removals = 0;
+
+  @override
+  Future<bool> hasAccessToken() async => !noted && await super.hasAccessToken();
+  @override
+  Future<String?> accessToken() async {
+    final read = await super.accessToken();
+    return noted ? null : read;
+  }
+
+  @override
+  Future<void> persistSession(String persistSessionString) {
+    writes++;
+    if (hangs) return Completer<void>().future;
+    noted = false;
+    return super.persistSession(persistSessionString);
+  }
+
+  @override
+  Future<void> removePersistedSession() {
+    removals++;
+    noted = true;
+    return super.removePersistedSession();
+  }
+
+  @override
+  Future<void> noteSignedOut() async {
+    if (noteFails) throw StateError('synthetic');
+    noted = true;
+  }
 }
 
 /// Each change ends when the test says so.
