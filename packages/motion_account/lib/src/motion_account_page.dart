@@ -12,6 +12,7 @@ import 'motion_account_deadline.dart';
 import 'motion_account_localizations.dart';
 import 'motion_age_policy.dart';
 import 'motion_email.dart';
+import 'motion_legal_pages.dart';
 import 'motion_membership_page.dart';
 import 'motion_release_policy.dart';
 
@@ -127,9 +128,6 @@ class MotionAccountPage extends StatefulWidget {
 }
 
 class _MotionAccountPageState extends State<MotionAccountPage> {
-  static final Uri _privacyPolicy = Uri.parse(
-    'https://yulalab.com/privacy/motion',
-  );
   final _email = TextEditingController();
   final _password = TextEditingController();
   final _displayName = TextEditingController();
@@ -580,7 +578,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
   Future<void> _openPrivacyPolicy() async {
     try {
       if (await launchUrl(
-        _privacyPolicy,
+        motionPrivacyPage(MotionAccountLocalizations.of(context)),
         mode: LaunchMode.externalApplication,
       )) {
         return;

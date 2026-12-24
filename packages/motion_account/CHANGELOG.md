@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased (O2-116, legal pages in the reader's language)
+
+No public API change.
+
+- `MotionAccountPage` and `MotionMembershipPage` open the privacy page and the terms in the language their own texts are shown in. Before, both opened the Turkish pages in every language. Turkish keeps its address without a language; a host language without a Core catalog shows English texts and opens the English pages.
+
 ## Unreleased (O2-116, no network while signed in)
 
 No public API change except one optional parameter of `forTesting`.
