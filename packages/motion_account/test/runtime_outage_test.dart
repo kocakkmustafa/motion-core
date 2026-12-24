@@ -368,7 +368,7 @@ void main() {
   });
 
   group('a check without an answer', () {
-    const soon = Duration(milliseconds: 200);
+    const soon = Duration(milliseconds: 500);
 
     /// The renewal succeeds and the network ends right after it.
     Future<Session> renewedThenOffline(_Rig rig) async {
@@ -393,11 +393,30 @@ void main() {
       expect(rig.userChecks, 3); // Answered: no further questions.
     });
 
-    test('a server error counts as no answer', () async {
+    for (final (what, reply) in [
+      ('a server error', _json({'message': 'down'}, status: 503)),
+      ('a rate limit', _json({'message': 'later'}, status: 429)),
+      ('a request timeout', _json({'message': 'slow'}, status: 408)),
+      ('the page of a public Wi-Fi', http.Response('<html>', 403)),
+      ('an empty reply', http.Response('', 403)),
+    ]) {
+      test('$what counts as no answer, and it asks again', () async {
+        final rig = await _Rig.boot(outageRecheck: soon);
+        rig.user = () async => reply;
+        await expectLater(rig.runtime.refreshIdentity(), throwsA(anything));
+        expect(rig.open, isTrue);
+        rig.user = () async => _refused('session_not_found');
+        await rig.until(() => rig.userChecks == 3);
+        await rig.settle();
+        rig.expectClosed();
+      });
+    }
+
+    test('any other refusal closes', () async {
       final rig = await _Rig.boot();
-      rig.user = () async => _json({'message': 'down'}, status: 503);
+      rig.user = () async => _refused('user_banned');
       await expectLater(rig.runtime.refreshIdentity(), throwsA(anything));
-      expect(rig.open, isTrue);
+      rig.expectClosed();
     });
 
     for (final (what, answer, erased) in [
@@ -520,7 +539,7 @@ void main() {
     ('another person', () => _json(_userJson(_bob))),
   ]) {
     group('$what, told to an overtaken check', () {
-      const wait = Duration(milliseconds: 300);
+      const wait = Duration(seconds: 1);
 
       /// Starts a check whose answer waits.
       Future<Completer<http.Response>> ask(_Rig rig) async {

@@ -329,7 +329,7 @@ stages race the same expiry, so per-stage timeouts never reset the total.
 
 | Method | Budget | On expiry or lost reply |
 |---|---|---|
-| `refreshIdentity` | getUser 10 s inside a 20 s total | latest matching timeout closes the gate; a `user_not_found` cleanup still running at 20 s throws `MotionLocalCleanupPending` |
+| `refreshIdentity` | getUser 10 s inside a 20 s total | a timeout keeps a person the server confirmed in this run and asks again every 30 s, everyone else stays closed; a `user_not_found` cleanup still running at 20 s throws `MotionLocalCleanupPending` |
 | reconciliation pass | 10 s per receipt read, 20 s per pass | the pass throws (inconclusive), single-flight is released and the retry timer runs; a stalled receipt is never `false` |
 | `continueAsGuest` | 20 s | `MotionOperationUnknown(continueAsGuest)`; no guest success is fabricated. A retry completes locally (the SDK already dropped the token) |
 | sign-up, sign-in, reset, resend, password update, sign-out | 20 s | `MotionOperationUnknown(operation)` |

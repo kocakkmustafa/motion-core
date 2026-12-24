@@ -211,7 +211,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
         _syncMembershipOwner();
         // No answer is not a refusal: the SDK tries again by itself, and a
         // refused renewal arrives as signedOut.
-        if (_staysOpen(error)) return;
+        if (_staysOpen(error)) return _checkReplacedSession();
         _verificationGeneration++;
         _clearIdentityProof();
         _knownUserId = null;
@@ -427,9 +427,15 @@ class MotionAccountRuntime with WidgetsBindingObserver {
     _notifyIdentityVerification();
   }
 
-  /// No definite answer: transport failure, 5xx or the end of the wait.
+  /// No definite answer about the person: transport failure, 5xx, the end of
+  /// the wait, a reply that is not the server's (the page of a public Wi-Fi),
+  /// or a server that asks to come back later.
   static bool _isOutage(Object error) =>
-      error is AuthRetryableFetchException || error is TimeoutException;
+      error is AuthRetryableFetchException ||
+      error is TimeoutException ||
+      error is AuthUnknownException ||
+      error is AuthApiException &&
+          (error.statusCode == '408' || error.statusCode == '429');
 
   bool _staysOpen(Object error) =>
       !_disposed &&
