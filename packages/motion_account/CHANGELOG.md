@@ -14,7 +14,7 @@ No public API change except one optional parameter of `forTesting`.
 
 One new optional interface; nothing changes for a host that does not use it.
 
-- `MotionSignOutNote`: a `sessionStorage` that implements it is told as soon as a sign-out begins, also while one of its writes is still running. The removal itself keeps its place after that write. A store that wraps another has to forward the call.
+- `MotionSignOutNote`: a `sessionStorage` that implements it is told when the account reports a sign-out, also while one of its writes is still running. The removal itself keeps its place after that write, and a write that was queued before the sign-out is left out. A store that wraps another has to forward the call; `MotionMigratingSessionStorage` does not.
 
 ## Unreleased (O2-058, session restore ordering)
 

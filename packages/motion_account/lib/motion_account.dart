@@ -5,7 +5,10 @@ export 'src/motion_account_client.dart';
 export 'src/motion_account_page.dart';
 export 'src/motion_membership_page.dart';
 export 'src/motion_account_runtime.dart'
-    hide motionCheckReplacedSession, motionReplacedWithoutEvent;
+    hide
+        motionCheckReplacedSession,
+        motionReplacedWithoutEvent,
+        motionStaysOpen;
 export 'src/motion_session_restore_order.dart' show MotionSignOutNote;
 export 'src/motion_session_storage.dart';
 export 'src/motion_identity_gate.dart';

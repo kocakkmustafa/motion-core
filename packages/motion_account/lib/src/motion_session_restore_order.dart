@@ -7,9 +7,13 @@ import 'package:supabase_flutter/supabase_flutter.dart'
 /// A host session store that keeps a note of a sign-out, so that its next start
 /// reads no earlier record. Optional: pass such a store as `sessionStorage`.
 abstract interface class MotionSignOutNote {
-  /// Called as soon as a sign-out begins, also while a write of the store is
-  /// still running. Only leave the note here: the removal follows in its order
-  /// through `removePersistedSession`. A store that wraps another forwards it.
+  /// Called when the account reports the sign-out, also while a write of the
+  /// store is still running. That write must not lift the note when it ends;
+  /// only a later `persistSession` may.
+  ///
+  /// Only leave the note here, it may be called again: the removal follows in
+  /// its order through `removePersistedSession` and leaves its own note too.
+  /// A store that wraps another implements this and forwards the call.
   Future<void> noteSignedOut();
 }
 
@@ -34,6 +38,9 @@ class MotionOrderedSessionStorage extends LocalStorage {
   /// that only the second read finds is the first restore.
   bool _used = false;
   Future<void>? _lastChange;
+
+  /// Sign-outs the host was told about.
+  int _noted = 0;
 
   /// Call it when `Supabase.initialize` has returned.
   void follow(GoTrueClient auth) {
@@ -70,12 +77,20 @@ class MotionOrderedSessionStorage extends LocalStorage {
   }
 
   @override
-  Future<void> persistSession(String persistSessionString) =>
-      _change(() => _host.persistSession(persistSessionString));
+  Future<void> persistSession(String persistSessionString) {
+    final noted = _noted;
+    return _change(() async {
+      // Queued before a sign-out: the host would take it for a new sign-in and
+      // lift the note. The removal behind it would delete the record anyway.
+      if (noted != _noted) return;
+      await _host.persistSession(persistSessionString);
+    });
+  }
 
   @override
   Future<void> removePersistedSession() {
     if (_host case final MotionSignOutNote host) {
+      _noted++;
       // Not behind a running write: the process may end before that does. The
       // removal reports what goes wrong, so a failed note is not an error here.
       Future.sync(host.noteSignedOut).ignore();

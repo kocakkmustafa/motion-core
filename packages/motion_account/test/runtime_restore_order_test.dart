@@ -535,6 +535,28 @@ void main() {
       expect(host.record, isNull);
     });
 
+    test('a write queued before a sign-out does not lift its note', () async {
+      final host = _NotingStore(_session(_alice))..hangs = true;
+      final store = MotionOrderedSessionStorage(
+        host,
+        writeWait: const Duration(milliseconds: 20),
+      );
+      unawaited(store.persistSession(_session(_alice)));
+      final queued = store.persistSession(_session(_alice));
+      final removal = store.removePersistedSession();
+      host.hangs = false;
+      await queued;
+      expect(host.writes, 1);
+      expect(host.noted, isTrue);
+      await removal;
+      expect(host.record, isNull);
+      // A sign-in after it is stored.
+      await store.persistSession(_session(_alice));
+      expect(host.writes, 2);
+      expect(host.noted, isFalse);
+      expect(host.record, isNotNull);
+    });
+
     test('a note that fails stops nothing', () async {
       final host = _NotingStore(_session(_alice))..noteFails = true;
       await MotionOrderedSessionStorage(host).removePersistedSession();
