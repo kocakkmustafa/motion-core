@@ -36,9 +36,11 @@ export interface StoreEvidence {
 
 export class StoreConfigurationError extends Error {}
 
-/** How long one request to a store may take (O2-116, release condition B25).
- * A store that does not answer is a failed lookup, never a missing purchase:
- * the caller answers 503 and the stored right stays as it is. */
+/** How long one lookup at a store may take, all its requests together (O2-116,
+ * release condition B25). A store that does not answer is a failed lookup,
+ * never a missing purchase: the row that was asked about stays as it is. A new
+ * purchase does not wait for an answer about the one it may replace
+ * (`motion_purchase_order.ts`), and another active row still counts. */
 export const STORE_REQUEST_TIMEOUT_MS = 8000;
 
 /** For the Apple library, which takes no abort signal: the wait ends, a late
@@ -172,7 +174,16 @@ export function lookupApplePurchase(
   return appleLookup(evidence, true);
 }
 
-async function appleLookup(
+/** One limit for both environments and the signature check, which asks Apple
+ * whether a certificate was withdrawn. */
+function appleLookup(
+  evidence: StoreEvidence,
+  notFoundIsAbsent: boolean,
+): Promise<StoreLookup> {
+  return withinStoreLimit(appleLookupSteps(evidence, notFoundIsAbsent));
+}
+
+async function appleLookupSteps(
   evidence: StoreEvidence,
   notFoundIsAbsent: boolean,
 ): Promise<StoreLookup> {
@@ -193,10 +204,8 @@ async function appleLookup(
   try {
     looked = await appleStatusWithFallback(
       (target) =>
-        withinStoreLimit(
-          appleClient(evidence.originatingAppId, target)
-            .getAllSubscriptionStatuses(transactionId),
-        ),
+        appleClient(evidence.originatingAppId, target)
+          .getAllSubscriptionStatuses(transactionId),
     );
   } catch (error) {
     // Neither environment holds the transaction: the store says it is gone.
@@ -221,13 +230,12 @@ async function appleLookup(
     environment === Environment.PRODUCTION ? app.appAppleId : undefined,
   );
   return lookupFromClaims(
-    // Checking the signatures asks Apple whether a certificate was withdrawn.
-    await withinStoreLimit(appleClaims(
+    await appleClaims(
       status.data,
       environment,
       evidence.originatingAppId,
       verifier,
-    )),
+    ),
   );
 }
 
@@ -521,6 +529,8 @@ export async function lookupGooglePurchase(
   const token = evidence.verificationData;
   if (!token || token.length > 4096) return LOOKUP_ABSENT;
   const packageName = `com.yulalab.${evidence.originatingAppId}`;
+  // Runs from here on, so the access token and the purchase share it.
+  const limit = AbortSignal.timeout(STORE_REQUEST_TIMEOUT_MS);
   const accessToken = await googleAccessToken();
   const url =
     `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${packageName}/purchases/subscriptionsv2/tokens/${
@@ -528,7 +538,7 @@ export async function lookupGooglePurchase(
     }`;
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
-    signal: AbortSignal.timeout(STORE_REQUEST_TIMEOUT_MS),
+    signal: limit,
   });
   if (response.status === 404) return LOOKUP_ABSENT;
   if (!response.ok) throw new Error("Google purchase lookup failed");

@@ -1,6 +1,8 @@
 import {
   APIException,
+  AppStoreServerAPIClient,
   Environment,
+  SignedDataVerifier,
 } from "npm:@apple/app-store-server-library@3.1.0";
 import {
   appleClaims,
@@ -957,15 +959,96 @@ for (const silent of ["token", "purchase"] as const) {
         const asked = await withShortAbort(() =>
           mustFail(lookupGooglePurchase(evidence), silent)
         );
-        const want = silent === "token" ? 1 : 2;
+        // The lookup as a whole, and the token request that others may share.
         if (
-          asked.length !== want ||
+          asked.length !== 2 ||
           asked.some((ms) =>
             ms !== STORE_REQUEST_TIMEOUT_MS
           )
         ) throw Error(`every request has the limit: ${asked}`);
       },
     );
+  });
+}
+
+/** Runs with every wait of the store limit cut to 10 ms; answers how many. */
+async function withShortStoreLimit(run: () => Promise<void>): Promise<number> {
+  const original = globalThis.setTimeout;
+  let limits = 0;
+  globalThis.setTimeout = ((work: () => void, ms?: number) => {
+    if (ms !== STORE_REQUEST_TIMEOUT_MS) return original(work, ms);
+    limits++;
+    return original(work, 10);
+  }) as typeof setTimeout;
+  try {
+    await run();
+  } finally {
+    globalThis.setTimeout = original;
+  }
+  return limits;
+}
+
+for (const silent of ["production", "sandbox", "signature"] as const) {
+  Deno.test(`O2-116: Apple never answers (${silent}): the lookup fails, one limit for all steps`, async () => {
+    const settings = {
+      MOTION_APPLE_IAP_PRIVATE_KEY: "a".repeat(8),
+      MOTION_APPLE_IAP_KEY_ID: "a".repeat(8),
+      MOTION_APPLE_IAP_ISSUER_ID: "a".repeat(8),
+      MOTION_APPLE_ROOT_CAS_BASE64: JSON.stringify(["a".repeat(120)]),
+    };
+    const before = Object.keys(settings).map((name) =>
+      [name, Deno.env.get(name)] as const
+    );
+    const client = AppStoreServerAPIClient.prototype;
+    const verifier = SignedDataVerifier.prototype;
+    const ask = client.getAllSubscriptionStatuses;
+    const check = verifier.verifyAndDecodeTransaction;
+    const never = <T>() => new Promise<T>(() => {});
+    let asked = 0;
+    client.getAllSubscriptionStatuses = () => {
+      asked++;
+      if (silent === "signature") {
+        return Promise.resolve({
+          bundleId: "com.yulalab.gravita",
+          appAppleId: 6794714365,
+          environment: Environment.PRODUCTION,
+          data: [{
+            lastTransactions: [{ status: 1, signedTransactionInfo: "a" }],
+          }],
+        });
+      }
+      if (silent === "sandbox" && asked === 1) {
+        return Promise.reject(new APIException(404, 4040010, "not found"));
+      }
+      return never();
+    };
+    verifier.verifyAndDecodeTransaction = () => never();
+    try {
+      for (const [name, value] of Object.entries(settings)) {
+        Deno.env.set(name, value);
+      }
+      const limits = await withShortStoreLimit(() =>
+        mustFail(
+          lookupApplePurchase({
+            originatingAppId: "gravita",
+            productId: "com.yulalab.gravita.individual.yearly",
+            transactionId: "1",
+            verificationData: "",
+          }),
+          silent,
+        )
+      );
+      if (limits !== 1 || asked !== (silent === "sandbox" ? 2 : 1)) {
+        throw Error(`${limits} limits, ${asked} requests`);
+      }
+    } finally {
+      client.getAllSubscriptionStatuses = ask;
+      verifier.verifyAndDecodeTransaction = check;
+      for (const [name, value] of before) {
+        if (value === undefined) Deno.env.delete(name);
+        else Deno.env.set(name, value);
+      }
+    }
   });
 }
 

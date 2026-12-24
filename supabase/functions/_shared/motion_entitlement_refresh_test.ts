@@ -783,6 +783,28 @@ Deno.test("O2-052: a stored purchase that turns out to be another product does n
   );
 });
 
+Deno.test("O2-116: a store that is silent about the held purchase does not keep a real new one out", async () => {
+  for (
+    const [state, kept] of [["active", false], ["canceled", true]] as const
+  ) {
+    const rows: Stored[] = [stored("1", ENDS.late)];
+    const answer = await storeNewRight(
+      memoryTable(rows),
+      asWrite(stored("2", ENDS.middle)),
+      claim({ reference: "2", expiresAt: ENDS.middle, state }),
+      now,
+      () => Promise.resolve({ ok: false, error: "store_unavailable" }),
+    );
+    assert(answer.ok && answer.kept === kept, `${state}: kept ${kept}`);
+    // Access stays in both cases.
+    assert(
+      rows.length === 1 && rows[0].state === "active" &&
+        rows[0].original_transaction_id === (kept ? "1" : "2"),
+      `${state}: ${JSON.stringify(rows)}`,
+    );
+  }
+});
+
 Deno.test("O2-052: a purchase that took the row between the decision and the write is weighed too", async () => {
   // Same state and end as the one decided about: only the reference differs.
   const expiry: Record<string, string> = { "1": ENDS.soon, "3": ENDS.late };

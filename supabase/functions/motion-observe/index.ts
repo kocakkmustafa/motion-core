@@ -9,6 +9,7 @@ import {
   readBoundedBody,
 } from "../_shared/motion_observation.ts";
 import { noteHealth } from "../_shared/motion_health_note.ts";
+import { errorCode } from "../_shared/motion_ostinato_progress_table.ts";
 import {
   deliver,
   parseRecipient,
@@ -96,7 +97,7 @@ Deno.serve(async (request: Request) => {
     // One line, no data: the class of the failure only.
     console.error(JSON.stringify({
       event: "motion_observation_failed",
-      code: typeof error.code === "string" ? error.code : "unknown",
+      code: errorCode(error) ?? "unknown",
     }));
     // For the health alarm (O2-099); does nothing while that is off.
     noteHealth("observe");

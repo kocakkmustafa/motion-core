@@ -12,7 +12,11 @@ import type {
   RefreshResult,
   StoredEntitlement,
 } from "../_shared/motion_entitlement_refresh.ts";
-import { StoreConfigurationError } from "../_shared/motion_store_provider.ts";
+import { SignedDataVerifier } from "npm:@apple/app-store-server-library@3.1.0";
+import {
+  STORE_REQUEST_TIMEOUT_MS,
+  StoreConfigurationError,
+} from "../_shared/motion_store_provider.ts";
 
 function assert(condition: unknown, message: string) {
   if (!condition) throw new Error(message);
@@ -253,6 +257,36 @@ Deno.test("Apple: the production verifier rejects a foreign bundle or chain", as
     );
     assert(await verifyAppleNotification("garbage") === null, "malformed");
   } finally {
+    if (previous === undefined) Deno.env.delete("MOTION_APPLE_ROOT_CAS_BASE64");
+    else Deno.env.set("MOTION_APPLE_ROOT_CAS_BASE64", previous);
+  }
+});
+
+Deno.test("O2-116 Apple: a certificate service that never answers is retried, not refused", async () => {
+  const check = SignedDataVerifier.prototype.verifyAndDecodeNotification;
+  const wait = globalThis.setTimeout;
+  const previous = Deno.env.get("MOTION_APPLE_ROOT_CAS_BASE64");
+  Deno.env.set("MOTION_APPLE_ROOT_CAS_BASE64", JSON.stringify([TEST_ROOT]));
+  SignedDataVerifier.prototype.verifyAndDecodeNotification = () =>
+    new Promise(() => {});
+  globalThis.setTimeout = ((work: () => void, ms?: number) =>
+    wait(
+      work,
+      ms === STORE_REQUEST_TIMEOUT_MS ? 10 : ms,
+    )) as typeof setTimeout;
+  try {
+    const { d, calls } = deps({ verifyApple: verifyAppleNotification });
+    const payload = b64url(JSON.stringify({
+      data: { bundleId: "com.yulalab.jablab", environment: "Production" },
+    }));
+    const response = await createNotificationHandler(d)(
+      apple({ signedPayload: `x.${payload}.x` }),
+    );
+    assert(response.status === 503, `asked to send again: ${response.status}`);
+    assert(calls.refresh === 0, "nothing was refreshed");
+  } finally {
+    SignedDataVerifier.prototype.verifyAndDecodeNotification = check;
+    globalThis.setTimeout = wait;
     if (previous === undefined) Deno.env.delete("MOTION_APPLE_ROOT_CAS_BASE64");
     else Deno.env.set("MOTION_APPLE_ROOT_CAS_BASE64", previous);
   }

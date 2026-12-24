@@ -11,6 +11,7 @@ import {
   appleApps,
   appleRootCertificates,
   StoreConfigurationError,
+  withinStoreLimit,
 } from "./motion_store_provider.ts";
 
 // Store server notifications (App Store Server Notifications V2, Google Play
@@ -332,6 +333,8 @@ export function createNotificationHandler(
  * Production Apple verification: the payload's bundle ID and environment
  * choose the verifier, which then checks the x5c chain against the Apple
  * root CAs and requires the same bundle/app/environment inside the payload.
+ * Null is a refusal. When Apple's certificate service does not answer in time
+ * this throws, the answer is 503 and Apple sends the notification again.
  */
 export async function verifyAppleNotification(
   signedPayload: string,
@@ -356,6 +359,13 @@ export async function verifyAppleNotification(
     app.bundleId,
     environment === Environment.PRODUCTION ? app.appAppleId : undefined,
   );
+  return withinStoreLimit(appleNotice(verifier, signedPayload));
+}
+
+async function appleNotice(
+  verifier: SignedDataVerifier,
+  signedPayload: string,
+): Promise<AppleNotice | null> {
   let decoded;
   try {
     decoded = await verifier.verifyAndDecodeNotification(signedPayload);
