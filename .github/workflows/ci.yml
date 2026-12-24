@@ -156,6 +156,44 @@ jobs:
       - run: flutter analyze
       - run: flutter test
 
+  package-coverage:
+    name: Line coverage of all packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2
+        with:
+          flutter-version: 3.47.9
+          channel: stable
+
+      - name: The counting tool's own tests
+        run: python3 -m unittest tools/tests/test_coverage_total.py -v
+
+      - name: Tests with coverage, package by package
+        run: |
+          set -euo pipefail
+          for package in packages/*/; do
+            cd "$package"
+            if grep -q '^  flutter_test:' pubspec.yaml; then
+              flutter pub get
+              flutter test --coverage
+            else
+              dart pub get
+              dart test --coverage-path=coverage/lcov.info
+            fi
+            cd "$GITHUB_WORKSPACE"
+          done
+
+      - name: The rate (roadmap 2.0, area 3, at least 91.8 %)
+        # First run: no --floor, the number is not known yet. Then add
+        # `--floor <measured, cut to two decimals>`, never below 91.8. With a floor a
+        # lib/ file that no test loads is red too; the first run names those files.
+        run: python3 -I tools/coverage_total.py
+
   motion-purchase-server:
     name: Motion account and purchase server (Deno)
     runs-on: ubuntu-latest
