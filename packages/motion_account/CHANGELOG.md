@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased (O2-116, no network while signed in)
+
+No public API change except one optional parameter of `forTesting`.
+
+- A person the server confirmed in this run stays signed in when the session cannot be renewed or checked because no answer comes (transport error, 5xx, timeout, 408, 429, a reply that is not the server's). Before, `MotionAccountRuntime` went to `unavailable` and `MotionIdentityGate` covered the app. Phase, `userId` and the screen under the gate stay as they are.
+- An unanswered check is repeated every 30 seconds and on app resume. A refusal (revoked session, deleted account, another person) closes the account when it arrives, also when it comes after the wait has ended or after a newer check has begun.
+- `isCurrentSessionVerified` therefore also stays true, for the confirmed person only, while the server is out of reach. Requests to the server are still judged by the server. `refreshIdentity()` still completes with the error.
+- Known limits: a renewed session is still covered by "Checking account…" while its own check waits (at most 10 seconds when the network hangs at that moment); the screen under it keeps its state. A broken sign-in link that is opened without a network still closes the account until the next check.
+- Unchanged: a start without a network does not open the account, a sign-in without a confirmation stays closed, other stream errors close, and the membership grace period keeps its limit.
+
+## Unreleased (O2-116, session restore ordering)
+
+One new optional interface; nothing changes for a host that does not use it.
+
+- `MotionSignOutNote`: a `sessionStorage` that implements it is told when the account reports a sign-out, also while one of its writes is still running. The removal itself keeps its place after that write, and a write that was queued before the sign-out is left out. A store that wraps another has to forward the call; `MotionMigratingSessionStorage` does not.
+
 ## Unreleased (O2-058, session restore ordering)
 
 No public API change.

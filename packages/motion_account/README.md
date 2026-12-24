@@ -30,9 +30,17 @@ not adopted in canonical Core or consumer apps. The proof bool binds successful
 Auth verification to the exact actual Session, including its captured UUID and
 token. Same-UUID/token replacement Sessions do not inherit proof. An unchanged
 already verified Session keeps its prior proof while ordinary refresh is pending;
-the latest matching denial, mismatch, error or timeout invalidates it. Normal
-credential refresh requires proof for the new Session and does not itself change
-the host's UUID storage epoch or erase data.
+the latest matching denial or mismatch invalidates it. Normal credential refresh
+requires proof for the new Session and does not itself change the host's UUID
+storage epoch or erase data.
+
+No answer is not a refusal. When the server cannot be reached (transport error,
+5xx, timeout), the person it confirmed earlier in this run stays accepted, also
+with a Session renewed meanwhile, and the Gate leaves the screen open. The SDK
+goes on renewing the Session; an unanswered check is repeated every 30 seconds
+and on app resume. A refusal closes the account when it arrives, also after the
+wait has ended. A person who was not confirmed in this run (a start without a
+network) is not opened. The membership grace period is not affected.
 
 Hosts query the live bool when the proof listenable notifies and at admission
 boundaries. A same-UUID accepted Session notifies even if userId and phase did not
@@ -321,7 +329,7 @@ stages race the same expiry, so per-stage timeouts never reset the total.
 
 | Method | Budget | On expiry or lost reply |
 |---|---|---|
-| `refreshIdentity` | getUser 10 s inside a 20 s total | latest matching timeout closes the gate; a `user_not_found` cleanup still running at 20 s throws `MotionLocalCleanupPending` |
+| `refreshIdentity` | getUser 10 s inside a 20 s total | a timeout keeps a person the server confirmed in this run and asks again every 30 s, everyone else stays closed; a `user_not_found` cleanup still running at 20 s throws `MotionLocalCleanupPending` |
 | reconciliation pass | 10 s per receipt read, 20 s per pass | the pass throws (inconclusive), single-flight is released and the retry timer runs; a stalled receipt is never `false` |
 | `continueAsGuest` | 20 s | `MotionOperationUnknown(continueAsGuest)`; no guest success is fabricated. A retry completes locally (the SDK already dropped the token) |
 | sign-up, sign-in, reset, resend, password update, sign-out | 20 s | `MotionOperationUnknown(operation)` |
