@@ -18,8 +18,9 @@ from target import Refusal
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 MIGRATION = re.compile(r"([0-9]{14})_([a-z0-9_]+)\.sql")
-# Comments, texts and dollar-quoted bodies: what stands in them is no statement.
-QUOTED = re.compile(r"--[^\n]*|/\*.*?\*/|\be'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|(\$\w*\$).*?\1", re.I | re.S)
+# Comments, texts, quoted names and dollar-quoted bodies: what stands in them is no statement.
+QUOTED = re.compile(r"""--[^\n]*|/\*.*?\*/|\be'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$\w*\$).*?\1""",
+                    re.I | re.S)
 # A file that ends its own transaction would leave half of itself behind.
 OWN_TRANSACTION = re.compile(
     r"(?:^|;)\s*(?:begin|commit|end|abort|rollback|start\s+transaction|prepare\s+transaction)\b", re.I)

@@ -747,6 +747,58 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('fields and buttons do not touch', (tester) async {
+      void apart(List<Finder> column) {
+        for (var i = 1; i < column.length; i++) {
+          expect(
+            tester.getTopLeft(column[i]).dy -
+                tester.getBottomLeft(column[i - 1]).dy,
+            greaterThanOrEqualTo(8),
+            reason: '${column[i]}',
+          );
+        }
+      }
+
+      final year = find.byKey(const ValueKey('motion-birth-year'));
+      final month = find.byKey(const ValueKey('motion-birth-month'));
+      Finder field(String label) => find.widgetWithText(TextField, label);
+
+      final account = _AgeAccount(userId: 'legacy-a', status: undeclared);
+      await _pump(tester, account, ageQuestionOnly: true);
+      await tester.pump();
+      apart([
+        find.textContaining('birth month and year').first,
+        find.textContaining('Enter your birth month'),
+        year,
+        month,
+        find.widgetWithText(FilledButton, 'Confirm age'),
+      ]);
+
+      await _chooseAge(tester, 2012, 9);
+      account.status = MotionAgeStatus(
+        declaration: _born(2012, 9, 'DE'),
+        consent: MotionParentalConsent.none,
+      );
+      await tester.tap(find.text('Confirm age'));
+      await tester.pumpAndSettle();
+      apart([
+        find.textContaining('before account features open'),
+        find.byType(TextField),
+        find.widgetWithText(FilledButton, 'Send approval request'),
+      ]);
+
+      await tester.pumpWidget(const SizedBox());
+      await _pump(tester, _AgeAccount(userId: null));
+      await _openRegister(tester);
+      apart([
+        field('Email'),
+        field('Password'),
+        year,
+        month,
+        find.widgetWithText(FilledButton, 'Create account'),
+      ]);
+    });
+
     testWidgets('question only: "Not now" writes nothing', (tester) async {
       final account = _AgeAccount(userId: 'legacy-a', status: undeclared);
       var closed = 0;

@@ -151,6 +151,10 @@ void main() {
     await tester.enterText(email, 'n@example.invalid');
     await tester.pump();
     expect(tester.widget<TextButton>(resend).onPressed, isNotNull);
+    // Typing scrolls back to the field.
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(resend);
+    await tester.pumpAndSettle();
     await tester.tap(resend);
     await tester.pump();
     expect(account.resends, 1);
