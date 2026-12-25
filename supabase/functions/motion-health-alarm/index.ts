@@ -1,3 +1,4 @@
+import { secretKey } from "../_shared/motion_api_keys.ts";
 import { readBoundedText } from "../_shared/motion_body_limit.ts";
 import { check, type Mail } from "../_shared/motion_health_alarm.ts";
 import { healthAlarmOn } from "../_shared/motion_health_note.ts";
@@ -69,9 +70,8 @@ Deno.serve(async (request: Request) => {
   ) {
     return answer({ error: "invalid_request" }, 400);
   }
-  for (const name of ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]) {
-    if (!Deno.env.get(name)) return notReady(name);
-  }
+  if (!Deno.env.get("SUPABASE_URL")) return notReady("SUPABASE_URL");
+  if (!secretKey()) return notReady("SUPABASE_SECRET_KEYS");
   const to = Deno.env.get("MOTION_HEALTH_ALARM_TO")?.trim() ?? "";
   if (to === "" || smtpAddress(to) !== to) {
     return notReady("MOTION_HEALTH_ALARM_TO");

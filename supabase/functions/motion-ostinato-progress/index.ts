@@ -1,4 +1,9 @@
 import {
+  clientOptions,
+  publishableKey,
+  secretKey,
+} from "../_shared/motion_api_keys.ts";
+import {
   createClient,
   type SupabaseClient,
 } from "npm:@supabase/supabase-js@2.117.1";
@@ -123,14 +128,13 @@ async function handle(request: Request): Promise<Response> {
   if (open === "off") throw fail("sync_off", 503);
 
   const url = Deno.env.get("SUPABASE_URL");
-  const publishable = Deno.env.get("SUPABASE_ANON_KEY");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const publishable = publishableKey();
+  const serviceKey = secretKey();
   if (!url || !publishable || !serviceKey) {
     throw fail("server_unavailable", 503);
   }
-  const options = { auth: { persistSession: false, autoRefreshToken: false } };
-  const auth = createClient(url, publishable, options);
-  const admin = createClient(url, serviceKey, options);
+  const auth = createClient(url, publishable, clientOptions(publishable));
+  const admin = createClient(url, serviceKey, clientOptions(serviceKey));
 
   const userId = await sessionUser(auth, token);
   const limited = await rateLimitRefusal(admin, userId, OSTINATO_PROGRESS_RATE);

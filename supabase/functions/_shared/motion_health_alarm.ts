@@ -16,6 +16,7 @@
 //   h:sign         the last sign of life that was accepted
 //   h:gap          the last check before a long silence, until it is told
 //   h:open:<id>    a condition that was told and still goes on
+import { apiKeyHeaders, secretKey } from "./motion_api_keys.ts";
 import {
   addCounterRows,
   bucketOf,
@@ -247,14 +248,10 @@ async function works(probe: () => Promise<boolean>): Promise<boolean> {
   }
 }
 
-const serviceHeaders = () => {
-  const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
-  return {
-    apikey: key,
-    Authorization: `Bearer ${key}`,
-    "Content-Type": "application/json",
-  };
-};
+const serviceHeaders = () => ({
+  ...apiKeyHeaders(secretKey() ?? ""),
+  "Content-Type": "application/json",
+});
 
 /**
  * Asks the limiter for a call of an account that does not exist. A working

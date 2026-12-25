@@ -1,5 +1,10 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
 import {
+  clientOptions,
+  publishableKey,
+  secretKey,
+} from "../_shared/motion_api_keys.ts";
+import {
   createOfferEligibilityHandler,
   signIntroductoryOfferDenial,
 } from "../_shared/motion_offer_eligibility.ts";
@@ -15,13 +20,12 @@ import { motionPlusTrialWithheld } from "../_shared/motion_trial_ledger.ts";
 
 function clients() {
   const url = Deno.env.get("SUPABASE_URL");
-  const publishable = Deno.env.get("SUPABASE_ANON_KEY");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const publishable = publishableKey();
+  const serviceKey = secretKey();
   if (!url || !publishable || !serviceKey) return null;
-  const options = { auth: { persistSession: false, autoRefreshToken: false } };
   return {
-    auth: createClient(url, publishable, options),
-    admin: createClient(url, serviceKey, options),
+    auth: createClient(url, publishable, clientOptions(publishable)),
+    admin: createClient(url, serviceKey, clientOptions(serviceKey)),
   };
 }
 

@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
+import { clientOptions, secretKey } from "../_shared/motion_api_keys.ts";
 import {
   CRASH_GLOBAL_LIMIT_PER_DAY,
   DEVICE_LIMIT_PER_DAY,
@@ -73,11 +74,9 @@ Deno.serve(async (request: Request) => {
     return observationResponse("unavailable", now);
   }
   const url = Deno.env.get("SUPABASE_URL");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const serviceKey = secretKey();
   if (!url || !serviceKey) return observationResponse("unavailable", now);
-  const admin = createClient(url, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const admin = createClient(url, serviceKey, clientOptions(serviceKey));
   const { data, error } = await admin.rpc("motion_observation_record", {
     p_device_token: parsed.deviceToken,
     p_day: now.toISOString().slice(0, 10),
