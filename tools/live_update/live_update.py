@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Mapping
@@ -37,6 +38,10 @@ WORD = "UPDATE"
 ALONE = "motion-parental-consent"
 # A waiting lock would hold up every app; better to stop after 5 seconds.
 LOCK = "set local lock_timeout = '5s';\n"
+# A SELECT can write too: through a WITH, INTO, or a function that acts.
+ACTS = re.compile(r"\b(insert|update|delete|merge|truncate|into|call|nextval|setval|set_config|"
+                  r"pg_terminate_backend|pg_cancel_backend|pg_notify|dblink\w*|lo_\w+|"
+                  r"motion_(?!unconsented_count\b)\w+\s*(?=\())", re.I)
 
 
 def say(text: str) -> None:
@@ -72,6 +77,8 @@ def confirmed(go: bool) -> bool:
         say("nothing was changed; this was the dry run. Add --go to do it")
         return False
     say(f"type {WORD} and press return to do this, anything else to stop:")
+    if not sys.stdin.isatty():
+        raise Refusal("the word is typed on a keyboard, not handed in; nothing was changed")
     if sys.stdin.readline().strip() != WORD:
         raise Refusal("the word was not typed; nothing was changed")
     return True
@@ -96,7 +103,7 @@ def deployed(api: Api) -> dict[str, dict[str, Any]]:
 
 
 def check(api: Api) -> int:
-    say("OK: the token reaches the named project and no other")
+    say("the token reaches the named project and no other")
     for m in missing(api, source.ROOT):
         say(f"  missing {m.version} {m.name}")
     have = deployed(api)
@@ -114,8 +121,11 @@ def page(api: Api, path: str) -> int:
         text = Path(path).read_text(encoding="utf-8").strip().rstrip(";")
     except OSError:
         raise Refusal("the page could not be read") from None
-    if ";" in source.QUOTED.sub(" ", text):
+    bare = source.QUOTED.sub(" ", text)
+    if ";" in bare or not re.match(r"\s*(select|with)\b", bare, re.I):
         raise Refusal("a page is one SELECT")
+    if ACTS.search(bare):
+        raise Refusal(f"a page only reads; this word is not allowed: {ACTS.search(bare)[0]}")
     for row in api.rows(text):
         say("  ".join(str(value) for value in row.values()))
     return 0
@@ -135,12 +145,16 @@ def migrations(api: Api, go: bool) -> int:
             api.execute(f"{LOCK}{m.sql}\n;\ninsert into supabase_migrations.schema_migrations "
                         f"(version, name, statements) values "
                         f"({quoted(m.version)}, {quoted(m.name)}, array[{quoted(m.sql)}]);")
-        except Failure as error:
+        except (Failure, Refusal) as error:
             raise Failure(f"{m.version} {m.name}: {error}. {number - 1} of {len(todo)} are in; run "
                           "check to see whether this one is, then the same command goes on "
                           "from there") from None
         say(f"applied {number} of {len(todo)}: {m.version} {m.name}")
-    if missing(api, source.ROOT):
+    try:
+        left = missing(api, source.ROOT)
+    except Refusal as error:
+        raise Failure(f"all were sent, but the history could not be read: {error}") from None
+    if left:
         raise Failure("the history does not show all migrations")
     say("OK: all migrations are in")
     return 0
@@ -151,6 +165,8 @@ def functions(api: Api, names: list[str], root: Path, go: bool) -> int:
         raise Refusal(f"{ALONE} goes alone, on the day of the public pages")
     if len(set(names)) != len(names):
         raise Refusal("a function is named twice")
+    if not (root / "supabase/functions").is_dir():
+        raise Refusal("--root is not a checkout of this repository")
     known = {f.slug: f for f in source.functions(root)}
     if any(name not in known for name in names):
         raise Refusal(f"not a function of the tree: {', '.join(n for n in names if n not in known)}")
@@ -170,11 +186,12 @@ def functions(api: Api, names: list[str], root: Path, go: bool) -> int:
         f = known[name]
         try:
             api.deploy(f.slug, f.metadata, f.files)
-        except Failure as error:
-            raise Failure(f"{name}: {error}. {number - 1} of {len(names)} are deployed") from None
-        now = deployed(api).get(name, {})
-        if (now.get("status"), now.get("verify_jwt")) != ("ACTIVE", f.verify_jwt):
-            raise Failure(f"{name} is deployed but not active with the right gateway check")
+            now = deployed(api).get(name, {})
+            if (now.get("status"), now.get("verify_jwt")) != ("ACTIVE", f.verify_jwt):
+                raise Failure("it is not active with the right gateway check")
+        except (Failure, Refusal, LookupError, TypeError, AttributeError) as error:
+            raise Failure(f"{name}: {error}. {number - 1} of {len(names)} are deployed; whether "
+                          "this one is, check shows by its version") from None
         say(f"deployed {number} of {len(names)}: {name}, version {now.get('version')}")
     say("OK: all named functions are deployed")
     return 0

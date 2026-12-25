@@ -9,12 +9,12 @@ Why not the Supabase CLI: version 2.117.0 accepts only access tokens of the wide
 - An access token of the provider limited to that one project, in the Mac's keychain under the service `yula-motion-live-update`, account `motion-live-update`. Permissions: Projects (account-wide) read, Database read and write, Edge Functions read and write. The founder makes it, enters it himself, and deletes it after the update.
 
 ## Commands
-- `check`: what is applied, what is missing, which functions are deployed in which version. Reads only.
-- `page FILE.sql`: one SELECT from a file, printed as rows.
-- `migrations`: the dry run. `migrations --go` asks for the word `UPDATE` on the keyboard, then applies. Each file is one transaction together with its line in the history and gives up after 5 seconds if it has to wait for a lock. A file that fails leaves nothing; the same command goes on from there.
+- `check`: what is applied, what is missing, which functions are deployed in which version. Reads only; exit code 0 also when something is missing.
+- `page FILE.sql`: one SELECT from a file, printed as rows. Words that write or act are refused; that is a check of the text, not a lock in the database, so use only pages that somebody has read. It prints what the page selects: no page may select personal data.
+- `migrations`: the dry run. `migrations --go` asks for the word `UPDATE` on the keyboard (a pipe is refused), then applies. The word guards against a slip; it is not an approval. Each file is one transaction together with its line in the history and gives up after 5 seconds if it has to wait for a lock. A file that fails leaves nothing (seen in the tests only until the trial run); the same command goes on from there.
 - `functions NAME…`: the dry run; with `--go` the same question. They go in the order in which they are named, and only when all migrations of the tree are in. `motion-parental-consent` goes alone.
 
-Exit codes: 0 done or dry run, 1 a step failed, 2 refused (nothing changed).
+Exit codes: 0 done or dry run, 1 a step failed or was stopped on the way (the message says how many are in), 2 refused before the first change.
 
 ## Way back
 - Functions: the same command with `--root <checkout of the earlier commit>`.

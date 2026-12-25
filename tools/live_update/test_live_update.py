@@ -26,6 +26,7 @@ class LiveUpdateTest(unittest.TestCase):
         self.history = [{"version": m.version, "name": m.name} for m in ALL[:11]]
         self.executed: list[str] = []
         self.fail_on = ""
+        self.keyboard = True
         self.provider = FakeProvider(LIVE, self.database)
         self.provider.__enter__()
         self.addCleanup(self.provider.__exit__)
@@ -43,9 +44,10 @@ class LiveUpdateTest(unittest.TestCase):
 
     def run_tool(self, *args: str, typed: str = "", **changes: str | None) -> tuple[int, str]:
         env = {k: v for k, v in {**self.env, **changes}.items() if v is not None}
-        out = io.StringIO()
+        out, keyboard = io.StringIO(), io.StringIO(typed)
+        keyboard.isatty = lambda: self.keyboard
         with mock.patch.dict(os.environ, env, clear=True), \
-                mock.patch("sys.stdin", io.StringIO(typed)), \
+                mock.patch("sys.stdin", keyboard), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = tool.main(list(args))
         return code, out.getvalue()
@@ -134,10 +136,61 @@ class LiveUpdateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "p.sql"
             for text, code in (("-- a; b\nselect ';' as a;\n", 0), ("select 1; delete from x;", 2),
-                               ("delete from x", 1)):
+                               ("delete from x", 2),
+                               ("with d as (delete from x returning 1) select * from d", 2),
+                               ("select * into y from x", 2), ("select nextval('s')", 2),
+                               ("select public.motion_purge_old_request_counters()", 2),
+                               ("select class from public.motion_unconsented_count()", 0),
+                               ("select 'delete' as word", 0)):
                 file.write_text(text, encoding="utf-8")
                 self.assertEqual(self.run_tool("page", str(file))[0], code, text)
         self.assert_untouched()
+
+    def test_the_word_cannot_be_handed_in_by_a_pipe(self) -> None:
+        self.keyboard = False
+        self.assertEqual(self.run_tool("migrations", "--go", typed="UPDATE\n")[0], 2)
+        self.assert_untouched()
+
+    def _projects_fail_after(self, path: str, times: int) -> None:
+        seen = []
+
+        def after(method: str, asked: str) -> None:
+            if path in asked and method == "POST":
+                seen.append(asked)
+                if len(seen) == times:
+                    self.provider.projects_status = 503
+        self.provider.after_request = after
+
+    def test_a_refusal_in_the_middle_is_a_failure_with_the_number(self) -> None:
+        # The first two database requests are the history (dry list) and file 1.
+        self._projects_fail_after("/database/query", 2)
+        code, out = self.run_tool("migrations", "--go", typed="UPDATE\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"1 of {len(ALL) - 11} are in", out)
+
+    def test_a_stop_between_functions_names_the_number(self) -> None:
+        self.history = [{"version": m.version, "name": m.name} for m in ALL]
+        self._projects_fail_after("/functions/deploy", 1)
+        code, out = self.run_tool("functions", "motion-observe", "motion-health-alarm", "--go",
+                                  typed="UPDATE\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 of 2 are deployed", out)
+
+    def test_the_way_back_sends_the_older_files(self) -> None:
+        self.history = [{"version": m.version, "name": m.name} for m in ALL]
+        name = "motion-check-membership"
+        with tempfile.TemporaryDirectory() as folder:
+            old = Path(folder)
+            (old / "supabase/migrations").mkdir(parents=True)
+            (old / f"supabase/migrations/{ALL[0].version}_{ALL[0].name}.sql").write_text("select 1;")
+            (old / "supabase/config.toml").write_text("")
+            (old / f"supabase/functions/{name}").mkdir(parents=True)
+            (old / f"supabase/functions/{name}/index.ts").write_text("// older")
+            code, out = self.run_tool("functions", name, "--root", folder, "--go", typed="UPDATE\n")
+            self.assertEqual(code, 0, out)
+        self.assertEqual(self.provider.uploads[name],
+                         {f"supabase/functions/{name}/index.ts": b"// older"})
+        self.assertEqual(self.run_tool("functions", name, "--root", "/nowhere", "--go")[0], 2)
 
 
 if __name__ == "__main__":
