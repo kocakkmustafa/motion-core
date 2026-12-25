@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased (O2-NIGHT-SEEN)
+
+- Layout only: the account page leaves space between the text, the fields and the button of the age question, the parent approval form, sign-in and sign-up, the new password form and the profile name. Before, they touched. No text, key or signature changes; a host with golden images of this page renews them.
+
 ## Unreleased (O2-116, legal pages in the reader's language)
 
 No public API change.

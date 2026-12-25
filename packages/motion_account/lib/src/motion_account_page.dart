@@ -914,6 +914,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
           labelText: _text(MotionAccountString.email),
         ),
       ),
+      const SizedBox(height: 12),
       TextField(
         controller: _password,
         obscureText: true,
@@ -994,6 +995,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
         _text(MotionAccountString.newPassword),
         style: Theme.of(context).textTheme.headlineSmall,
       ),
+      const SizedBox(height: 16),
       TextField(
         controller: _password,
         obscureText: true,
@@ -1001,6 +1003,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
           labelText: _text(MotionAccountString.newPassword),
         ),
       ),
+      const SizedBox(height: 16),
       FilledButton(
         onPressed: _isBusy
             ? null
@@ -1026,6 +1029,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
     final thisYear = widget.clock().year;
     return [
       Text(_text(MotionAccountString.ageIntro)),
+      const SizedBox(height: 12),
       DropdownButtonFormField<int>(
         key: const ValueKey('motion-birth-year'),
         initialValue: _birthYear,
@@ -1040,6 +1044,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
             ? null
             : (year) => setState(() => _birthYear = year),
       ),
+      const SizedBox(height: 12),
       DropdownButtonFormField<int>(
         key: const ValueKey('motion-birth-month'),
         initialValue: _birthMonth,
@@ -1076,7 +1081,9 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
           const SizedBox(height: 8),
           Text(_text(MotionAccountString.ageBlockedAccount)),
         ],
+        const SizedBox(height: 12),
         ..._ageFields(),
+        const SizedBox(height: 16),
         FilledButton.tonal(
           onPressed: _isBusy || _ageBlocked ? null : _confirmDeclaredAge,
           child: Text(_text(MotionAccountString.confirmAge)),
@@ -1110,6 +1117,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
           }),
         ),
       ),
+      const SizedBox(height: 12),
       TextField(
         controller: _parentEmail,
         keyboardType: TextInputType.emailAddress,
@@ -1117,6 +1125,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
           labelText: _text(MotionAccountString.parentEmail),
         ),
       ),
+      const SizedBox(height: 16),
       FilledButton.tonal(
         onPressed: _isBusy ? null : _requestConsent,
         child: Text(_text(MotionAccountString.sendConsentRequest)),
@@ -1186,6 +1195,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
           child: Text(_text(MotionAccountString.retryProfile)),
         ),
       ],
+      const SizedBox(height: 16),
       FilledButton.tonal(
         // A consent-pending account cannot write the shared profile (RLS).
         // With [MotionAccountPage.limitUndeclaredAge] neither can one without
