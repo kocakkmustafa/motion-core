@@ -61,8 +61,20 @@ export function localEnv(): LocalEnv {
 /** Environment the production handlers read, pointed at the local stack. */
 export function useHandlerEnv(env: LocalEnv): void {
   Deno.env.set("SUPABASE_URL", env.apiUrl);
-  Deno.env.set("SUPABASE_ANON_KEY", env.anonKey);
-  Deno.env.set("SUPABASE_SERVICE_ROLE_KEY", env.serviceKey);
+  // The stack knows both kinds of key; each goes in under its own name.
+  for (
+    const [key, fresh, old] of [
+      [env.anonKey, "SUPABASE_PUBLISHABLE_KEYS", "SUPABASE_ANON_KEY"],
+      [env.serviceKey, "SUPABASE_SECRET_KEYS", "SUPABASE_SERVICE_ROLE_KEY"],
+    ]
+  ) {
+    const isNew = key.startsWith("sb_");
+    Deno.env.delete(isNew ? old : fresh);
+    Deno.env.set(
+      isNew ? fresh : old,
+      isNew ? JSON.stringify({ default: key }) : key,
+    );
+  }
   // Off by default (O2-051). On here: the tests read from the trial answer
   // whether every row could be verified.
   Deno.env.set("MOTION_PLUS_TRIAL_OFFER", "on");

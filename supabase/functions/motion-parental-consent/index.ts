@@ -1,4 +1,9 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
+import {
+  clientOptions,
+  publishableKey,
+  secretKey,
+} from "../_shared/motion_api_keys.ts";
 import { consentEmail } from "../_shared/motion_consent_copy.ts";
 import type { NoticeMode } from "../_shared/motion_consent_notice.ts";
 import { deviceConsentEmail } from "../_shared/motion_device_consent_copy.ts";
@@ -132,8 +137,8 @@ type Env = {
 
 function readEnv(): Env | null {
   const url = Deno.env.get("SUPABASE_URL");
-  const publishable = Deno.env.get("SUPABASE_ANON_KEY");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const publishable = publishableKey();
+  const serviceKey = secretKey();
   if (!url || !publishable || !serviceKey) return null;
   return {
     url,
@@ -385,9 +390,11 @@ async function handleRequest(
   if (!EMAIL.test(parentEmail)) {
     return Response.json({ error: "invalid_parent_email" }, { status: 400 });
   }
-  const auth = createClient(env.url, env.publishable, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const auth = createClient(
+    env.url,
+    env.publishable,
+    clientOptions(env.publishable),
+  );
   const token = authorization.slice("Bearer ".length);
   const { data, error } = await auth.auth.getUser(token);
   if (error || !data.user) {
@@ -400,9 +407,11 @@ async function handleRequest(
   ) {
     return Response.json({ error: "parent_email_is_teen" }, { status: 400 });
   }
-  const admin = createClient(env.url, env.serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const admin = createClient(
+    env.url,
+    env.serviceKey,
+    clientOptions(env.serviceKey),
+  );
   const { data: restricted, error: restrictedError } = await admin.rpc(
     "motion_account_restricted",
     { p_user_id: teen.id },
@@ -587,9 +596,7 @@ async function handleRequest(
 }
 
 function adminClient(env: Env) {
-  return createClient(env.url, env.serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  return createClient(env.url, env.serviceKey, clientOptions(env.serviceKey));
 }
 
 // O2-041: ONE neutral answer of view and decide for every link that cannot be

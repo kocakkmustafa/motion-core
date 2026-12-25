@@ -1,5 +1,10 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
 import {
+  clientOptions,
+  publishableKey,
+  secretKey,
+} from "../_shared/motion_api_keys.ts";
+import {
   rateLimitRefusal,
   VERIFY_PURCHASE_RATE,
 } from "../_shared/motion_edge_rate_limit.ts";
@@ -94,8 +99,8 @@ Deno.serve(async (request: Request) => {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
   const url = Deno.env.get("SUPABASE_URL");
-  const publishable = Deno.env.get("SUPABASE_ANON_KEY");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const publishable = publishableKey();
+  const serviceKey = secretKey();
   if (!url || !publishable || !serviceKey) {
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
@@ -113,9 +118,7 @@ Deno.serve(async (request: Request) => {
     return Response.json({ error: "invalid_request" }, { status: 400 });
   }
 
-  const auth = createClient(url, publishable, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const auth = createClient(url, publishable, clientOptions(publishable));
   const { data, error: authError } = await auth.auth.getUser(
     authorization.slice("Bearer ".length),
   );
@@ -124,9 +127,7 @@ Deno.serve(async (request: Request) => {
   }
 
   // Per-user limit (OST-054): before the store is asked or a table is read.
-  const admin = createClient(url, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const admin = createClient(url, serviceKey, clientOptions(serviceKey));
   const refused = await rateLimitRefusal(
     admin,
     data.user.id,

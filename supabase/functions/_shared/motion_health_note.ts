@@ -6,6 +6,8 @@
 //
 // Off unless MOTION_HEALTH_ALARM_MODE is exactly "on".
 
+import { apiKeyHeaders, secretKey } from "./motion_api_keys.ts";
+
 export type HealthSource = "limiter" | "auth" | "observe" | "recipient";
 
 export const BUCKET_MS = 600_000;
@@ -26,15 +28,13 @@ export async function healthRest<T>(
   body?: unknown,
   prefer = "return=representation",
 ): Promise<T> {
-  const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
   const response = await fetch(
     `${Deno.env.get("SUPABASE_URL")}/rest/v1/${path}`,
     {
       method,
       signal: AbortSignal.timeout(HEALTH_CALL_TIMEOUT_MS),
       headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
+        ...apiKeyHeaders(secretKey() ?? ""),
         "Content-Type": "application/json",
         Prefer: prefer,
       },

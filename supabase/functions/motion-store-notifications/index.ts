@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
+import { clientOptions, secretKey } from "../_shared/motion_api_keys.ts";
 import {
   refreshStoredEntitlement,
   type StoredEntitlement,
@@ -15,11 +16,9 @@ import {
 
 function admin() {
   const url = Deno.env.get("SUPABASE_URL");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const serviceKey = secretKey();
   if (!url || !serviceKey) return null;
-  return createClient(url, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  return createClient(url, serviceKey, clientOptions(serviceKey));
 }
 
 Deno.serve(createNotificationHandler({
