@@ -146,6 +146,44 @@ class LiveUpdateTest(unittest.TestCase):
                 self.assertEqual(self.run_tool("page", str(file))[0], code, text)
         self.assert_untouched()
 
+    def test_a_quoted_name_cannot_hide_a_function(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "p.sql"
+            for text in ("""select 1 as "x'y", public.motion_purge_old_request_counters() as "z'w" """,
+                         'select public."motion_purge_old_request_counters"()'):
+                file.write_text(text, encoding="utf-8")
+                self.assertEqual(self.run_tool("page", str(file))[0], 2, text)
+        self.assertNotIn("/database/query", str(self.provider.log))
+        self.assertTrue(source.OWN_TRANSACTION.search(
+            source.QUOTED.sub(" ", """select 1 as "a'b"; commit; select 2 as "c'd";""")))
+
+    def test_a_page_runs_read_only_and_must_give_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "p.sql"
+            file.write_text("select 1 as a;", encoding="utf-8")
+            sent: list[str] = []
+
+            def database(sql: str) -> list[dict]:
+                sent.append(sql)
+                return []
+            self.provider.database = database
+            code, out = self.run_tool("page", str(file))
+        self.assertEqual(code, 1, out)
+        self.assertEqual(sent, ["start transaction read only;\nselect 1 as a\n;rollback;"])
+
+    def test_all_sent_but_the_last_reading_fails(self) -> None:
+        asked = []
+
+        def database(sql: str) -> list[dict]:
+            asked.append(sql)
+            if len(asked) == len(ALL) - 11 + 2:
+                raise DatabaseError("no answer")
+            return self.database(sql)
+        self.provider.database = database
+        code, out = self.run_tool("migrations", "--go", typed="UPDATE\n")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"all {len(ALL) - 11} were sent", out)
+
     def test_the_word_cannot_be_handed_in_by_a_pipe(self) -> None:
         self.keyboard = False
         self.assertEqual(self.run_tool("migrations", "--go", typed="UPDATE\n")[0], 2)

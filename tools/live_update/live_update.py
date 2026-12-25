@@ -19,6 +19,7 @@ See docs/96.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -36,8 +37,12 @@ KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT = "yula-motion-live-update", "motion-live-upd
 WORD = "UPDATE"
 # Its texts and its settings change together with the public pages, on another day.
 ALONE = "motion-parental-consent"
-# A waiting lock would hold up every app; better to stop after 5 seconds.
-LOCK = "set local lock_timeout = '5s';\n"
+# A waiting lock would hold up every app; better to stop after 5 seconds. The
+# database gives a file up before this tool stops waiting for the answer (180 s),
+# so a file that got no answer cannot come in later, behind the next run's back.
+LOCK = "set local lock_timeout = '5s';\nset local transaction_timeout = '150s';\n"
+# The lock of a page: the database itself refuses a write. The words below come first.
+READ_ONLY = "start transaction read only;\n{}\n;rollback;"
 # A SELECT can write too: through a WITH, INTO, or a function that acts.
 ACTS = re.compile(r"\b(insert|update|delete|merge|truncate|into|call|nextval|setval|set_config|"
                   r"pg_terminate_backend|pg_cancel_backend|pg_notify|dblink\w*|lo_\w+|"
@@ -121,12 +126,19 @@ def page(api: Api, path: str) -> int:
         text = Path(path).read_text(encoding="utf-8").strip().rstrip(";")
     except OSError:
         raise Refusal("the page could not be read") from None
-    bare = source.QUOTED.sub(" ", text)
+    bare = source.QUOTED.sub(lambda m: m[0] if m[0][0] == '"' else " ", text)
+    if '"' in bare:
+        raise Refusal("a page has no names in double quotes; they could hide a function")
     if ";" in bare or not re.match(r"\s*(select|with)\b", bare, re.I):
         raise Refusal("a page is one SELECT")
     if ACTS.search(bare):
         raise Refusal(f"a page only reads; this word is not allowed: {ACTS.search(bare)[0]}")
-    for row in api.rows(text):
+    api.prove_target()
+    answer = api._send("POST", api._path("/database/query"),
+                       json.dumps({"query": READ_ONLY.format(text)}).encode())
+    if not isinstance(answer, list) or not answer or not all(isinstance(r, dict) for r in answer):
+        raise Failure("the page gave no rows; nothing is proven by it")
+    for row in answer:
         say("  ".join(str(value) for value in row.values()))
     return 0
 
@@ -145,15 +157,16 @@ def migrations(api: Api, go: bool) -> int:
             api.execute(f"{LOCK}{m.sql}\n;\ninsert into supabase_migrations.schema_migrations "
                         f"(version, name, statements) values "
                         f"({quoted(m.version)}, {quoted(m.name)}, array[{quoted(m.sql)}]);")
-        except (Failure, Refusal) as error:
-            raise Failure(f"{m.version} {m.name}: {error}. {number - 1} of {len(todo)} are in; run "
-                          "check to see whether this one is, then the same command goes on "
-                          "from there") from None
+        except (Failure, Refusal, KeyboardInterrupt) as error:
+            raise Failure(f"{m.version} {m.name}: {str(error) or 'stopped by hand'}. {number - 1} of "
+                          f"{len(todo)} are in; wait 3 minutes, run check to see whether this one "
+                          "is, then the same command goes on from there") from None
         say(f"applied {number} of {len(todo)}: {m.version} {m.name}")
     try:
         left = missing(api, source.ROOT)
-    except Refusal as error:
-        raise Failure(f"all were sent, but the history could not be read: {error}") from None
+    except (Failure, Refusal, LookupError, TypeError, KeyboardInterrupt) as error:
+        raise Failure(f"all {len(todo)} were sent and accepted, but the history could not be read "
+                      f"({type(error).__name__}: {error}); run check") from None
     if left:
         raise Failure("the history does not show all migrations")
     say("OK: all migrations are in")
@@ -165,7 +178,7 @@ def functions(api: Api, names: list[str], root: Path, go: bool) -> int:
         raise Refusal(f"{ALONE} goes alone, on the day of the public pages")
     if len(set(names)) != len(names):
         raise Refusal("a function is named twice")
-    if not (root / "supabase/functions").is_dir():
+    if not all((root / "supabase" / part).exists() for part in ("functions", "migrations", "config.toml")):
         raise Refusal("--root is not a checkout of this repository")
     known = {f.slug: f for f in source.functions(root)}
     if any(name not in known for name in names):
@@ -189,10 +202,13 @@ def functions(api: Api, names: list[str], root: Path, go: bool) -> int:
             now = deployed(api).get(name, {})
             if (now.get("status"), now.get("verify_jwt")) != ("ACTIVE", f.verify_jwt):
                 raise Failure("it is not active with the right gateway check")
-        except (Failure, Refusal, LookupError, TypeError, AttributeError) as error:
-            raise Failure(f"{name}: {error}. {number - 1} of {len(names)} are deployed; whether "
-                          "this one is, check shows by its version") from None
-        say(f"deployed {number} of {len(names)}: {name}, version {now.get('version')}")
+        except (Failure, Refusal, LookupError, TypeError, AttributeError, KeyboardInterrupt) as error:
+            raise Failure(f"{name}: {str(error) or 'stopped by hand'}. {number - 1} of {len(names)} "
+                          "are deployed; whether this one is, check shows by its version") from None
+        old, new = before.get(name, {}).get("version"), now.get("version")
+        say(f"deployed {number} of {len(names)}: {name}, version {new}"
+            + (f" (LOOK: it was {old} before, the number did not change)" if new is not None and old == new
+               else ""))
     say("OK: all named functions are deployed")
     return 0
 
