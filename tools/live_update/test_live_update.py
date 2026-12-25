@@ -79,6 +79,9 @@ class LiveUpdateTest(unittest.TestCase):
         self.assertEqual(len(self.executed), len(ALL) - 11)
         for sql in self.executed:
             self.assertTrue(sql.startswith("begin;\nset local lock_timeout"))
+            # 0 first, or a limit the role already has would stay in force.
+            self.assertLess(sql.index("transaction_timeout = 0;"),
+                            sql.index("transaction_timeout = '150s';"))
             self.assertTrue(sql.endswith(";commit;"))
         self.assertIn("nothing to apply", self.run_tool("migrations", "--go")[1])
 
@@ -163,6 +166,27 @@ class LiveUpdateTest(unittest.TestCase):
         self.assertNotIn("/database/query", str(self.provider.log))
         self.assertTrue(source.OWN_TRANSACTION.search(
             source.QUOTED.sub(" ", """select 1 as "a'b"; commit; select 2 as "c'd";""")))
+
+    def test_a_text_cannot_carry_a_function_that_acts_outside_the_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "p.sql"
+            for text in ("select query_to_xml('select pg_terminate_backend(1)', true, true, '')",
+                         "select pg_reload_conf()", "select pg_try_advisory_lock(1)"):
+                file.write_text(text, encoding="utf-8")
+                self.assertEqual(self.run_tool("page", str(file))[0], 2, text)
+            file.write_bytes(b"select '\xff' as a")
+            code, out = self.run_tool("page", str(file))
+            self.assertEqual((code, "could not be read" in out), (2, True), out)
+        self.assertNotIn("/database/query", str(self.provider.log))
+
+    def test_a_page_names_its_columns(self) -> None:
+        self.provider.database = lambda sql: [{"nr": 1, "what": "a"}, {"nr": 2, "what": "b"}]
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "p.sql"
+            file.write_text("select nr, what from x", encoding="utf-8")
+            code, out = self.run_tool("page", str(file))
+        self.assertEqual(code, 0, out)
+        self.assertIn("nr  what\n1  a\n2  b", out)
 
     def test_a_page_runs_read_only_and_must_give_rows(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

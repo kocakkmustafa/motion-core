@@ -40,13 +40,19 @@ ALONE = "motion-parental-consent"
 # A waiting lock would hold up every app; better to stop after 5 seconds. The
 # database gives a file up before this tool stops waiting for the answer (180 s),
 # so a file that got no answer cannot come in later, behind the next run's back.
-LOCK = "set local lock_timeout = '5s';\nset local transaction_timeout = '150s';\n"
+# The 0 comes first: a timer that already runs (a default of the role) is not reset otherwise.
+LOCK = ("set local lock_timeout = '5s';\nset local transaction_timeout = 0;\n"
+        "set local transaction_timeout = '150s';\n")
 # The lock of a page: the database itself refuses a write. The words below come first.
 READ_ONLY = "start transaction read only;\n{}\n;rollback;"
 # A SELECT can write too: through a WITH, INTO, or a function that acts.
 ACTS = re.compile(r"\b(insert|update|delete|merge|truncate|into|call|nextval|setval|set_config|"
                   r"pg_terminate_backend|pg_cancel_backend|pg_notify|dblink\w*|lo_\w+|"
                   r"motion_(?!unconsented_count\b)\w+(?=\s*\())\b", re.I)
+# These act outside the tables, where a read-only transaction does not help. They are refused
+# inside a text as well, because query_to_xml('...') runs its text.
+OUTSIDE = re.compile(r"\b(pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_notify|"
+                     r"pg_(?:try_)?advisory\w*|dblink\w*)\b", re.I)
 # What a page may hold besides bare SQL. A text with a letter before it (E'...') is not
 # plain: its apostrophe stays and the page is refused.
 PLAIN = re.compile(r"--[^\n]*|(?<![\w&$])'(?:[^']|'')*'")
@@ -131,7 +137,7 @@ def check(api: Api) -> int:
 def page(api: Api, path: str) -> int:
     try:
         text = Path(path).read_text(encoding="utf-8").strip().rstrip(";")
-    except OSError:
+    except (OSError, UnicodeError):
         raise Refusal("the page could not be read") from None
     bare = PLAIN.sub(" ", text)
     if re.search(r"""["$'\\]|/\*""", bare):
@@ -139,13 +145,16 @@ def page(api: Api, path: str) -> int:
                       "a statement")
     if ";" in bare or not re.match(r"\s*(select|with)\b", bare, re.I):
         raise Refusal("a page is one SELECT")
-    if ACTS.search(bare):
-        raise Refusal(f"a page only reads; this word is not allowed: {ACTS.search(bare)[0]}")
+    word = ACTS.search(bare) or OUTSIDE.search(text)
+    if word:
+        raise Refusal(f"a page only reads; this word is not allowed: {word[0]}")
     api.prove_target()
     answer = api._send("POST", api._path("/database/query"),
                        json.dumps({"query": READ_ONLY.format(text)}).encode())
     if not isinstance(answer, list) or not answer or not all(isinstance(r, dict) for r in answer):
         raise Failure("the page gave no rows; nothing is proven by it")
+    # Two columns of one name come back as one: the names on top make a lost one visible.
+    say("  ".join(answer[0]))
     for row in answer:
         say("  ".join(str(value) for value in row.values()))
     return 0
