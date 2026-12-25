@@ -75,12 +75,13 @@ def read_base(env: Mapping[str, str]) -> str:
     return base
 
 
-def keychain_token(run: Callable[..., Any] = subprocess.run) -> str:
+def keychain_token(run: Callable[..., Any] = subprocess.run,
+                   service: str = KEYCHAIN_SERVICE, account: str = KEYCHAIN_ACCOUNT) -> str:
     """The token, kept in this process only: not printed, written or passed on."""
     try:
         done = run(
-            ["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE,
-             "-a", KEYCHAIN_ACCOUNT, "-w"],
+            ["/usr/bin/security", "find-generic-password", "-s", service,
+             "-a", account, "-w"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
             timeout=60, check=False,
         )
