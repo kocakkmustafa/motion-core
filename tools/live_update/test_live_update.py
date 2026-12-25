@@ -26,6 +26,7 @@ class LiveUpdateTest(unittest.TestCase):
         self.history = [{"version": m.version, "name": m.name} for m in ALL[:11]]
         self.executed: list[str] = []
         self.fail_on = ""
+        self.server = "170006"
         self.keyboard = True
         self.provider = FakeProvider(LIVE, self.database)
         self.provider.__enter__()
@@ -33,6 +34,8 @@ class LiveUpdateTest(unittest.TestCase):
         self.env = {tool.REF_ENV: LIVE, tool.OTHER_ENV: OTHER, tool.API_ENV: self.provider.base}
 
     def database(self, sql: str) -> list[dict]:
+        if "server_version_num" in sql:
+            return [{"v": self.server}]
         if not sql.startswith("begin;"):
             return self.history if "schema_migrations" in sql else [{"a": 1, "b": "ok"}]
         if self.fail_on and self.fail_on in sql:
@@ -141,7 +144,7 @@ class LiveUpdateTest(unittest.TestCase):
                                ("select * into y from x", 2), ("select nextval('s')", 2),
                                ("select public.motion_purge_old_request_counters()", 2),
                                ("select class from public.motion_unconsented_count()", 0),
-                               ("select 'delete' as word", 0)):
+                               ("select 'delete' as word", 0), ("select updated_at from x", 0)):
                 file.write_text(text, encoding="utf-8")
                 self.assertEqual(self.run_tool("page", str(file))[0], code, text)
         self.assert_untouched()
@@ -150,7 +153,11 @@ class LiveUpdateTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             file = Path(folder) / "p.sql"
             for text in ("""select 1 as "x'y", public.motion_purge_old_request_counters() as "z'w" """,
-                         'select public."motion_purge_old_request_counters"()'):
+                         'select public."motion_purge_old_request_counters"()',
+                         "select 1 as x$$ ; commit; update t set a=1; select 1 as y$$",
+                         "select 1 /* /* */ ' */ ; commit; select 2 /* ' */",
+                         r"select e'\'' ; commit; select '",
+                         "select 'open"):
                 file.write_text(text, encoding="utf-8")
                 self.assertEqual(self.run_tool("page", str(file))[0], 2, text)
         self.assertNotIn("/database/query", str(self.provider.log))
@@ -176,13 +183,19 @@ class LiveUpdateTest(unittest.TestCase):
 
         def database(sql: str) -> list[dict]:
             asked.append(sql)
-            if len(asked) == len(ALL) - 11 + 2:
+            if len(asked) == len(ALL) - 11 + 3:  # history, version, the files, history
                 raise DatabaseError("no answer")
             return self.database(sql)
         self.provider.database = database
         code, out = self.run_tool("migrations", "--go", typed="UPDATE\n")
         self.assertEqual(code, 1, out)
         self.assertIn(f"all {len(ALL) - 11} were sent", out)
+
+    def test_an_older_database_is_refused_before_the_first_file(self) -> None:
+        self.server = "150008"
+        code, out = self.run_tool("migrations", "--go", typed="UPDATE\n")
+        self.assertEqual(code, 2, out)
+        self.assert_untouched()
 
     def test_the_word_cannot_be_handed_in_by_a_pipe(self) -> None:
         self.keyboard = False
@@ -200,8 +213,8 @@ class LiveUpdateTest(unittest.TestCase):
         self.provider.after_request = after
 
     def test_a_refusal_in_the_middle_is_a_failure_with_the_number(self) -> None:
-        # The first two database requests are the history (dry list) and file 1.
-        self._projects_fail_after("/database/query", 2)
+        # The first three database requests are the history, the version and file 1.
+        self._projects_fail_after("/database/query", 3)
         code, out = self.run_tool("migrations", "--go", typed="UPDATE\n")
         self.assertEqual(code, 1, out)
         self.assertIn(f"1 of {len(ALL) - 11} are in", out)

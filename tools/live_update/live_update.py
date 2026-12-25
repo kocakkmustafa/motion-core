@@ -46,7 +46,10 @@ READ_ONLY = "start transaction read only;\n{}\n;rollback;"
 # A SELECT can write too: through a WITH, INTO, or a function that acts.
 ACTS = re.compile(r"\b(insert|update|delete|merge|truncate|into|call|nextval|setval|set_config|"
                   r"pg_terminate_backend|pg_cancel_backend|pg_notify|dblink\w*|lo_\w+|"
-                  r"motion_(?!unconsented_count\b)\w+\s*(?=\())", re.I)
+                  r"motion_(?!unconsented_count\b)\w+(?=\s*\())\b", re.I)
+# What a page may hold besides bare SQL. A text with a letter before it (E'...') is not
+# plain: its apostrophe stays and the page is refused.
+PLAIN = re.compile(r"--[^\n]*|(?<![\w&$])'(?:[^']|'')*'")
 
 
 def say(text: str) -> None:
@@ -84,7 +87,11 @@ def confirmed(go: bool) -> bool:
     say(f"type {WORD} and press return to do this, anything else to stop:")
     if not sys.stdin.isatty():
         raise Refusal("the word is typed on a keyboard, not handed in; nothing was changed")
-    if sys.stdin.readline().strip() != WORD:
+    try:
+        typed = sys.stdin.readline().strip()
+    except KeyboardInterrupt:
+        typed = ""
+    if typed != WORD:
         raise Refusal("the word was not typed; nothing was changed")
     return True
 
@@ -126,9 +133,10 @@ def page(api: Api, path: str) -> int:
         text = Path(path).read_text(encoding="utf-8").strip().rstrip(";")
     except OSError:
         raise Refusal("the page could not be read") from None
-    bare = source.QUOTED.sub(lambda m: m[0] if m[0][0] == '"' else " ", text)
-    if '"' in bare:
-        raise Refusal("a page has no names in double quotes; they could hide a function")
+    bare = PLAIN.sub(" ", text)
+    if re.search(r"""["$'\\]|/\*""", bare):
+        raise Refusal("a page has only plain '...' texts and -- comments; other quotes could hide "
+                      "a statement")
     if ";" in bare or not re.match(r"\s*(select|with)\b", bare, re.I):
         raise Refusal("a page is one SELECT")
     if ACTS.search(bare):
@@ -150,6 +158,9 @@ def migrations(api: Api, go: bool) -> int:
     if not todo:
         say("OK: nothing to apply")
         return 0
+    version = int(api.rows("select current_setting('server_version_num') as v")[0]["v"])
+    if version < 170000:
+        raise Refusal(f"the database is PostgreSQL {version // 10000}; the time limit needs 17")
     if not confirmed(go):
         return 0
     for number, m in enumerate(todo, 1):
