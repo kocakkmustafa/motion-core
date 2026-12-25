@@ -142,6 +142,7 @@ Deno.test("headers: a new key only as apikey, an old one as before", () => {
 
 type Seen = { path: string; apikey: string | null; auth: string | null };
 let seen: Seen[] = [];
+let storeAnswers = false;
 
 const signer = await crypto.subtle.generateKey(
   {
@@ -176,6 +177,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       app_metadata: {},
       user_metadata: {},
     });
+  }
+  if (storeAnswers) {
+    if (url.pathname.endsWith("/motion_edge_rate_slot")) {
+      return Response.json({ code: "23503" }, { status: 409 });
+    }
+    return Response.json(request.method === "GET" ? [] : [{}]);
   }
   // The first question after the sign-in ends every handler.
   return Response.json({ message: "x" }, { status: 400 });
@@ -376,8 +383,10 @@ for (const [name, one] of Object.entries(CASES)) {
 }
 
 /** One call; what it answered and printed must hold no key. */
-async function call(name: string): Promise<{ status: number; text: string }> {
-  const one = CASES[name];
+async function call(
+  name: string,
+  one = CASES[name],
+): Promise<{ status: number; text: string }> {
   let answer = { status: 0, text: "" };
   const headers = {
     "Content-Type": "application/json",
@@ -477,5 +486,55 @@ Deno.test("the notes of the health alarm follow the header rule", async () => {
       await healthRest("GET", "t").catch(() => {});
       assertEquals(seen, [{ path: "/rest/v1/t", apikey, auth }], "note");
     });
+  }
+});
+
+Deno.test("motion-parental-consent: the parent's link uses the secret key by the same rule", async () => {
+  for (
+    const [env, secret, bearer] of [
+      [FRESH, NEW_SECRET, null],
+      [OLD, OLD_SECRET, `Bearer ${OLD_SECRET}`],
+    ] as const
+  ) {
+    await withKeys(env, async () => {
+      await call("motion-parental-consent", {
+        ...CASES["motion-parental-consent"],
+        person: false,
+        body: { action: "view", token: "t".repeat(43) },
+      });
+      assertEquals(seen.length > 0, true, "the link was looked up");
+      for (const { path, apikey, auth } of seen) {
+        assertEquals([apikey, auth], [secret, bearer], path);
+      }
+    });
+  }
+});
+
+Deno.test("motion-health-alarm: its two probes follow the header rule", async () => {
+  storeAnswers = true;
+  try {
+    for (
+      const [env, secret, bearer] of [
+        [FRESH, NEW_SECRET, null],
+        [OLD, OLD_SECRET, `Bearer ${OLD_SECRET}`],
+      ] as const
+    ) {
+      await withKeys(env, async () => {
+        await call("motion-health-alarm");
+        for (
+          const probe of [
+            "/rest/v1/rpc/motion_edge_rate_slot",
+            "/auth/v1/health",
+          ]
+        ) {
+          assertEquals(seen.some((s) => s.path === probe), true, probe);
+        }
+        for (const { path, apikey, auth } of seen) {
+          assertEquals([apikey, auth], [secret, bearer], path);
+        }
+      });
+    }
+  } finally {
+    storeAnswers = false;
   }
 });

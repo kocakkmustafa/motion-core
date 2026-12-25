@@ -8,6 +8,7 @@
 //   * fetch is wrapped: loopback on the pinned ports passes, store hosts are
 //     answered by counting stubs, every other host throws.
 // Keys come from the process environment only and are never printed or stored.
+import { apiKeyHeaders } from "../../_shared/motion_api_keys.ts";
 import { FakeSmtp } from "../fake_smtp.ts";
 
 export { FakeSmtp };
@@ -181,8 +182,7 @@ export function installFetchGuard(): FetchGuard {
 
 function serviceHeaders(env: LocalEnv): Record<string, string> {
   return {
-    apikey: env.serviceKey,
-    Authorization: `Bearer ${env.serviceKey}`,
+    ...apiKeyHeaders(env.serviceKey),
     "Content-Type": "application/json",
   };
 }
