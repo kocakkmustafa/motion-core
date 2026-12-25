@@ -1,0 +1,25 @@
+# Updating a running project (O2-111)
+
+Tool: `tools/live_update/live_update.py` (Python 3.12 or newer, standard library only). It brings a project that already has the first migrations up to this tree: the missing migrations in order, then functions by name. It sets no setting, opens no switch, changes no account and deletes nothing by itself. For an empty project with made-up data there is the kit of docs/93.
+
+Why not the Supabase CLI: version 2.117.0 accepts only access tokens of the wide kind (`sbp_` and 40 hexadecimal digits), which reach every project of the account. The provider's limited tokens begin with `sbp_fc`. This tool takes the limited kind only.
+
+## What it needs
+- `MOTION_LIVE_REF`: the project to update. `MOTION_LIVE_OTHER_REF`: the one that must not be touched. No project id stands in this repository.
+- An access token of the provider limited to that one project, in the Mac's keychain under the service `yula-motion-live-update`, account `motion-live-update`. Permissions: Projects (account-wide) read, Database read and write, Edge Functions read and write. The founder makes it, enters it himself, and deletes it after the update.
+
+## Commands
+- `check`: what is applied, what is missing, which functions are deployed in which version. Reads only.
+- `page FILE.sql`: one SELECT from a file, printed as rows.
+- `migrations`: the dry run. `migrations --go` asks for the word `UPDATE` on the keyboard, then applies. Each file is one transaction together with its line in the history and gives up after 5 seconds if it has to wait for a lock. A file that fails leaves nothing; the same command goes on from there.
+- `functions NAME…`: the dry run; with `--go` the same question. They go in the order in which they are named, and only when all migrations of the tree are in. `motion-parental-consent` goes alone.
+
+Exit codes: 0 done or dry run, 1 a step failed, 2 refused (nothing changed).
+
+## Way back
+- Functions: the same command with `--root <checkout of the earlier commit>`.
+- Migrations: none by this tool. `docs/migration-geri-donus-notlari.v1.json` has the note for each file.
+- A function that did not exist before is not deleted by this tool; without its switch it does nothing.
+
+## Tests
+`python3 -I -m unittest discover -s tools/live_update -p 'test_*.py'` runs without a network. What the provider really answers is only shown by a run against the trial project, which comes before the live one.

@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Brings a running project up to this tree: missing migrations, then functions by name.
+
+Without --go every command only reads. With --go it shows what it will do and
+waits for the word on the keyboard. It sets no setting, opens no switch, deletes
+nothing, and changes no account. The way back for a function is the same command
+with --root on an older checkout; a migration has no way back.
+
+  live_update.py check
+  live_update.py page FILE.sql           one SELECT from a file, printed as rows
+  live_update.py migrations [--go]
+  live_update.py functions NAME... [--root CHECKOUT] [--go]
+
+MOTION_LIVE_REF names the project, MOTION_LIVE_OTHER_REF the one that must not be
+touched (the trial project on the day itself, the live one in a rehearsal). The
+token is read from the Mac's keychain and must reach the named project only.
+See docs/96.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from pathlib import Path
+from typing import Any, Mapping
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "trial_project"))
+import source  # noqa: E402
+import target  # noqa: E402
+from target import Api, Failure, Refusal  # noqa: E402
+
+REF_ENV, OTHER_ENV, API_ENV = "MOTION_LIVE_REF", "MOTION_LIVE_OTHER_REF", "MOTION_LIVE_API"
+KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT = "yula-motion-live-update", "motion-live-update"
+WORD = "UPDATE"
+# Its texts and its settings change together with the public pages, on another day.
+ALONE = "motion-parental-consent"
+# A waiting lock would hold up every app; better to stop after 5 seconds.
+LOCK = "set local lock_timeout = '5s';\n"
+
+
+def say(text: str) -> None:
+    print(text, flush=True)
+
+
+def quoted(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
+def connect(env: Mapping[str, str]) -> Api:
+    values = {}
+    for name in (REF_ENV, OTHER_ENV):
+        values[name] = env.get(name, "")
+        if not values[name]:
+            raise Refusal(f"{name} is missing")
+        if not target.REF.fullmatch(values[name]):
+            raise Refusal(f"{name} is not a project ref")
+    if values[REF_ENV] == values[OTHER_ENV]:
+        raise Refusal(f"{REF_ENV} and {OTHER_ENV} name the same project")
+    base = env.get(API_ENV, "")
+    if base and not target.LOOPBACK.fullmatch(base):
+        raise Refusal(f"{API_ENV} may only be http://127.0.0.1:<port>")
+    token = target.LOOPBACK_TOKEN if base else target.keychain_token(
+        service=KEYCHAIN_SERVICE, account=KEYCHAIN_ACCOUNT)
+    api = Api(values[REF_ENV], base or target.PROVIDER, token)
+    api.prove_target()
+    return api
+
+
+def confirmed(go: bool) -> bool:
+    if not go:
+        say("nothing was changed; this was the dry run. Add --go to do it")
+        return False
+    say(f"type {WORD} and press return to do this, anything else to stop:")
+    if sys.stdin.readline().strip() != WORD:
+        raise Refusal("the word was not typed; nothing was changed")
+    return True
+
+
+def missing(api: Api, root: Path) -> list[source.Migration]:
+    """What the project lacks. The project's history must be the start of ours."""
+    done = [(r["version"], r["name"]) for r in api.rows(
+        "select version, coalesce(name, '') as name "
+        "from supabase_migrations.schema_migrations order by version")]
+    files = source.migrations(root)
+    if not done:
+        raise Refusal("the project has no migration history; this tool only updates")
+    if done != [(m.version, m.name) for m in files[:len(done)]]:
+        raise Refusal("the project's migrations are not the first ones of this tree")
+    say(f"migrations: {len(done)} applied, {len(files) - len(done)} missing")
+    return files[len(done):]
+
+
+def deployed(api: Api) -> dict[str, dict[str, Any]]:
+    return {f["slug"]: f for f in api.read("/functions")}
+
+
+def check(api: Api) -> int:
+    say("OK: the token reaches the named project and no other")
+    for m in missing(api, source.ROOT):
+        say(f"  missing {m.version} {m.name}")
+    have = deployed(api)
+    for f in source.functions():
+        now = have.pop(f.slug, None)
+        say(f"  {f.slug}: " + (f"version {now.get('version')}, {now['status']}" if now
+                               else "not deployed"))
+    for slug in sorted(have):
+        say(f"  {slug}: deployed, not in this tree")
+    return 0
+
+
+def page(api: Api, path: str) -> int:
+    try:
+        text = Path(path).read_text(encoding="utf-8").strip().rstrip(";")
+    except OSError:
+        raise Refusal("the page could not be read") from None
+    if ";" in source.QUOTED.sub(" ", text):
+        raise Refusal("a page is one SELECT")
+    for row in api.rows(text):
+        say("  ".join(str(value) for value in row.values()))
+    return 0
+
+
+def migrations(api: Api, go: bool) -> int:
+    todo = missing(api, source.ROOT)
+    for m in todo:
+        say(f"  to apply {m.version} {m.name}")
+    if not todo:
+        say("OK: nothing to apply")
+        return 0
+    if not confirmed(go):
+        return 0
+    for number, m in enumerate(todo, 1):
+        try:
+            api.execute(f"{LOCK}{m.sql}\n;\ninsert into supabase_migrations.schema_migrations "
+                        f"(version, name, statements) values "
+                        f"({quoted(m.version)}, {quoted(m.name)}, array[{quoted(m.sql)}]);")
+        except Failure as error:
+            raise Failure(f"{m.version} {m.name}: {error}. {number - 1} of {len(todo)} are in; run "
+                          "check to see whether this one is, then the same command goes on "
+                          "from there") from None
+        say(f"applied {number} of {len(todo)}: {m.version} {m.name}")
+    if missing(api, source.ROOT):
+        raise Failure("the history does not show all migrations")
+    say("OK: all migrations are in")
+    return 0
+
+
+def functions(api: Api, names: list[str], root: Path, go: bool) -> int:
+    if ALONE in names and len(names) > 1:
+        raise Refusal(f"{ALONE} goes alone, on the day of the public pages")
+    if len(set(names)) != len(names):
+        raise Refusal("a function is named twice")
+    known = {f.slug: f for f in source.functions(root)}
+    if any(name not in known for name in names):
+        raise Refusal(f"not a function of the tree: {', '.join(n for n in names if n not in known)}")
+    # An older tree knows fewer migrations than the project has; that is the way back.
+    applied = {r["version"] for r in api.rows(
+        "select version from supabase_migrations.schema_migrations order by version")}
+    if {m.version for m in source.migrations(root)} - applied:
+        raise Refusal("migrations of this tree are missing in the project; they come first")
+    before = deployed(api)
+    for name in names:
+        say(f"  to deploy {name} ({len(known[name].files)} files, session checked at the gateway: "
+            f"{'yes' if known[name].verify_jwt else 'no'}), version now: "
+            f"{before.get(name, {}).get('version', 'none')}")
+    if not confirmed(go):
+        return 0
+    for number, name in enumerate(names, 1):
+        f = known[name]
+        try:
+            api.deploy(f.slug, f.metadata, f.files)
+        except Failure as error:
+            raise Failure(f"{name}: {error}. {number - 1} of {len(names)} are deployed") from None
+        now = deployed(api).get(name, {})
+        if (now.get("status"), now.get("verify_jwt")) != ("ACTIVE", f.verify_jwt):
+            raise Failure(f"{name} is deployed but not active with the right gateway check")
+        say(f"deployed {number} of {len(names)}: {name}, version {now.get('version')}")
+    say("OK: all named functions are deployed")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    os.environ.pop("SSLKEYLOGFILE", None)  # would write the keys of the connection to a file
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check")
+    commands.add_parser("page").add_argument("file")
+    commands.add_parser("migrations").add_argument("--go", action="store_true")
+    one = commands.add_parser("functions")
+    one.add_argument("names", nargs="+", metavar="NAME")
+    one.add_argument("--root", type=Path, default=source.ROOT)
+    one.add_argument("--go", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        api = connect(os.environ)
+        if args.command == "check":
+            return check(api)
+        if args.command == "page":
+            return page(api, args.file)
+        if args.command == "migrations":
+            return migrations(api, args.go)
+        return functions(api, args.names, args.root, args.go)
+    except Refusal as error:
+        print(f"REFUSED: {error}", file=sys.stderr)
+        return 2
+    except Failure as error:
+        print(f"FAILED: {error}", file=sys.stderr)
+        return 1
+    except (LookupError, TypeError, AttributeError, ValueError, OSError) as error:
+        print(f"FAILED: an answer has not the expected shape ({type(error).__name__})", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
