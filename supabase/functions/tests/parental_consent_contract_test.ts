@@ -871,13 +871,76 @@ Deno.test("fourteen locales fill both placeholders once", () => {
   );
 });
 
+// The language part of the site's address for each catalog language. Typed by
+// hand on purpose, like legal_pages_test.dart in motion_account: read on
+// yulalab.com on 2026-12-24, every page answers in its own language.
+const PRIVACY_PAGES: Record<string, string> = {
+  tr: "https://yulalab.com/privacy/motion",
+  en: "https://yulalab.com/en/privacy/motion",
+  "es-419": "https://yulalab.com/es-419/privacy/motion",
+  "pt-BR": "https://yulalab.com/pt-BR/privacy/motion",
+  de: "https://yulalab.com/de/privacy/motion",
+  fr: "https://yulalab.com/fr/privacy/motion",
+  ja: "https://yulalab.com/ja/privacy/motion",
+  ar: "https://yulalab.com/ar/privacy/motion",
+  it: "https://yulalab.com/it/privacy/motion",
+  ko: "https://yulalab.com/ko/privacy/motion",
+  id: "https://yulalab.com/id/privacy/motion",
+  pl: "https://yulalab.com/pl/privacy/motion",
+  hi: "https://yulalab.com/hi/privacy/motion",
+  "zh-Hans": "https://yulalab.com/zh-Hans/privacy/motion",
+};
+
+Deno.test("O2-030: every mail to a parent links the privacy page of its own language", () => {
+  assert(
+    Object.keys(PRIVACY_PAGES).sort().join() ===
+      [...consentLocales].sort().join(),
+    "fourteen languages",
+  );
+  const links = (text: string) => text.match(/https?:\/\/[\w./-]*\w/g) ?? [];
+  const values = { link: "L", expiresAt: "D" };
+  const pages: [string, string][] = [
+    ...Object.entries(PRIVACY_PAGES),
+    // What the function may receive besides the catalog's own tags.
+    ["es-MX", PRIVACY_PAGES["es-419"]],
+    ["pt-PT", PRIVACY_PAGES["pt-BR"]],
+    ["zh-CN", PRIVACY_PAGES["zh-Hans"]],
+    ["tr-TR", PRIVACY_PAGES.tr],
+    ["nl", PRIVACY_PAGES.en],
+  ];
+  for (const [locale, page] of pages) {
+    for (const mode of NOTICE_MODES) {
+      const label = `${locale}/${JSON.stringify(mode)}`;
+      const account = links(consentEmail(locale, values, "kept", mode).text);
+      assert(
+        account.length === (mode.notice ? 2 : 1) &&
+          account.every((link) => link === page),
+        `account/${label}: ${account}`,
+      );
+      // The device mail exists in English and Turkish; others read English.
+      const device = links(deviceConsentEmail(locale, values, mode).text);
+      const own = locale.startsWith("tr") ? PRIVACY_PAGES.tr : PRIVACY_PAGES.en;
+      assert(
+        device.length === (mode.notice ? 1 : 0) &&
+          device.every((link) => link === own),
+        `device/${label}: ${device}`,
+      );
+    }
+  }
+  // The notice texts of the languages the device mail does not have yet.
+  for (const [locale, page] of Object.entries(PRIVACY_PAGES)) {
+    const found = links(Object.values(consentNotices[locale]).join("\n"));
+    assert(found.join() === page, `notice/${locale}: ${found}`);
+  }
+});
+
 // Legal pre-review Annex D: after the decline paragraph, every locale says
 // deleting the account does not cancel a store subscription and links the
 // privacy page. O2-056 added "neither declining"; that wording is ours.
 Deno.test("every locale says neither a refusal nor account deletion cancels a store subscription", () => {
   const approved: Record<string, string> = {
     en:
-      "The teen may have bought a subscription through the store's family controls (e.g. Ask to Buy, Google Play parental approval). Neither declining nor deleting the account cancels it; you can manage it in the Apple or Google account. Details: https://yulalab.com/privacy/motion",
+      "The teen may have bought a subscription through the store's family controls (e.g. Ask to Buy, Google Play parental approval). Neither declining nor deleting the account cancels it; you can manage it in the Apple or Google account. Details: https://yulalab.com/en/privacy/motion",
     tr:
       "Genç, mağazanın aile denetimleriyle (ör. Satın Almak İçin Sor, Google Play ebeveyn onayı) abonelik almış olabilir. Ne ret ne de hesabın silinmesi bu aboneliği iptal eder; aboneliği Apple veya Google hesabından yönetebilirsiniz. Ayrıntılar: https://yulalab.com/privacy/motion",
   };
@@ -895,7 +958,7 @@ Deno.test("every locale says neither a refusal nor account deletion cancels a st
       `${locale} paragraph count and footer`,
     );
     assert(
-      note.endsWith("https://yulalab.com/privacy/motion") &&
+      note.endsWith(PRIVACY_PAGES[locale]) &&
         note.includes("Apple") && note.includes("Google Play"),
       `${locale} store subscription note`,
     );

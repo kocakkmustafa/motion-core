@@ -25,7 +25,7 @@ export type ConsentNotice = {
 export const consentNotices: Record<string, ConsentNotice> = {
   en: {
     who:
-      "Who we are: Yula Lab, the maker of these apps. The person responsible for the data is named at https://yulalab.com/privacy/motion.",
+      "Who we are: Yula Lab, the maker of these apps. The person responsible for the data is named at https://yulalab.com/en/privacy/motion.",
     source:
       "Your teen typed your email address into the app. We use it only to ask for this approval. Our database holds it only as a fingerprint, not in readable form, and removes that once you decide or once the link has expired. The record of your decision and its date stays as long as the account exists.",
     oneChild:
@@ -55,7 +55,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   "es-419": {
     who:
-      "Quiénes somos: Yula Lab, creador de estas apps. La persona responsable de los datos figura en https://yulalab.com/privacy/motion.",
+      "Quiénes somos: Yula Lab, creador de estas apps. La persona responsable de los datos figura en https://yulalab.com/es-419/privacy/motion.",
     source:
       "Tu hijo o hija escribió tu correo electrónico en la app. Lo usamos solo para pedir esta aprobación. En nuestra base de datos está solo como una huella, no en forma legible, y la eliminamos cuando decides o cuando el enlace vence. El registro de tu decisión y su fecha se conserva mientras exista la cuenta.",
     oneChild:
@@ -70,7 +70,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   "pt-BR": {
     who:
-      "Quem somos: a Yula Lab, criadora destes apps. O nome da pessoa responsável pelos dados está em https://yulalab.com/privacy/motion.",
+      "Quem somos: a Yula Lab, criadora destes apps. O nome da pessoa responsável pelos dados está em https://yulalab.com/pt-BR/privacy/motion.",
     source:
       "Seu filho ou filha digitou seu e-mail no app. Nós o usamos só para pedir esta aprovação. No nosso banco de dados ele fica apenas como uma impressão digital, não em forma legível, e nós a removemos quando você decide ou quando o link expira. O registro da sua decisão e a data ficam enquanto a conta existir.",
     oneChild:
@@ -85,7 +85,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   de: {
     who:
-      "Wer wir sind: Yula Lab, der Hersteller dieser Apps. Die für die Daten verantwortliche Person steht unter https://yulalab.com/privacy/motion.",
+      "Wer wir sind: Yula Lab, der Hersteller dieser Apps. Die für die Daten verantwortliche Person steht unter https://yulalab.com/de/privacy/motion.",
     source:
       "Dein Kind hat deine E-Mail-Adresse in der App eingegeben. Wir nutzen sie nur, um dich um diese Zustimmung zu bitten. In unserer Datenbank steht sie nicht lesbar, sondern nur als Fingerabdruck; diesen entfernen wir, sobald du entschieden hast oder der Link abgelaufen ist. Der Nachweis deiner Entscheidung mit Datum bleibt, solange das Konto besteht.",
     oneChild:
@@ -100,7 +100,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   fr: {
     who:
-      "Qui nous sommes : Yula Lab, le créateur de ces apps. La personne responsable des données est indiquée sur https://yulalab.com/privacy/motion.",
+      "Qui nous sommes : Yula Lab, le créateur de ces apps. La personne responsable des données est indiquée sur https://yulalab.com/fr/privacy/motion.",
     source:
       "Ton enfant a saisi ton adresse e-mail dans l’app. Nous l’utilisons uniquement pour demander cet accord. Notre base de données ne la contient que sous forme d’empreinte, non lisible, et nous supprimons celle-ci dès que tu as décidé ou que le lien a expiré. La trace de ta décision et sa date restent tant que le compte existe.",
     oneChild:
@@ -115,7 +115,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   ja: {
     who:
-      "私たちについて：これらのアプリを開発しているYula Labです。データの責任者の名前は https://yulalab.com/privacy/motion に記載しています。",
+      "私たちについて：これらのアプリを開発しているYula Labです。データの責任者の名前は https://yulalab.com/ja/privacy/motion に記載しています。",
     source:
       "あなたのメールアドレスは、お子さまがアプリに入力したものです。この承認をお願いするためだけに使います。データベースには読める形ではなく、照合用の値としてのみ保存し、あなたが決定した時点、またはリンクの期限が切れた後に削除します。決定の記録とその日付は、アカウントがある間保存されます。",
     oneChild:
@@ -130,7 +130,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   ar: {
     who:
-      "من نحن: Yula Lab، الجهة التي تطوّر هذه التطبيقات. اسم الشخص المسؤول عن البيانات مذكور في https://yulalab.com/privacy/motion.",
+      "من نحن: Yula Lab، الجهة التي تطوّر هذه التطبيقات. اسم الشخص المسؤول عن البيانات مذكور في https://yulalab.com/ar/privacy/motion.",
     source:
       "كتب ابنك أو ابنتك عنوان بريدك الإلكتروني في التطبيق. نستخدمه فقط لطلب هذه الموافقة. لا تحتفظ به قاعدة بياناتنا بصيغة مقروءة، بل كبصمة رقمية فقط، ونحذفها عندما تتخذ قرارك أو بعد انتهاء صلاحية الرابط. يبقى سجل قرارك وتاريخه ما دام الحساب موجودًا.",
     oneChild:
@@ -144,7 +144,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   it: {
     who:
-      "Chi siamo: Yula Lab, che realizza queste app. La persona responsabile dei dati è indicata su https://yulalab.com/privacy/motion.",
+      "Chi siamo: Yula Lab, che realizza queste app. La persona responsabile dei dati è indicata su https://yulalab.com/it/privacy/motion.",
     source:
       "Tuo figlio o tua figlia ha inserito il tuo indirizzo email nell'app. Lo usiamo solo per chiedere questa approvazione. Nel nostro database non è leggibile: c'è solo come impronta, che eliminiamo quando decidi o quando il link è scaduto. La registrazione della tua decisione e la sua data restano finché esiste l'account.",
     oneChild:
@@ -159,7 +159,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   ko: {
     who:
-      "저희는 이 앱들을 만드는 Yula Lab입니다. 데이터 책임자의 이름은 https://yulalab.com/privacy/motion 에 나와 있습니다.",
+      "저희는 이 앱들을 만드는 Yula Lab입니다. 데이터 책임자의 이름은 https://yulalab.com/ko/privacy/motion 에 나와 있습니다.",
     source:
       "귀하의 이메일 주소는 자녀가 앱에 입력한 것입니다. 이 승인을 요청하는 데에만 사용합니다. 데이터베이스에는 읽을 수 있는 형태가 아니라 식별값으로만 보관하며, 귀하가 결정하거나 링크가 만료된 뒤 삭제합니다. 결정 기록과 날짜는 계정이 있는 동안 보관됩니다.",
     oneChild:
@@ -174,7 +174,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   id: {
     who:
-      "Siapa kami: Yula Lab, pembuat aplikasi-aplikasi ini. Nama orang yang bertanggung jawab atas data tercantum di https://yulalab.com/privacy/motion.",
+      "Siapa kami: Yula Lab, pembuat aplikasi-aplikasi ini. Nama orang yang bertanggung jawab atas data tercantum di https://yulalab.com/id/privacy/motion.",
     source:
       "Anak Anda mengetikkan alamat email Anda di aplikasi. Kami memakainya hanya untuk meminta persetujuan ini. Basis data kami menyimpannya hanya sebagai sidik digital, bukan dalam bentuk yang bisa dibaca, dan menghapusnya setelah Anda memutuskan atau setelah tautan kedaluwarsa. Catatan keputusan Anda dan tanggalnya disimpan selama akun ada.",
     oneChild:
@@ -189,7 +189,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   pl: {
     who:
-      "Kim jesteśmy: Yula Lab, twórca tych aplikacji. Osoba odpowiedzialna za dane jest podana na stronie https://yulalab.com/privacy/motion.",
+      "Kim jesteśmy: Yula Lab, twórca tych aplikacji. Osoba odpowiedzialna za dane jest podana na stronie https://yulalab.com/pl/privacy/motion.",
     source:
       "Twój adres e-mail wpisało w aplikacji Twoje dziecko. Używamy go tylko po to, by poprosić o tę zgodę. W naszej bazie danych nie jest zapisany w czytelnej postaci, a jedynie jako skrót, który usuwamy, gdy podejmiesz decyzję lub gdy link wygaśnie. Zapis Twojej decyzji i jej data pozostają, dopóki istnieje konto.",
     oneChild:
@@ -204,7 +204,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   hi: {
     who:
-      "हम कौन हैं: ये ऐप बनाने वाली Yula Lab। डेटा के लिए ज़िम्मेदार व्यक्ति का नाम https://yulalab.com/privacy/motion पर दिया गया है।",
+      "हम कौन हैं: ये ऐप बनाने वाली Yula Lab। डेटा के लिए ज़िम्मेदार व्यक्ति का नाम https://yulalab.com/hi/privacy/motion पर दिया गया है।",
     source:
       "आपका ईमेल पता आपके किशोर ने ऐप में लिखा है। हम इसका इस्तेमाल सिर्फ़ यह स्वीकृति माँगने के लिए करते हैं। हमारे डेटाबेस में यह पढ़ने लायक रूप में नहीं, सिर्फ़ एक फ़िंगरप्रिंट के रूप में रहता है, और आपके फ़ैसले के बाद या लिंक की समय-सीमा खत्म होने पर हम उसे हटा देते हैं। आपके फ़ैसले और उसकी तारीख़ का रिकॉर्ड खाता रहने तक रखा जाता है।",
     oneChild:
@@ -218,7 +218,7 @@ export const consentNotices: Record<string, ConsentNotice> = {
   },
   "zh-Hans": {
     who:
-      "我们是谁：Yula Lab，这些应用的开发者。数据负责人的姓名见 https://yulalab.com/privacy/motion 。",
+      "我们是谁：Yula Lab，这些应用的开发者。数据负责人的姓名见 https://yulalab.com/zh-Hans/privacy/motion 。",
     source:
       "你的电子邮件地址是孩子在应用中填写的。我们仅用它来请求这项同意。我们的数据库不以可读形式保存它，只保存一个指纹值，并在你作出决定后或链接过期后将其删除。你的决定及其日期的记录会在账户存在期间保留。",
     oneChild: "此项同意仅适用于一个孩子和一个账户。兄弟姐妹需要另行提出请求。",
