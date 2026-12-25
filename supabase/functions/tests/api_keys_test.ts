@@ -399,8 +399,10 @@ for (const [name, one] of Object.entries(CASES)) {
 }
 
 /** One call; what it answered and printed must hold no key. */
-async function call(name: string): Promise<{ status: number; text: string }> {
-  const one = CASES[name];
+async function call(
+  name: string,
+  one = CASES[name],
+): Promise<{ status: number; text: string }> {
   let answer = { status: 0, text: "" };
   const headers = {
     "Content-Type": "application/json",
@@ -464,3 +466,24 @@ for (const [name, one] of Object.entries(CASES)) {
     assertEquals(answers[2], answers[0], "the answer does not depend on it");
   });
 }
+
+Deno.test("motion-parental-consent: the parent's link uses the secret key by the same rule", async () => {
+  for (
+    const [env, secret, bearer] of [
+      [FRESH, NEW_SECRET, null],
+      [OLD, OLD_SECRET, `Bearer ${OLD_SECRET}`],
+    ] as const
+  ) {
+    await withKeys(env, async () => {
+      await call("motion-parental-consent", {
+        ...CASES["motion-parental-consent"],
+        person: false,
+        body: { action: "view", token: "t".repeat(43) },
+      });
+      assertEquals(seen.length > 0, true, "the link was looked up");
+      for (const { path, apikey, auth } of seen) {
+        assertEquals([apikey, auth], [secret, bearer], path);
+      }
+    });
+  }
+});
