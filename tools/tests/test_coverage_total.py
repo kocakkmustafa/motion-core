@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,6 +48,22 @@ class CoverageTotalTest(unittest.TestCase):
         self.package("one", "SF:lib/a.dart\nDA:1,1\nDA:2,0\nend_of_record\n")
         self.assertEqual(self.run_tool("--floor", "50.1")[0], 1)
         self.assertEqual(self.run_tool("--floor", "50")[0], 0)
+
+    def test_the_floor_of_the_job_is_red_one_line_below(self):
+        ci = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+        runs = re.findall(r"(?m)^ +run: python3 -I tools/coverage_total\.py(.*)$", ci.read_text(encoding="utf-8"))
+        self.assertEqual(len(runs), 1)
+        found = re.fullmatch(r" --floor (\d+(?:\.\d+)?)", runs[0])
+        self.assertIsNotNone(found, "the job must run the tool with a floor and nothing after it")
+        floor = float(found[1])
+        self.assertGreaterEqual(floor, 91.8)
+        enough = next(n for n in range(10001) if 100 * n >= floor * 10000)
+        for hit, code in ((enough, 0), (enough - 1, 1)):
+            lines = "".join(f"DA:{i},{int(i <= hit)}\n" for i in range(1, 10001))
+            self.package(f"p{code}", f"SF:lib/a.dart\n{lines}end_of_record\n")
+            got, out = self.run_tool("--floor", found[1])
+            self.assertEqual(got, code, out)
+            (self.root / "packages" / f"p{code}").rename(self.root / f"done{code}")
 
     def test_missing_or_empty_file_is_never_green(self):
         self.package("one", "SF:lib/a.dart\nDA:1,1\nend_of_record\n")
