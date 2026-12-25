@@ -1,4 +1,9 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
+import {
+  clientOptions,
+  publishableKey,
+  secretKey,
+} from "../_shared/motion_api_keys.ts";
 
 // A common Motion account belongs to the caller, never to an app ID supplied
 // in the request body. The service key remains on the Edge Function only.
@@ -26,15 +31,13 @@ Deno.serve(async (request: Request) => {
   }
 
   const url = Deno.env.get("SUPABASE_URL");
-  const publishable = Deno.env.get("SUPABASE_ANON_KEY");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const publishable = publishableKey();
+  const serviceKey = secretKey();
   if (!url || !publishable || !serviceKey) {
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
 
-  const auth = createClient(url, publishable, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const auth = createClient(url, publishable, clientOptions(publishable));
   const token = authorization.slice("Bearer ".length);
   const { data, error: authError } = await auth.auth.getUser(token);
   if (authError || !data.user) {
@@ -46,9 +49,7 @@ Deno.serve(async (request: Request) => {
     return Response.json({ error: "account_changed" }, { status: 409 });
   }
 
-  const admin = createClient(url, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const admin = createClient(url, serviceKey, clientOptions(serviceKey));
   const { error: deleteError } = await admin.auth.admin.deleteUser(
     data.user.id,
   );

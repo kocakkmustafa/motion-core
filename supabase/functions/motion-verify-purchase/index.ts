@@ -1,5 +1,10 @@
 import { createClient } from "npm:@supabase/supabase-js@2.117.1";
 import {
+  clientOptions,
+  publishableKey,
+  secretKey,
+} from "../_shared/motion_api_keys.ts";
+import {
   entitlementWriteFromProvider,
   isMotionAppId,
 } from "../_shared/motion_purchase_claim.ts";
@@ -44,8 +49,8 @@ Deno.serve(async (request: Request) => {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
   const url = Deno.env.get("SUPABASE_URL");
-  const publishable = Deno.env.get("SUPABASE_ANON_KEY");
-  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  const publishable = publishableKey();
+  const serviceKey = secretKey();
   if (!url || !publishable || !serviceKey) {
     return Response.json({ error: "server_unavailable" }, { status: 503 });
   }
@@ -63,9 +68,7 @@ Deno.serve(async (request: Request) => {
     return Response.json({ error: "invalid_request" }, { status: 400 });
   }
 
-  const auth = createClient(url, publishable, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const auth = createClient(url, publishable, clientOptions(publishable));
   const { data, error: authError } = await auth.auth.getUser(
     authorization.slice("Bearer ".length),
   );
@@ -101,9 +104,7 @@ Deno.serve(async (request: Request) => {
     return Response.json({ error: "purchase_not_verified" }, { status: 403 });
   }
 
-  const admin = createClient(url, serviceKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
+  const admin = createClient(url, serviceKey, clientOptions(serviceKey));
   const { data: existing, error: lookupError } = await admin
     .from("motion_entitlements")
     .select("user_id,app_id,product_id")
