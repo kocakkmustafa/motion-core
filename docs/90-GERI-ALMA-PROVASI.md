@@ -38,9 +38,10 @@ Deneme projesinde ölçülen süre canlının süresi değildir; ayrı satırda 
 
 ## 5. Mağaza tarafı (yalnız kurucu)
 Hiçbir mağaza yayımlanmış bir uygulamayı eski sürüme döndürmez. Durdurmak yalnız yayılmayı keser; yeni sürümü almış kişilerde o sürüm kalır. Çare, daha yüksek build numaralı yeni bir derlemedir.
-- App Store: aşamalı yayını duraklat.
-- Google Play: aşamalı yayını durdur.
-- Ayrıntı ve build listesi: uygulama deposu, `INCIDENT-RUNBOOK.md` 3.3.
+Ostinato 2.0 herkese aynı anda açılır (kurucu kararı, 2026-12-26): duraklatılacak bir aşamalı yayın yoktur. Mağazaların kendi yardım sayfalarından, 2026-12-26'da okundu; paneller görülmedi:
+- App Store: Apple'ın sayfaları yalnız yayındaki sürümü durduran bir yol saymaz; saydığı yol yeni sürüm ya da uygulamayı satıştan kaldırmaktır (24 saat içinde).
+- Google Play: bir kanaldaki ilk yayın durdurulamaz; yol uygulamayı yayından kaldırmaktır. İkinci üretim yayınından sonra "Halt rollout" %100'de de çalışır ve o sürümü henüz almamış olanlara, politika ihlali yoksa, önceki sürümü verir.
+- Kaynaklar ve tablo: uygulama deposu, `docs/operations/STAGED-ROLLOUT-PLAN.md` 6. Ayrıntı ve build listesi: `INCIDENT-RUNBOOK.md` 3.3.
 
 ## 6. Kabul ölçütü: prova kaydı ve ölçülen süre
 Kayıt bu şablonla deneme projesindeki ya da yerel provada doldurulur; doldurulana dek OST-025 "belge hazır, prova yapılmadı" durumundadır.
