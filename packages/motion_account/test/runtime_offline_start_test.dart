@@ -457,7 +457,7 @@ void main() {
         runtime!.account.deleteCommonAccount(),
         throwsA(isA<MotionOperationUnknown>()),
       );
-      expect(deletions, hasLength(1));
+      expect(deletions.single?.userId, isEmpty, reason: 'nobody\'s record');
       await nextStartWithoutNetworkIsClosed();
     });
 
@@ -475,6 +475,28 @@ void main() {
         expect(deletions, isEmpty);
         await until(() => runtime!.isCurrentSessionVerified);
         expect(erased, isEmpty);
+        if (confirmations.clearHangs) return; // Until the next start.
+        // Nothing was sent, so the next answer confirms the person again.
+        confirmations
+          ..fails = false
+          ..record = null;
+        await runtime!.refreshIdentity();
+        await until(() => confirmations.record != null);
+      });
+    }
+
+    for (final status in [401, 408, 500]) {
+      test('answered with $status may have happened', () async {
+        await confirmedOnline();
+        deletionStatus = status;
+        await expectLater(
+          runtime!.account.deleteCommonAccount(),
+          throwsA(anything),
+        );
+        expect(deletions, [null]);
+        await runtime!.refreshIdentity();
+        await settle();
+        await nextStartWithoutNetworkIsClosed();
       });
     }
 
@@ -513,7 +535,7 @@ void main() {
       await nextStartWithoutNetworkIsClosed();
     });
 
-    test('that never left keeps the record', () async {
+    test('that fails before it is sent keeps the record', () async {
       await confirmedOnline();
       offline = true;
       await expectLater(

@@ -36,8 +36,11 @@ class MotionLastConfirmation {
 }
 
 /// Where the last confirmation lives between app launches. Hosts back it with
-/// their own storage, outside device backups. One record at a time. A write or
-/// clear that did not work has to throw: a deletion of the account relies on it.
+/// their own storage, outside device backups. One record at a time.
+///
+/// A deletion of the account relies on [write] and [clear]: they complete only
+/// when the change is stored, and throw when it did not work. One that never
+/// completes holds up every later one, and the deletion, until the next start.
 abstract interface class MotionLastConfirmationStore {
   Future<MotionLastConfirmation?> read();
   Future<void> write(MotionLastConfirmation confirmation);
@@ -90,7 +93,7 @@ class LastConfirmationKeeper {
 
   /// Has to complete before the deletion of [userId] is sent: its answer can
   /// be lost, and the app can be closed before one comes. Afterwards the device
-  /// holds no usable record, and nothing confirms [userId] again in this run,
+  /// holds no usable record, and this keeper does not confirm [userId] again,
   /// unless [deletionDidNotHappen]. Fails when the store can neither clear nor
   /// overwrite the record.
   Future<void> beforeDeletion(String userId) {
@@ -99,12 +102,9 @@ class LastConfirmationKeeper {
       try {
         await _clear();
       } catch (_) {
-        // A record this old opens nothing.
+        // Nobody's record: it opens nothing, whatever the clock says.
         await _store.write(
-          MotionLastConfirmation(
-            userId: userId,
-            confirmedAt: DateTime.utc(1970),
-          ),
+          MotionLastConfirmation(userId: '', confirmedAt: DateTime.utc(1970)),
         );
       }
     });
