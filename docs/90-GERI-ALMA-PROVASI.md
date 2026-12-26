@@ -7,11 +7,11 @@ Migration'ın geri alması yoktur; yeni ileri-düzeltme migration'ı yazılır. 
 
 ## 2. Edge işlevini önceki sürüme döndürme
 Önce canlı iyileşir, sonra kaynak düzelir.
-1. Hatalı işlevi ve değişiklikten önce canlıda olan commit'i belirle. Commit son dağıtımın kaydında yazar; yazmıyorsa DUR, tahmin etme.
+1. Hatalı işlevi ve geri dönülecek commit'i belirle: son dağıtımın kaydında geri dönüş olarak yazan commit; kayıt ad vermiyorsa değişiklikten önce canlıda olan. İkisi de yazmıyorsa DUR, tahmin etme.
 2. O commit'in temiz bir kopyasını aç: `git worktree add --detach <yeni klasör> <commit>`. İşlev, içe aktardığı bütün `_shared/` dosyalarıyla birlikte bu kopyadan gider.
 3. **Anahtar okumasına bak:** `<klasör>/supabase/functions/_shared/motion_api_keys.ts` yoksa o kaynak yalnız Supabase'in eski anahtarlarını (`anon`, `service_role`) bilir ve yalnız bu anahtarların hâlâ açık olduğu bir projede çalışır. 2025-11-01'den sonra açılan ya da duraklatılıp geri getirilen projede eski anahtar yoktur (sağlayıcının duyurusu).
-4. Araçla geri koy (`docs/96-CANLI-GUNCELLEME.md`): `python3 tools/live_update/live_update.py functions <işlev …> --root <klasör>` kuru koşudur; aynı satır `--go` ile gönderir, `UPDATE` sözcüğünü kurucu yazar. Migration'lara dokunulmaz.
-5. Geri oku: `check` (sürüm numarası bir artar), işlevin yanıt kodu, telefonda bir bakış.
+4. Araçla geri koy (`docs/96-CANLI-GUNCELLEME.md`): `python3 tools/live_update/live_update.py functions <işlev …> --root <klasör>` kuru koşudur; aynı satır `--go` ile gönderir, `UPDATE` sözcüğünü kurucu yazar. `motion-parental-consent` her zaman tek başına gider. Migration'lara dokunulmaz.
+5. Geri oku: `check` (sürüm numarasının bir artması beklenir; gerçek sağlayıcıda henüz görülmedi), işlevin yanıt kodu, telefonda bir bakış.
 6. Sonra kaynağı düzelt: yeni dalda düzeltme commit'i. Paylaşılan `_shared/` dosyaları başka işlevleri etkiler, onları da kontrol et. Yerel yığında doğrula (bölüm 3), PR, CI yeşil, main; oradan aynı araçla yeniden dağıt. Bağlı migration varsa sıra: migration önce, işlev sonra (`docs/88`).
 
 ## 3. Yerel yığında prova

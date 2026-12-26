@@ -124,6 +124,42 @@ void main() {
     }
   });
 
+  // Text of another language in a row would pass every other check here.
+  test('the parent path names a parent in the language of the row', () {
+    const parent = {
+      'tr': 'ebeveyn ya da vasi',
+      'en': 'parent or guardian',
+      'es_419': 'madre, padre o tutor',
+      'pt_BR': 'aprovação de um responsável',
+      'de': 'Elternteils',
+      'fr': 'd’un parent ou d’un tuteur',
+      'ja': '保護者',
+      'ar': 'وليّ الأمر',
+      'it': 'genitore o tutore',
+      'ko': '보호자',
+      'id': 'orang tua atau wali',
+      'pl': 'rodzica lub opiekuna',
+      'hi': 'अभिभावक',
+      'zh_Hans': '家长或监护人',
+    };
+    expect(
+      parent,
+      hasLength(MotionAccountLocalizations.supportedLocales.length),
+    );
+    for (final locale in MotionAccountLocalizations.supportedLocales) {
+      for (final key in [
+        MotionAccountString.ageBlockedParentPath,
+        MotionAccountString.ageBlockedAccountParentPath,
+      ]) {
+        expect(
+          MotionAccountLocalizations.templateFor(locale, key),
+          contains(parent['$locale']),
+          reason: '$locale/$key',
+        );
+      }
+    }
+  });
+
   testWidgets('block texts of the parent path fit large text, small screen', (
     tester,
   ) async {
@@ -159,6 +195,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(blocked, findsOneWidget, reason: '$locale');
       expect(tester.takeException(), isNull, reason: '$locale');
+
+      await tester.pumpWidget(
+        _app(
+          locale,
+          MotionAccountPage(
+            key: UniqueKey(),
+            account: _UndeclaredAccount(),
+            ageBlocked: true,
+            underThirteenConsentEnabled: true,
+            onUnderThirteen: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final account = find.text(
+        strings.text(MotionAccountString.ageBlockedAccountParentPath),
+      );
+      await tester.ensureVisible(account);
+      await tester.pumpAndSettle();
+      expect(account, findsOneWidget, reason: '$locale signed in');
+      expect(tester.takeException(), isNull, reason: '$locale signed in');
     }
   });
 
@@ -810,6 +867,16 @@ class _CatalogAccount implements MotionAccountClient {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _UndeclaredAccount extends _CatalogAccount {
+  _UndeclaredAccount() : super(signedIn: true);
+
+  @override
+  Future<MotionAgeStatus> ageStatus() async => const MotionAgeStatus(
+    declaration: null,
+    consent: MotionParentalConsent.none,
+  );
 }
 
 class _CatalogSupabase implements SupabaseClient {

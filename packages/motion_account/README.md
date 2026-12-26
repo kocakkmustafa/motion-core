@@ -442,7 +442,11 @@ characters, never derived from the child; Core does not store it), calls
 `requestDeviceConsent`, polls `deviceConsentStatus` (any error or unknown
 answer is `unavailable`, which never grants) and, only when `allowsAccount`,
 `signUpUnderThirteen`. `MotionParentalConsentMachine` is the pure transition
-table. With the flags off every behavior is exactly as before. Server side:
+table. With both set, the two texts of a block also change: they say that an
+account under 13 needs a parent's approval instead of "13 and older" (14
+languages; a host needs a pin that holds the strings `ageBlockedParentPath` and
+`ageBlockedAccountParentPath`). Set both once, when the page is built.
+With the flags off every behavior is exactly as before. Server side:
 `motion-parental-consent` actions `request_device`/`status`/`withdraw` (separate
 change).
 

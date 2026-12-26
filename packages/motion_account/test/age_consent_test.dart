@@ -1043,6 +1043,26 @@ void main() {
         expect(tester.takeException(), isNull);
       });
 
+      testWidgets('fresh answer, guest: $label', (tester) async {
+        final account = _AgeAccount(userId: null);
+        var handedOff = 0;
+        await _pump(
+          tester,
+          account,
+          underThirteenConsentEnabled: flag,
+          onUnderThirteen: handOff ? () => handedOff++ : null,
+        );
+        await _openRegister(tester);
+        await _chooseAge(tester, 2015, 1);
+        await tester.tap(find.widgetWithText(FilledButton, 'Create account'));
+        await tester.pump();
+        expect(handedOff, open ? 1 : 0);
+        expect(find.text(_blockedText), open ? findsNothing : findsOneWidget);
+        expect(find.text(_blockedParentText), findsNothing);
+        expect(account.signUps, isEmpty);
+        expect(tester.takeException(), isNull);
+      });
+
       testWidgets('fresh answer, signed in: $label names $names', (
         tester,
       ) async {
