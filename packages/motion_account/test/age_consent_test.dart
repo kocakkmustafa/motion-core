@@ -996,6 +996,80 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    for (final (label, flag, handOff, names) in [
+      ('no parent path (default)', false, false, 'today'),
+      ('a hand-off without the switch', false, true, 'today'),
+      ('the switch without a hand-off', true, false, 'today'),
+      ('the parent path', true, true, 'parent'),
+    ]) {
+      final open = names == 'parent';
+
+      testWidgets('kept block, guest: $label names $names', (tester) async {
+        final account = _AgeAccount(userId: null);
+        await _pump(
+          tester,
+          account,
+          ageBlocked: true,
+          underThirteenConsentEnabled: flag,
+          onUnderThirteen: handOff ? () {} : null,
+        );
+        await _openRegister(tester);
+        expect(find.text(_blockedText), open ? findsNothing : findsOneWidget);
+        expect(
+          find.text(_blockedParentText),
+          open ? findsOneWidget : findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('kept block, signed in: $label names $names', (tester) async {
+        final account = _AgeAccount(userId: 'legacy-a', status: undeclared);
+        await _pump(
+          tester,
+          account,
+          ageBlocked: true,
+          underThirteenConsentEnabled: flag,
+          onUnderThirteen: handOff ? () {} : null,
+        );
+        await tester.pump();
+        expect(
+          find.text(_blockedAccountText),
+          open ? findsNothing : findsOneWidget,
+        );
+        expect(
+          find.text(_blockedAccountParentText),
+          open ? findsOneWidget : findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('fresh answer, signed in: $label names $names', (
+        tester,
+      ) async {
+        final account = _AgeAccount(userId: 'legacy-a', status: undeclared);
+        await _pump(
+          tester,
+          account,
+          underThirteenConsentEnabled: flag,
+          onUnderThirteen: handOff ? () {} : null,
+        );
+        await tester.pump();
+        await _chooseAge(tester, 2015, 1);
+        await tester.tap(find.text('Confirm age'));
+        await tester.pump();
+        // Once: the message and the note under the question are one text.
+        expect(
+          find.text(_blockedAccountText),
+          open ? findsNothing : findsOneWidget,
+        );
+        expect(
+          find.text(_blockedAccountParentText),
+          open ? findsOneWidget : findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+      });
+    }
+
     testWidgets('deletion dialog explains other apps and offline devices', (
       tester,
     ) async {
@@ -1032,6 +1106,7 @@ Future<void> _pump(
   bool ageQuestionOnly = false,
   VoidCallback? onAgeQuestionClosed,
   VoidCallback? onUnderThirteen,
+  bool? underThirteenConsentEnabled,
 }) async {
   tester.view.physicalSize = const Size(1200, 2400);
   tester.view.devicePixelRatio = 1;
@@ -1056,7 +1131,8 @@ Future<void> _pump(
         limitUndeclaredAge: limitUndeclaredAge,
         ageQuestionOnly: ageQuestionOnly,
         onAgeQuestionClosed: onAgeQuestionClosed,
-        underThirteenConsentEnabled: onUnderThirteen != null,
+        underThirteenConsentEnabled:
+            underThirteenConsentEnabled ?? onUnderThirteen != null,
         onUnderThirteen: onUnderThirteen,
       ),
     ),
@@ -1194,6 +1270,20 @@ class _Auth implements GoTrueClient {
 final _failedText = MotionAccountLocalizations(
   const Locale('en'),
 ).text(MotionAccountString.requestFailed);
+
+const _blockedParentText =
+    "Sorry, you can't create a Yula Lab account here. Under 13 an account "
+    'needs the approval of a parent or guardian.';
+
+const _blockedAccountText =
+    'Yula Lab accounts are for people 13 and older. This account stays '
+    'limited; practice on this device keeps working. You can delete the '
+    'account on the account page.';
+
+const _blockedAccountParentText =
+    'Under 13 a Yula Lab account needs the approval of a parent or guardian. '
+    'This account stays limited; practice on this device keeps working. You '
+    'can delete the account on the account page.';
 
 const _blockedText =
     "Sorry, you can't create a Yula Lab account. Yula Lab accounts are for "

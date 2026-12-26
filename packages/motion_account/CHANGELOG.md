@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (O2-057, texts of the parent path)
+
+Two appended strings; no signature and no existing text changes.
+
+- `MotionAccountString.ageBlockedParentPath` and `ageBlockedAccountParentPath` (14 languages): "Under 13 an account needs the approval of a parent or guardian." `MotionAccountPage` shows them instead of `ageBlocked` and `ageBlockedAccount` only when the host offers the parent path (`underThirteenConsentEnabled: true` and `onUnderThirteen` set). Every other host keeps "13 and older".
+- A host moves its pin to this revision before or together with the switch that opens the parent path; with an older revision a refused child still reads that accounts are for people 13 and older.
+
 ## Unreleased (O2-NIGHT-SEEN)
 
 - Layout only: the account page leaves space between the text, the fields and the button of the age question, the parent approval form, sign-in and sign-up, the new password form and the profile name. Before, they touched. No text, key or signature changes; a host with golden images of this page renews them.

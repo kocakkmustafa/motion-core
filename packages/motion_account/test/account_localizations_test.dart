@@ -93,6 +93,75 @@ void main() {
     }
   });
 
+  // O2-057: with a parent path "13 and older" is untrue; without it, it stays.
+  test('the parent path has block texts of its own in every language', () {
+    const pairs = [
+      (
+        MotionAccountString.ageBlocked,
+        MotionAccountString.ageBlockedParentPath,
+      ),
+      (
+        MotionAccountString.ageBlockedAccount,
+        MotionAccountString.ageBlockedAccountParentPath,
+      ),
+    ];
+    for (final locale in MotionAccountLocalizations.supportedLocales) {
+      String text(MotionAccountString key) =>
+          MotionAccountLocalizations.templateFor(locale, key);
+      for (final (today, parent) in pairs) {
+        expect(text(parent), isNot(text(today)), reason: '$locale/$parent');
+        expect(text(parent), contains('13'), reason: '$locale/$parent');
+      }
+      // What happens to a signed-in account is the same sentence in both.
+      final (today, parent) = (text(pairs[1].$1), text(pairs[1].$2));
+      var same = 0;
+      while (same < today.length &&
+          same < parent.length &&
+          today[today.length - 1 - same] == parent[parent.length - 1 - same]) {
+        same++;
+      }
+      expect(same, greaterThan(today.length ~/ 2), reason: '$locale');
+    }
+  });
+
+  testWidgets('block texts of the parent path fit large text, small screen', (
+    tester,
+  ) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(320, 568);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    for (final locale in MotionAccountLocalizations.supportedLocales) {
+      final strings = MotionAccountLocalizations(locale);
+      await tester.pumpWidget(
+        _app(
+          locale,
+          MotionAccountPage(
+            key: UniqueKey(),
+            account: _CatalogAccount(signedIn: false),
+            ageBlocked: true,
+            underThirteenConsentEnabled: true,
+            onUnderThirteen: () {},
+          ),
+        ),
+      );
+      final register = find.text(strings.text(MotionAccountString.newAccount));
+      await tester.ensureVisible(register);
+      await tester.pumpAndSettle();
+      await tester.tap(register);
+      await tester.pumpAndSettle();
+      final blocked = find.text(
+        strings.text(MotionAccountString.ageBlockedParentPath),
+      );
+      await tester.ensureVisible(blocked);
+      await tester.pumpAndSettle();
+      expect(blocked, findsOneWidget, reason: '$locale');
+      expect(tester.takeException(), isNull, reason: '$locale');
+    }
+  });
+
   testWidgets('deletion text stays reachable at large text, small screen', (
     tester,
   ) async {

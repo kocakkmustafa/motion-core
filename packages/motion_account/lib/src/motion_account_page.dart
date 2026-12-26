@@ -98,6 +98,8 @@ class MotionAccountPage extends StatefulWidget {
   /// under-13 result calls [onUnderThirteen] instead of [onAgeBlocked]; the
   /// page sends no request and creates no account, and the host runs the
   /// parent-approval flow (device wait token) before any account exists.
+  /// With [onUnderThirteen] set, the texts of a block say that an account under
+  /// 13 needs a parent's approval instead of "13 and older".
   final bool underThirteenConsentEnabled;
   final VoidCallback? onUnderThirteen;
   final DateTime Function() clock;
@@ -379,22 +381,32 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
     }
   }
 
+  /// The host offers the parent path: only then is it untrue that accounts are
+  /// for people 13 and older, so only then the two block texts name a parent.
+  bool get _parentPath =>
+      widget.underThirteenConsentEnabled && widget.onUnderThirteen != null;
+
+  MotionAccountString get _blockedText => _parentPath
+      ? MotionAccountString.ageBlockedParentPath
+      : MotionAccountString.ageBlocked;
+
+  MotionAccountString get _blockedAccountText => _parentPath
+      ? MotionAccountString.ageBlockedAccountParentPath
+      : MotionAccountString.ageBlockedAccount;
+
   /// Under 13: the permanent block (flag off, today's behavior) or, with
   /// [MotionAccountPage.underThirteenConsentEnabled], a hand-off to the host.
   /// The hand-off makes a new account after the parent's approval, so a
   /// signed-in account never takes it: it would end in a second account.
   void _blockAge() {
-    final handOff = widget.onUnderThirteen;
     final signedIn = widget.account.currentUser != null;
-    if (widget.underThirteenConsentEnabled && handOff != null && !signedIn) {
-      handOff();
+    if (_parentPath && !signedIn) {
+      widget.onUnderThirteen!();
       return;
     }
     // Flag off, or no host hand-off: stay closed (safe; no account is made).
     _ageBlocked = true;
-    _message = signedIn
-        ? MotionAccountString.ageBlockedAccount
-        : MotionAccountString.ageBlocked;
+    _message = signedIn ? _blockedAccountText : _blockedText;
     widget.onAgeBlocked?.call();
   }
 
@@ -767,7 +779,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
     }
     if (_register) {
       if (_ageBlocked) {
-        setState(() => _message = MotionAccountString.ageBlocked);
+        setState(() => _message = _blockedText);
         return;
       }
       if (_birthYear == null || _birthMonth == null) {
@@ -928,11 +940,9 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
       if (_register) ...[const SizedBox(height: 16), ..._ageFields()],
       // A block persisted by the host (for example after a restart) must say
       // why sign-up is closed, not only disable the button.
-      if (_register &&
-          _ageBlocked &&
-          _message != MotionAccountString.ageBlocked) ...[
+      if (_register && _ageBlocked && _message != _blockedText) ...[
         const SizedBox(height: 16),
-        Text(_text(MotionAccountString.ageBlocked)),
+        Text(_text(_blockedText)),
       ],
       const SizedBox(height: 16),
       FilledButton(
@@ -1076,10 +1086,9 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
           Text(_text(MotionAccountString.ageLimitedUntilAnswer)),
         ],
         // A block kept from an earlier start says why the fields are closed.
-        if (_ageBlocked &&
-            _message != MotionAccountString.ageBlockedAccount) ...[
+        if (_ageBlocked && _message != _blockedAccountText) ...[
           const SizedBox(height: 8),
-          Text(_text(MotionAccountString.ageBlockedAccount)),
+          Text(_text(_blockedAccountText)),
         ],
         const SizedBox(height: 12),
         ..._ageFields(),
