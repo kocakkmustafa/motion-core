@@ -55,7 +55,7 @@ hesap sınırlı kalır). İkisi de varsayılan olarak kapalıdır.
 
 1. Genç oturum açıkken veli e-postasını girer → `motion-parental-consent`
    (`request`). Sunucu: hesap gerçekten kısıtlı mı, kendi adresi mi, 10 dk
-   yeniden gönderim / günde 5 sınırı. Bağlantı 7 gün geçerli.
+   yeniden gönderim / günde 5 sınırı (hesap başına ve veli adresi başına). Bağlantı 7 gün geçerli.
 2. Veli adresi **açık metin saklanmaz** (anahtarlı özet, onayda silinir; aşağıda
    "Bekleyen veli adresi"); bağlantı jetonu
    yalnız özet olarak saklanır ve URL fragment'inde taşınır (sunucu loguna düşmez).
@@ -93,9 +93,9 @@ bağlıdır: yalnız tam `keep` değeri açar; varsayılan kapalıdır.
   istek ne başka bir yazma geri çevirebilir (`motion_consent_request_claim` ve
   `motion_consent_refusal_final` tetikleyicisi). Yanlışlıkla reddeden veli için yol
   destektir ya da hesabı silip yeniden açmaktır.
-- **Hesap yolunda özet kalmaz:** ret, veli adresinin özetini ve bağlantı özetlerini
-  aynı anda siler. Cihaz yolunda kayıttaki özet silinir, günlük `p:` sayacı bilerek
-  kalır (yeni postayı durdurur) ve bakım işiyle en geç iki gün sonra gider.
+- **Kayıtta özet kalmaz:** ret, veli adresinin özetini ve bağlantı özetlerini
+  aynı anda siler. İki yolda da günlük `p:` sayacı bilerek kalır (yeni postayı
+  durdurur) ve eski günlerin temizliğiyle gider.
 - Anahtar açılmadan yarım kalmış bir ret, anahtar açıldıktan sonra aynı bağlantıyla
   silme olmadan tamamlanır. Bağlantısının süresi dolmuşsa kayıt `denied` ve kısıtlı
   kalır; anahtar açıkken yeni istek almaz, kapalıyken bugünkü gibi alabilir. Bakım
@@ -194,8 +194,7 @@ yapılandırılmadıysa istek `503 mail_unavailable` döner ve kayıt oluşturul
 ## Bekleyen veli adresi: anahtarlı özet (OST-092, OST-187; O2-042)
 
 Sunucu, veli adresini yalnız **HMAC-SHA256** özetiyle yazar
-(`_shared/motion_parent_address.ts`): hesap yolunda kayda, cihaz yolunda kayda
-ve günlük `p:` sayacına.
+(`_shared/motion_parent_address.ts`): iki yolda da kayda ve günlük `p:` sayacına.
 
 **Kotada tek adres sayılan yazımlar, tam liste.** Posta yine yazılan adrese gider
 (baştaki ve sondaki boşluk atılır, küçük harfe çevrilir).
@@ -207,10 +206,10 @@ ve günlük `p:` sayacına.
 - Başka hiçbir şey birleştirilmez: öbür sağlayıcılarda (şirket ve okulun
   Google hesapları dahil) `a.b`, `ab` ve `ab+x` başka kişiler olabilir.
 
-**Onaydan sonra tablolarda 0 artık.** Onay, kayıttaki özeti siler; cihaz yolunda
-o özetin `p:` sayacını da (her gün için) siler. Sayaç silinemezse bir kez daha
+**Onaydan sonra tablolarda 0 artık.** Onay, kayıttaki özeti ve
+o özetin `p:` sayacını (her gün için) siler; iki yolda da. Sayaç silinemezse bir kez daha
 denenir, sonra veri içermeyen `motion_consent_forget_failed` satırı yazılır; onay
-geçerli kalır, sayaç eski günlerin temizliğiyle gider. Bedeli: cihaz yolundaki her onay o
+geçerli kalır, sayaç eski günlerin temizliğiyle gider. Bedeli: her onay o
 adresin günlük beş posta hakkını yeniden başlatır; onay olmadan başlamaz. **Ret
 sayacı silmez:** yeni postayı durduran odur. Aynı adres için onay bekleyen başka
 bir istek varsa onun kaydı kendi kararına kadar durur.
@@ -224,8 +223,8 @@ bağlı `MOTION_CONSENT_DIGEST_KEY_PREVIOUS`; değerleri yalnız kurucu girer.
 - Gönderilmiş bağlantı bu anahtara bağlı değildir (rastgele jeton, kendi özeti);
   anahtar değişse de 7 günlük ömrü boyunca açılır, onaylar, reddeder, geri çeker.
 - Değişimde eski değer `…_PREVIOUS` olur ve en az 7 gün (bağlantı ömrü) kalır:
-  aynı adrese gelen ilk cihaz isteğinde eski anahtarın sayacı ve bekleyen cihaz
-  kayıtları yeni anahtara taşınır; adres bir kez sayılır, onay yine hepsini siler.
+  aynı adrese gelen ilk istekte (hesap ya da cihaz) eski anahtarın sayacı ve
+  bekleyen kayıtları yeni anahtara taşınır; adres bir kez sayılır, onay yine hepsini siler.
   Yazılmazsa bağlantılar yine çalışır, yalnız o günün `p:` sayacı baştan başlar.
 - Anahtar yoksa ya da kısaysa özet sunucu anahtarıyla üretilir (`i:` sayacı gibi;
   sunucu anahtarı değişirse `p:` sayacı da baştan başlar); kimse geri çevrilmez,
@@ -234,8 +233,8 @@ bağlı `MOTION_CONSENT_DIGEST_KEY_PREVIOUS`; değerleri yalnız kurucu girer.
   bir kez baştan başlar. İki sürüm yan yana sayarsa, taşıma yarıda kesilirse
   ya da onay taşımayla aynı ana denk gelirse, bir sayaç satırı eski günlerin temizliğine kadar kalabilir.
 
-Migration yok. Yanıt kodları ve adları aynıdır; cihaz yolunda aynı adresin öbür
-yazımları artık aynı beş postadan düşer. Kanıt:
+Migration yok. Yanıt kodları ve adları aynıdır; aynı adresin öbür yazımları iki
+yolda da aynı beş postadan düşer. Kanıt:
 `parental_consent_contract_test.ts` (CI) ve gerçek yığında
 `tests/local/consent_paths_local_test.ts`.
 
@@ -252,7 +251,7 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
 |---|---|---|---|
 | Genel `g:<UTC gün>` (herkes) | 300 | 13+ VE cihaz (ortak) | yok |
 | İstemci adresi `i:<HMAC>` (IPv4 adres başına, IPv6 /64) | 20 | 13+ VE cihaz (ortak) | `MOTION_CONSENT_ADDRESS_CAP` (0 = kapalı) |
-| Ebeveyn adresi özeti `p:` | 5 | yalnız cihaz | yok |
+| Ebeveyn adresi özeti `p:` | 5 | 13+ VE cihaz (ortak, P2-30) | yok |
 | Cihaz jetonu özeti `d:` | 5 | yalnız cihaz | yok |
 
 - **Daralma (bilinçli):** cihaz yolu eskiden kendi genel sayacını (`g:all`, 500) ve
@@ -274,8 +273,8 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
   okunmaz. OST-075'te cihaz yolu `x-forwarded-for`'u hiç okumuyordu; bu kural 13+
   yoluyla ortaktır.
   Genel olmayan adres (özel, döngü, bağlantı-yerel, paylaşımlı CGNAT, çok noktalı)
-  "adres yok" sayılır: o istek için adres tavanı uygulanmaz; genel tavan (ve cihaz
-  yolunda ebeveyn ile cihaz tavanı) sürer. Başlığın Supabase edge'de güvenilirliği
+  "adres yok" sayılır: o istek için adres tavanı uygulanmaz; genel tavan, ebeveyn
+  tavanı (ve cihaz yolunda cihaz tavanı) sürer. Başlığın Supabase edge'de güvenilirliği
   canlıda doğrulanmalıdır.
 - Adres veritabanına HİÇ gelmez: edge, hizmet anahtarıyla (zaten var; yeni sır ya da
   ortam değişkeni yok) günlük HMAC-SHA256 anahtarı üretir (`i:<64 hex>`); veritabanı
@@ -284,7 +283,12 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
   tablosundadır; onay yalnız o velinin `p:` satırını siler. Dünden eski günler (her anahtar ailesi: `p:`, `d:`, `i:`, `g:`)
   `request_capped_v2` çağrısında silinir; ayrıca temizlik işi
   (`motion_consent_housekeeping`, zamanlama ayrı onaylı operasyon) ve 13+
-  yolunun en iyi çaba temizliği (yalnız `i:`) vardır.
+  yolunun en iyi çaba temizliği (yalnız `i:` ve `p:`) vardır.
+- **13+ yolunda ebeveyn tavanı (P2-30):** başka başka hesaplardan aynı veliye bir
+  günde en çok beş posta gider ve cihaz yolunun postaları aynı beşten düşer. Altıncı
+  istek bilinen `429 daily_limit` yanıtını alır; kayıt yazılmaz, alınan öbür slotlar
+  geri verilir. Bedeli: velinin adresini bilen biri o günün beş hakkını bitirebilir;
+  gerçek istek ertesi UTC gününü bekler. Cihaz yolunda bu bedel zaten vardı.
 - Veritabanında iki sürüm yan yanadır (eklemeli): OST-075 işlevleri
   (`motion_device_consent_request_capped`, `…_mail_failed`, `motion_consent_slot_keys`)
   ve günlük tuz tablosu (`motion_consent_daily_salt`, `motion_consent_ip_key`)

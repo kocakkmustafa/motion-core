@@ -393,15 +393,15 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     url.includes("/rest/v1/motion_consent_mail_counters") &&
     method === "DELETE"
   ) {
-    // Best-effort retention of the IP day counters: only `i:` keys older than
-    // the given day (filters: counter_key=like.i:* and day=lt.<date>).
+    // Best-effort retention of the day counters: only the keys of one family
+    // older than the given day (counter_key=like.<family>:* and day=lt.<date>).
     const params = new URL(url).searchParams;
     const like = params.get("counter_key") ?? "";
     const before = (params.get("day") ?? "").replace(/^lt\./, "");
     purgeCalls.push(url);
     for (const at of [...counters.keys()]) {
       const [key, day] = at.split("|");
-      if (like === "like.i:*" && key.startsWith("i:") && day < before) {
+      if (/^like\.[a-z]:\*$/.test(like) && like[5] === key[0] && day < before) {
         counters.delete(at);
       }
     }
@@ -1830,7 +1830,16 @@ Deno.test("a delivered mail keeps its slot and a lost claim sends nothing", asyn
 const REQUEST = { action: "request", parentEmail: "p@example.invalid" };
 const RAW_ADDRESS = "203.0.113.9";
 
-function postFrom(headers: Record<string, string>, body: unknown = REQUEST) {
+// Each request names another parent, so that these tests meet the ceilings
+// they are about and not the one of the parent address (P2-30, below).
+let parents = 0;
+function postFrom(
+  headers: Record<string, string>,
+  body: unknown = {
+    ...REQUEST,
+    parentEmail: `p${++parents}@example.invalid`,
+  },
+) {
   return handler(
     new Request("http://local/motion-parental-consent", {
       method: "POST",
@@ -2087,7 +2096,7 @@ Deno.test("OST-053: the address is never logged, answered or stored in clear", a
   }
 });
 
-Deno.test("OST-053: address day counters older than yesterday are removed; other keys stay", async () => {
+Deno.test("OST-053: address and parent day counters older than yesterday are removed; other keys stay", async () => {
   reset();
   const old = dayOffset(-3);
   const dayBefore = dayOffset(-2);
@@ -2095,7 +2104,9 @@ Deno.test("OST-053: address day counters older than yesterday are removed; other
   counters.set(`i:${"a".repeat(64)}|${old}`, 4);
   counters.set(`i:${"d".repeat(64)}|${dayBefore}`, 4);
   counters.set(`i:${"b".repeat(64)}|${yesterday}`, 4);
+  // P2-30: this path writes parent counters itself, so it removes old ones too.
   counters.set(`p:${"c".repeat(64)}|${old}`, 4);
+  counters.set(`p:${"e".repeat(64)}|${yesterday}`, 4);
   counters.set(`g:${old}|${old}`, 4);
   assert(
     (await postFrom({ "cf-connecting-ip": RAW_ADDRESS })).status === 200,
@@ -2108,7 +2119,11 @@ Deno.test("OST-053: address day counters older than yesterday are removed; other
     "two days old is gone",
   );
   assert(counters.has(`i:${"b".repeat(64)}|${yesterday}`), "yesterday stays");
-  assert(counters.has(`p:${"c".repeat(64)}|${old}`), "parent keys untouched");
+  assert(!counters.has(`p:${"c".repeat(64)}|${old}`), "old parent key gone");
+  assert(
+    counters.has(`p:${"e".repeat(64)}|${yesterday}`),
+    "yesterday's parent key stays",
+  );
   assert(counters.has(`g:${old}|${old}`), "global keys untouched");
 });
 
@@ -3520,6 +3535,153 @@ Deno.test("O2-042: a counter that cannot be removed is tried twice, logged witho
       `log ${logged.join()}`,
     );
   }
+});
+
+// ---------------------------------------------------------------------------
+// P2-30: the 13+ path counts the mails of one parent address too.
+
+// The fixture knows one teen; without its row it is another account.
+function anotherAccount(parentEmail: string): Promise<Response> {
+  stored = null;
+  return post({ action: "request", parentEmail }, "teen-token");
+}
+
+Deno.test("P2-30: one parent address gets five mails a day, whichever accounts ask", async () => {
+  reset();
+  for (const n of [1, 2, 3, 4, 5]) {
+    const sent = await anotherAccount(
+      n % 2 ? "Ann.B@gmail.com" : "annb@gmail.com",
+    );
+    assert(sent.status === 200, `mail ${n}: ${sent.status}`);
+  }
+  requestHeaders = { "cf-connecting-ip": RAW_ADDRESS };
+  const claims = claimCalls.length;
+  const sixth = await anotherAccount("annb+x@googlemail.com");
+  assert(sixth.status === 429, `sixth ${sixth.status}`);
+  assert((await sixth.json()).error === "daily_limit", "the known answer");
+  assert(mails.length === 5, "five mails");
+  assert(claimCalls.length === claims && stored === null, "no row, no claim");
+  assert(globalCount() === 5, "the global slot went back");
+  assert(usedKeys("i:").length === 0, "the address slot went back");
+  assert(parentCounters().length === 1, "one counter");
+  assert((await anotherAccount("other@gmail.com")).status === 200, "others");
+});
+
+Deno.test("P2-30: both paths share the five mails of one parent address", async () => {
+  reset();
+  const parent = "p@example.invalid";
+  for (const n of [1, 2, 3]) {
+    assert((await deviceN(n, parent)).status === 200, `device ${n}`);
+  }
+  assert((await anotherAccount(parent)).status === 200, "account, fourth");
+  assert((await anotherAccount(parent)).status === 200, "account, fifth");
+  assert((await anotherAccount(parent)).status === 429, "account, sixth");
+  assert((await deviceN(4, parent)).status === 429, "device, sixth");
+  assert(mails.length === 5, "five mails");
+});
+
+Deno.test("P2-30: a mail that was not sent and a lost claim give the parent slot back", async () => {
+  reset();
+  smtp.options = { authReply: "535 5.7.8 bad credentials" };
+  const { result } = await capturingErrors(() => post(REQUEST, "teen-token"));
+  assert(result.status === 503, "mail unavailable");
+  assert(claimCalls.length === 1, "it was claimed");
+  assert(usedKeys("p:").length === 0, "no mail, no count");
+  smtp.options = {};
+  claimAnswer = "too_soon";
+  assert((await post(REQUEST, "teen-token")).status === 429, "too soon");
+  assert(usedKeys("p:").length === 0, "a lost claim counts nothing");
+  claimAnswer = null;
+  slotFault = "p:";
+  const down = await post(REQUEST, "teen-token");
+  assert(down.status === 503, "a counter that does not answer");
+  assert(globalCount() === 0 && mails.length === 0, "nothing is left");
+});
+
+Deno.test("P2-30: an approval removes the parent counter, a refusal keeps it", async () => {
+  reset();
+  await post(REQUEST, "teen-token");
+  assert(usedKeys("p:").length === 1, "counted");
+  const digest = String(stored!.parent_email_digest);
+  const token = linkToken();
+  await post({ action: "decide", token, decision: "approve" });
+  assert(stored!.status === "approved", "approved");
+  assert(
+    !JSON.stringify([stored, [...counters]]).includes(digest),
+    "nothing of the address is left",
+  );
+  for (const refusal of ["delete", "keep"]) {
+    reset();
+    Deno.env.set("MOTION_CONSENT_REFUSAL", refusal);
+    await post(REQUEST, "teen-token");
+    const link = linkToken();
+    const answer = await post({
+      action: "decide",
+      token: link,
+      decision: "deny",
+    });
+    assert(answer.status === 200, `${refusal}: refused`);
+    assert(usedKeys("p:").length === 1, `${refusal}: the counter stays`);
+  }
+});
+
+Deno.test("P2-30: a parent counter that cannot be removed does not undo the approval", async () => {
+  reset();
+  await post(REQUEST, "teen-token");
+  counterFaults = 2;
+  const { result, logged } = await capturingErrors(() =>
+    post({ action: "decide", token: linkToken(), decision: "approve" })
+  );
+  assert(result.status === 200 && stored!.status === "approved", "approved");
+  assert(
+    logged.join() === '{"event":"motion_consent_forget_failed"}',
+    `log ${logged.join()}`,
+  );
+});
+
+Deno.test("P2-30: after a key change the 13+ path counts on and the waiting row moves too", async () => {
+  reset();
+  const parent = "p@example.invalid";
+  const [old, current] = [testKey(), testKey()];
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY", old);
+  for (let n = 1; n <= 4; n++) await anotherAccount(parent);
+  const waiting = linkToken();
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY", current);
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY_PREVIOUS", old);
+  // A device moves the counter; the waiting account row goes with it.
+  assert((await deviceN(1, parent)).status === 200, "fifth");
+  assert((await deviceN(2, parent)).status === 429, "sixth, device");
+  const now = await keyed(parent, current);
+  assert(stored!.parent_email_digest === now, "the row has the current digest");
+  await post({ action: "decide", token: waiting, decision: "approve" });
+  assert(stored!.status === "approved", "approved");
+  assert(parentCounters().length === 0, "nothing left under either key");
+
+  // The account path moves it as well, and a mail that was not sent restores
+  // the earlier row with the digest its counter now has.
+  reset();
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY", old);
+  await post(REQUEST, "teen-token");
+  const earlier = linkToken();
+  stored!.requested_at = ago(20);
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY", current);
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY_PREVIOUS", old);
+  smtp.options = { authReply: "535 5.7.8 bad credentials" };
+  const { result } = await capturingErrors(() => post(REQUEST, "teen-token"));
+  assert(result.status === 503, "mail unavailable");
+  assert(usedKeys("p:").join() === `p:${now}`, "one counter, current key");
+  assert(stored!.token_digest === await sha256(earlier), "the earlier link");
+  await post({ action: "decide", token: earlier, decision: "approve" });
+  assert(parentCounters().length === 0, "its approval finds the counter");
+
+  // The database does not answer: 503, no slot, no mail.
+  reset();
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY", current);
+  Deno.env.set("MOTION_CONSENT_DIGEST_KEY_PREVIOUS", old);
+  counterFaults = 1;
+  const down = await post(REQUEST, "teen-token");
+  assert(down.status === 503, "an outage is an outage");
+  assert(globalCount() === 0 && mails.length === 0, "no slot, no mail");
 });
 
 // One account request with [own] as the account's address.

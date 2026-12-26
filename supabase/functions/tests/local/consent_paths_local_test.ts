@@ -225,6 +225,47 @@ Deno.test("account path: five mails a day for one account, also under parallel r
   }
 });
 
+Deno.test("account path: five mails a day for one parent address, also under parallel requests and with devices", async () => {
+  const teens = await Promise.all(Array.from({ length: 9 }, newTeen));
+  try {
+    await clean();
+    const parent = newParent();
+    const key = `p:${await parentDigest(env.serviceKey, parent)}`;
+    const before = smtp.mails.length;
+    await linkOf(requestDevice(newDevice(), parent));
+    await linkOf(requestDevice(newDevice(), parent));
+    const old = new Date(Date.now() - 3 * 86_400_000).toISOString()
+      .slice(0, 10);
+    for (const family of ["p", "i", "g"]) {
+      await rest(env, "POST", COUNTERS, {
+        counter_key: `${family}:old`,
+        day: old,
+        count: 1,
+      });
+    }
+    smtp.options = { delayMs: 200 };
+    const spellings = [parent, parent.toUpperCase(), ` ${parent} `];
+    const seen = await answers(
+      teens.map((teen, n) => requestAccount(teen, {}, spellings[n % 3])),
+    );
+    assertEquals(seen, expected(3, 6, "daily_limit"), "answers");
+    assertEquals(smtp.mails.length - before, 5, "mails");
+    assertEquals(await count(key), 5, "parent counter");
+    assertEquals(await count(globalKey()), 5, "refused slots went back");
+    const ids = teens.map((teen) => teen.id).join(",");
+    const rows = await get(`${ACCOUNTS}?user_id=in.(${ids})&select=status`);
+    assertEquals(rows.length, 3, "a refused request leaves no row");
+    const left = await get(
+      `${COUNTERS}?day=eq.${old}&select=counter_key&order=counter_key`,
+    );
+    assertEquals(left.map((r) => r.counter_key), ["g:old"], "old days");
+    await decide(lastLink(), "approve");
+    assertEquals(await count(key), 0, "an approval removes the counter");
+  } finally {
+    await clean(teens);
+  }
+});
+
 // -------------------------------------------------------------- device path
 
 for (const n of [5, 20]) {
@@ -695,8 +736,8 @@ for (const path of ["account", "device"]) {
       const needles = [parent, await sha256(parent), ...digests];
       assertEquals(
         await traces([digests[0]]),
-        path === "account" ? 1 : 2,
-        "pending: the keyed digest is there",
+        2,
+        "pending: the keyed digest is there, in the row and its counter",
       );
       assertEquals(await traces(needles.slice(0, 2)), 0, "never unkeyed");
 

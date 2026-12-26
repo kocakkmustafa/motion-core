@@ -4,6 +4,7 @@
 
 No change in the Dart package, no migration, no new answer. What the shared server does differently for every app that uses it:
 
+- Stricter: `motion-parental-consent` sends at most five mails a day to one parent address, whichever accounts ask. The device path had this limit already; both paths now share one count. One more request gets the known `429 daily_limit`, leaves no row and takes nothing from the other limits. An approval by that parent starts the count of the address again, a refusal does not. A family with several children who use the same parent address shares the five. The limit of five a day per account stays.
 - `motion-check-membership`: when the store gives no answer for a revoked purchase, the time of that attempt is written only while the stored row is still the one that was read. What another request has written since then stays.
 - The calls of the trial ledger end after three seconds and then count as failed, as an error did before. The answers for a failed ledger are the known ones: `motion-check-membership` offers no trial, `motion-verify-purchase` answers `503 verification_write_failed` and can be repeated, `motion-offer-eligibility` answers `503 server_unavailable`.
 
