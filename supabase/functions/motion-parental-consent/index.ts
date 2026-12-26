@@ -48,7 +48,8 @@ import {
 // _shared/motion_smtp.ts). Without a complete MOTION_SMTP_* configuration the
 // request fails closed with mail_unavailable. A failed mail logs one
 // secret-free line (failure class, stage, reply code or the missing variable's
-// name); the response stays 503 mail_unavailable.
+// name); the response stays 503 mail_unavailable, except when only the reply
+// to a complete message was lost (sendMail).
 // The consent page calls view/decide from the browser: origins listed in
 // MOTION_CONSENT_ALLOWED_ORIGINS (default https://yulalab.com and
 // https://www.yulalab.com) get CORS.
@@ -56,6 +57,8 @@ import {
 const MAX_BODY_BYTES = 8 * 1024;
 const TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const RESEND_AFTER_MS = 10 * 60 * 1000;
+// Per account, per device and per parent address. The mails of one parent
+// address are counted together, whichever path and whichever accounts ask.
 const MAX_REQUESTS_PER_DAY = 5;
 const DEVICE_TOKEN = /^[A-Za-z0-9_-]{43,128}$/;
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -165,6 +168,9 @@ export function mailFailureLog(
   });
 }
 
+// False only when the mail did not go out. A mail that was handed over whole
+// and whose reply was lost may be in the parent's inbox (P2-30): it counts as
+// sent, so that its link works, and it still logs the line of a failed mail.
 async function sendMail(
   env: Env,
   to: string,
@@ -181,8 +187,9 @@ async function sendMail(
     return false;
   }
   const outcome = await submitSmtpMail(env.smtp.config, { to, subject, text });
-  if (!outcome.ok) console.error(mailFailureLog(outcome));
-  return outcome.ok;
+  if (outcome.ok) return true;
+  console.error(mailFailureLog(outcome));
+  return outcome.unconfirmed === true;
 }
 
 // OST-053 / OST-188: day caps on the request mails of BOTH paths (the 13+
@@ -316,12 +323,16 @@ async function carryParentCounter(
 ): Promise<boolean> {
   if (env.parentKeys.previous === null) return true;
   const previous = await parentDigest(env.parentKeys.previous, email);
-  const { error: rowError } = await admin
-    .from("motion_device_consents")
-    .update({ parent_email_digest: current })
-    .eq("parent_email_digest", previous)
-    .eq("status", "pending");
-  if (rowError) return false;
+  for (
+    const table of ["motion_device_consents", "motion_parental_consents"]
+  ) {
+    const { error: rowError } = await admin
+      .from(table)
+      .update({ parent_email_digest: current })
+      .eq("parent_email_digest", previous)
+      .eq("status", "pending");
+    if (rowError) return false;
+  }
   const { error } = await admin
     .from("motion_consent_mail_counters")
     .update({ counter_key: `p:${current}` })
@@ -351,26 +362,29 @@ async function forgetParentCounter(
   console.error(JSON.stringify({ event: "motion_consent_forget_failed" }));
 }
 
-// Best effort retention of the address counters (the general purge job is not
-// scheduled yet): only `i:` keys older than yesterday go.
-async function purgeAddressCounters(
+// Best effort retention of the counters this path writes per address and per
+// parent (the general purge job is not scheduled yet): only `i:` and `p:` keys
+// older than yesterday go.
+async function purgeOldCounters(
   admin: Admin,
   now: number,
 ): Promise<void> {
   const before = new Date(now - ADDRESS_COUNTER_KEEP_MS).toISOString()
     .slice(0, 10);
-  await admin
-    .from("motion_consent_mail_counters")
-    .delete()
-    .like("counter_key", "i:*")
-    .lt("day", before);
+  for (const family of ["i:*", "p:*"]) {
+    await admin
+      .from("motion_consent_mail_counters")
+      .delete()
+      .like("counter_key", family)
+      .lt("day", before);
+  }
 }
 
 // 13+ account request. Order (OST-053): restriction check -> read-only checks
-// (they burn no slot) -> global and address slots -> ONE guarded claim of the
-// account row in the database -> mail -> a mail that cannot be sent hands the
-// claim back (the row returns to what it was) and returns the slots. A request
-// that loses a race never sends a mail and gets its slots back.
+// (they burn no slot) -> global, address and parent slots -> ONE guarded claim
+// of the account row in the database -> mail -> a mail that cannot be sent
+// hands the claim back (the row returns to what it was) and returns the slots.
+// A request that loses a race never sends a mail and gets its slots back.
 async function handleRequest(
   env: Env,
   authorization: string | null,
@@ -422,6 +436,12 @@ async function handleRequest(
   if (restricted !== true) {
     return Response.json({ error: "consent_not_required" }, { status: 409 });
   }
+  // After a key change the counter and the waiting rows of this parent move
+  // first, so that the snapshot below already carries the current digest.
+  const parentKeyed = await currentParentDigest(env, parentEmail);
+  if (!(await carryParentCounter(env, admin, parentEmail, parentKeyed))) {
+    return Response.json({ error: "server_unavailable" }, { status: 503 });
+  }
   // The row as it is now: the quick refusals below and the snapshot that a
   // failed mail restores. The claim in the database stays the judge.
   const { data: existing, error: readError } = await admin
@@ -470,7 +490,8 @@ async function handleRequest(
     return Response.json({ error: "daily_limit" }, { status: 429 });
   }
 
-  // Slots: global first, then the client address (when the platform gave one).
+  // Slots: global first, then the client address (when the platform gave one),
+  // then the parent address (P2-30), on the counter of the device path.
   // Each cap has its own limit, so each is one call; a refusal returns what
   // was already taken. Day-keyed like the device path (up to twice a cap
   // across midnight).
@@ -483,6 +504,7 @@ async function handleRequest(
       limit: addressCap,
     });
   }
+  wanted.push({ key: `p:${parentKeyed}`, limit: MAX_REQUESTS_PER_DAY });
   const held: string[] = [];
   // Best effort, atomic in the database, on the day it was reserved.
   const releaseSlots = async () => {
@@ -507,12 +529,10 @@ async function handleRequest(
     }
     held.push(key);
   }
-  if (address) {
-    try {
-      await purgeAddressCounters(admin, now);
-    } catch {
-      // retention is best effort; the request goes on
-    }
+  try {
+    await purgeOldCounters(admin, now);
+  } catch {
+    // retention is best effort; the request goes on
   }
 
   const keep = keepsRefusedAccount();
@@ -523,7 +543,7 @@ async function handleRequest(
     "motion_consent_request_claim",
     {
       p_user_id: teen.id,
-      p_parent_digest: await currentParentDigest(env, parentEmail),
+      p_parent_digest: parentKeyed,
       p_token_digest: linkDigest,
       p_manage_digest: linkDigest,
       p_locale: locale,
@@ -614,7 +634,7 @@ async function findByToken(env: Env, linkToken: unknown) {
   const hashed = await digest(linkToken);
   const { data, error } = await admin
     .from("motion_parental_consents")
-    .select("user_id,status,expires_at,locale,decided_at")
+    .select("user_id,status,expires_at,locale,decided_at,parent_email_digest")
     .eq("token_digest", hashed)
     .maybeSingle();
   if (error) return "unavailable";
@@ -866,6 +886,10 @@ async function handleDecide(
       return Response.json({ error: "server_unavailable" }, { status: 503 });
     }
     if (!taken || taken.length === 0) return deadLink();
+    // A refusal keeps the counter: it is what stops the next mail.
+    if (row.parent_email_digest !== null) {
+      await forgetParentCounter(admin, row.parent_email_digest);
+    }
     return Response.json({ status: "approved" });
   }
   // A kept refusal is this one update: the account stays restricted, because

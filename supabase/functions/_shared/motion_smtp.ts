@@ -40,10 +40,20 @@ export type SmtpStage =
   | "data"
   | "message";
 
-/** `code` is the server's three-digit reply when it answered; never text. */
+/**
+ * `code` is the server's three-digit reply when it answered; never text.
+ * `unconfirmed`: the complete message was handed over, but no valid reply
+ * came back, so nobody knows whether it was accepted.
+ */
 export type SmtpOutcome =
   | { ok: true }
-  | { ok: false; failure: SmtpFailure; stage: SmtpStage; code?: number };
+  | {
+    ok: false;
+    failure: SmtpFailure;
+    stage: SmtpStage;
+    code?: number;
+    unconfirmed?: true;
+  };
 
 /**
  * Why the configuration is unusable, by variable name only (never a value):
@@ -286,8 +296,8 @@ export async function sendSmtpMail(
 /**
  * As [sendSmtpMail], with a secret-free outcome: a refusal carries the class
  * of the refusing step and its reply code; a timeout, transport error or
- * malformed reply is `network` at the stage it happened. Never throws and
- * never logs.
+ * malformed reply is `network` at the stage it happened, and `unconfirmed`
+ * when the whole message had been written by then. Never throws and never logs.
  */
 export async function submitSmtpMail(
   config: SmtpConfig,
@@ -299,6 +309,7 @@ export async function submitSmtpMail(
     !from || !ADDRESS.test(message.to) || /[\r\n]/.test(message.subject)
   ) return { ok: false, failure: "message", stage: "message" };
   let stage: SmtpStage = "connect";
+  let handedOver = false;
   const stepMs = options.stepTimeoutMs ?? 10_000;
   const totalMs = options.totalTimeoutMs ?? 30_000;
   let conn: Deno.Conn | undefined;
@@ -352,7 +363,9 @@ export async function submitSmtpMail(
       .split("\r\n")
       .map((line) => (line.startsWith(".") ? "." + line : line))
       .join("\r\n");
-    await expect("data", payload + "\r\n.", 250);
+    await step(writeAll(conn, payload + "\r\n.\r\n"));
+    handedOver = true;
+    await expect("data", null, 250);
     // The message is accepted; a failed QUIT does not undo delivery.
     try {
       await step(writeAll(conn, "QUIT\r\n"));
@@ -364,7 +377,12 @@ export async function submitSmtpMail(
   } catch (error) {
     return error instanceof SmtpRefused
       ? { ok: false, failure: REFUSAL[stage], stage, code: error.code }
-      : { ok: false, failure: "network", stage };
+      : {
+        ok: false,
+        failure: "network",
+        stage,
+        ...(handedOver ? { unconfirmed: true as const } : {}),
+      };
   } finally {
     clearTimeout(stepTimer);
     clearTimeout(totalTimer);

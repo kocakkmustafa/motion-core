@@ -48,7 +48,10 @@ function fakeAdmin(fail = false) {
           entry.values = values;
           entry.filters.push(`ledger:${values.user_id}`);
           updates.push(entry);
-          return Promise.resolve({ error: fail ? { message: "db" } : null });
+          return {
+            abortSignal: () =>
+              Promise.resolve({ error: fail ? { message: "db" } : null }),
+          };
         },
         eq(column: string, value: string) {
           entry.filters.push(`${column}=${value}`);
@@ -330,7 +333,11 @@ Deno.test("O2-047-F: a trial that could not be recorded leaves the verified row 
     // deno-lint-ignore no-explicit-any
     from(name: "motion_entitlements" | "motion_trial_ledger"): any {
       return name === "motion_trial_ledger"
-        ? { upsert: () => Promise.resolve({ error: { message: "db" } }) }
+        ? {
+          upsert: () => ({
+            abortSignal: () => Promise.resolve({ error: { message: "db" } }),
+          }),
+        }
         : table.from(name);
     },
   };
