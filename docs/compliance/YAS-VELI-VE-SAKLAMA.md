@@ -150,6 +150,9 @@ bağlıdır: yalnız tam `keep` değeri açar; varsayılan kapalıdır.
 - **`NOTICE` açılmadan önce iki iş çalışıyor olmalı:** `motion_consent_housekeeping()`
   canlıda zamanlanmış (yanıtsız isteğin özeti) ve gönderilen postaların 30 gün
   kuralı posta kutusunda kurulmuş. Yoksa posta tutulmayan bir söz verir.
+  **Açık nokta:** posta "karar verdiğinde sileriz" der; retten sonra kayıttaki özet
+  hemen gider, günlük `p:` sayacındaki özet ise yaklaşık iki gün daha kalır (iki
+  yolda da). `NOTICE` açılmadan önce metin buna göre düzeltilir.
 - **`WITHDRAW` açılmadan önce** onay sayfası yeni iki yanıtı tanımalı ve
   `20261222180000` ile `20261222190000` canlıda olmalıdır (ilki yoksa karar verilmiş
   bağlantı 503 döner). Geri
@@ -231,7 +234,8 @@ bağlı `MOTION_CONSENT_DIGEST_KEY_PREVIOUS`; değerleri yalnız kurucu girer.
   kısa değer günlükte yalnız değişken adıyla anılır.
 - **Geçiş anı:** işlev yayına girdiğinde ve ilk anahtar girildiğinde `p:` sayacı
   bir kez baştan başlar. İki sürüm yan yana sayarsa, taşıma yarıda kesilirse
-  ya da onay taşımayla aynı ana denk gelirse, bir sayaç satırı eski günlerin temizliğine kadar kalabilir.
+  ya da onay taşımayla veya aynı hesabın yeniden gönderme isteğiyle aynı ana denk
+  gelirse, bir sayaç satırı eski günlerin temizliğine kadar kalabilir.
 
 Migration yok. Yanıt kodları ve adları aynıdır; aynı adresin öbür yazımları iki
 yolda da aynı beş postadan düşer. Kanıt:
@@ -287,13 +291,14 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
 - **13+ yolunda ebeveyn tavanı (P2-30):** başka başka hesaplardan aynı veliye bir
   günde en çok beş posta gider ve cihaz yolunun postaları aynı beşten düşer. Altıncı
   istek bilinen `429 daily_limit` yanıtını alır; kayıt yazılmaz, alınan öbür slotlar
-  geri verilir. Bedeli: velinin adresini bilen biri o günün beş hakkını bitirebilir;
-  gerçek istek ertesi UTC gününü bekler. Cihaz yolunda bu bedel zaten vardı.
+  geri verilir. Beş hak bittiyse yeni istek ertesi UTC
+  gününü bekler; cihaz yolunda da böyledir.
 - **Posta sunucusunun yanıtı kaybolursa (P2-30):** ileti sonuna kadar yazıldıysa ama
   geçerli yanıt gelmediyse posta velide olabilir. İki yolda da gönderilmiş sayılır:
   bağlantı çalışır, sayaçlar kalır, uygulama `pending` yanıtını alır, günlüğe yine
   `motion_consent_mail_failed` satırı düşer. Posta gerçekte gitmediyse on dakika sonra
-  yeniden istenir. Kesin ret (4xx, 5xx) ve ileti bitmeden kopan bağlantı eskisi gibi
+  yeniden istenir; o günün beş hakkı bittiyse ertesi UTC günü. Yeniden göndermede
+  önceki postanın bağlantısı bu durumda da geçersizdir (yenisi onun yerini aldı). Kesin ret (4xx, 5xx) ve ileti bitmeden kopan bağlantı eskisi gibi
   "gönderilmedi" sayılır; ileti bitmeden kopan ama yine de teslim edilen posta bilinen sınırdır.
 - Veritabanında iki sürüm yan yanadır (eklemeli): OST-075 işlevleri
   (`motion_device_consent_request_capped`, `…_mail_failed`, `motion_consent_slot_keys`)
@@ -311,7 +316,7 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
 - **Canlıya uygulama ÖN KOŞULU (DOĞRULANMADI):** istemci adresi başlığı
   `cf-connecting-ip`, Supabase edge'de gerçekten ve istemcinin yazdığı değerin üstüne
   yazılarak mı geliyor? (Resmi belge bulunamadı.) Sahte ya da eksik başlıkta adres
-  tavanı kapanır; genel tavan (ve cihaz yolunda ebeveyn ile cihaz tavanı) başlıktan
+  tavanı kapanır; genel tavan, ebeveyn tavanı (ve cihaz yolunda cihaz tavanı) başlıktan
   bağımsız tutar (sözleşme testleri: dönen sahte adresle adres tavanı aşılır, diğerleri
   sürer; adressiz istekte adres tavanı yoktur). Ayrıca canlıda log/parametre saklama
   ayarının adresi tutmadığı H1'de okunur (adres uygulama tablolarına yazılmaz;
