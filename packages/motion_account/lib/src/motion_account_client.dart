@@ -6,6 +6,7 @@ import 'motion_account_deadline.dart';
 import 'motion_age_policy.dart';
 import 'motion_device_consent.dart';
 import 'motion_email.dart';
+import 'motion_last_confirmation.dart';
 
 export 'motion_account_deadline.dart'
     show MotionAccountOperation, MotionOperationUnknown;
@@ -646,6 +647,11 @@ class MotionAccountClient {
   /// treated as confirmation; false, timeout or error throws
   /// [MotionOperationUnknown] and keeps every local file. A 4xx reply is a
   /// definite rejection. Remote deletion is never rolled back by a timeout.
+  ///
+  /// When the host keeps the last confirmation, that record is cleared before
+  /// the request is sent, so that a lost answer cannot leave a deleted account
+  /// open for a start without a network. If the device cannot clear it, nothing
+  /// is sent and this throws a [StateError].
   Future<void> deleteCommonAccount({
     Future<void> Function(String userId)? afterRemoteDelete,
   }) async {
@@ -675,6 +681,19 @@ class MotionAccountClient {
       deadline.close();
       throw const AuthException('Sign in required');
     }
+    final confirmations = motionConfirmationKeepers[_supabase];
+    if (confirmations != null) {
+      try {
+        await deadline.raceWithin(
+          const Duration(seconds: 5),
+          confirmations.beforeDeletion(user.id),
+        );
+      } catch (_) {
+        confirmations.deletionDidNotHappen(user.id);
+        deadline.close();
+        throw StateError('Account deletion was not sent: record not cleared');
+      }
+    }
     FunctionResponse? response;
     Object? dispatchError;
     try {
@@ -695,6 +714,12 @@ class MotionAccountClient {
     }
     if (dispatchError != null) {
       if (motionServerRejected(dispatchError)) {
+        // 401: the account may be gone already. 408: a gateway gave up waiting.
+        if (dispatchError case FunctionException(
+          :final status,
+        ) when status != 401 && status != 408) {
+          confirmations?.deletionDidNotHappen(user.id);
+        }
         throw StateError('Account deletion was rejected by the server');
       }
       if (!await _deletionReceiptConfirms(user.id)) {

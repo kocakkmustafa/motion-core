@@ -60,6 +60,8 @@ class _Confirmations implements MotionLastConfirmationStore {
   MotionLastConfirmation? record;
   bool fails = false;
   bool hangs = false;
+  bool clearFails = false;
+  bool clearHangs = false;
   Future<void> _reach() async {
     if (hangs) await Completer<void>().future;
     if (fails) throw const FileSystemException('synthetic');
@@ -80,6 +82,8 @@ class _Confirmations implements MotionLastConfirmationStore {
   @override
   Future<void> clear() async {
     await _reach();
+    if (clearHangs) await Completer<void>().future;
+    if (clearFails) throw const FileSystemException('synthetic');
     record = null;
   }
 }
@@ -97,6 +101,14 @@ void main() {
   var owner = _alice;
   // The server answers, but cannot renew a session.
   var renewalDown = false;
+  // What the server does with a deletion: its status, or no answer at all
+  // (null) after the account is gone. A held one waits for the test.
+  int? deletionStatus;
+  Completer<void>? deletionHeld;
+  // The record on the device at the moment each deletion arrived.
+  late List<MotionLastConfirmation?> deletions;
+  // Holds the answers to a check of the person.
+  Completer<void>? checkHeld;
 
   void confirmedBefore(Duration age, {String id = _alice}) =>
       confirmations.record = MotionLastConfirmation(
@@ -113,6 +125,10 @@ void main() {
     refusal = null;
     owner = _alice;
     renewalDown = false;
+    deletionStatus = null;
+    deletionHeld = null;
+    deletions = [];
+    checkHeld = null;
     for (final name in [
       'com.llfbandit.app_links/messages',
       'com.llfbandit.app_links/events',
@@ -136,6 +152,24 @@ void main() {
       final path = request.uri.path;
       final response = request.response..headers.contentType = ContentType.json;
       Object? body = false;
+      if (path.endsWith('/user') && refusal == null) {
+        await checkHeld?.future;
+      }
+      if (path.endsWith('/motion-delete-account')) {
+        deletions.add(confirmations.record);
+        await deletionHeld?.future;
+        if (deletionStatus case final status?) {
+          response
+            ..statusCode = status
+            ..write(jsonEncode({'error': 'synthetic'}));
+          await response.close();
+          return;
+        }
+        // The account is gone, and the network with it.
+        offline = true;
+        (await response.detachSocket(writeHeaders: false)).destroy();
+        return;
+      }
       if (path.endsWith('/token') && renewalDown) {
         response.statusCode = 503;
         body = {'message': 'synthetic: down'};
@@ -358,6 +392,138 @@ void main() {
       await staysClosed();
     });
   }
+
+  group('a deletion', () {
+    // The stored session as it stays behind when the app is simply closed.
+    Future<void> nextStartWithoutNetworkIsClosed() async {
+      final kept = sessions.record;
+      expect(kept, isNotNull);
+      await stop();
+      sessions.record = kept;
+      offline = true;
+      await staysClosed();
+    }
+
+    Future<void> confirmedOnline() async {
+      await opens();
+      await until(() => confirmations.record != null);
+    }
+
+    test('whose answer is lost does not open the account again', () async {
+      await confirmedOnline();
+      await expectLater(
+        runtime!.account.deleteCommonAccount(),
+        throwsA(isA<MotionOperationUnknown>()),
+      );
+      expect(deletions, [null], reason: 'cleared before the request left');
+      await nextStartWithoutNetworkIsClosed();
+      expect(erased, isEmpty, reason: 'nobody confirmed the deletion');
+    });
+
+    test('is on the way when the app is closed', () async {
+      await confirmedOnline();
+      deletionHeld = Completer<void>();
+      runtime!.account.deleteCommonAccount().ignore();
+      await until(() => deletions.isNotEmpty);
+      await nextStartWithoutNetworkIsClosed();
+      deletionHeld!.complete();
+    });
+
+    test('is not undone by a check that began before it', () async {
+      await confirmedOnline();
+      checkHeld = Completer<void>();
+      deletionHeld = Completer<void>();
+      final deletion = expectLater(
+        runtime!.account.deleteCommonAccount(),
+        throwsA(isA<MotionOperationUnknown>()),
+      );
+      await until(() => deletions.isNotEmpty);
+      checkHeld!.complete();
+      await settle();
+      expect(confirmations.record, isNull);
+      deletionHeld!.complete();
+      await deletion;
+      // Not by a later one either: the server may still be at work.
+      offline = false;
+      await runtime!.refreshIdentity();
+      await settle();
+      await nextStartWithoutNetworkIsClosed();
+    });
+
+    test('is sent when the record can only be overwritten', () async {
+      await confirmedOnline();
+      confirmations.clearFails = true;
+      await expectLater(
+        runtime!.account.deleteCommonAccount(),
+        throwsA(isA<MotionOperationUnknown>()),
+      );
+      expect(deletions, hasLength(1));
+      await nextStartWithoutNetworkIsClosed();
+    });
+
+    for (final (what, breakStore) in <(String, void Function())>[
+      ('fails', () => confirmations.fails = true),
+      ('hangs', () => confirmations.clearHangs = true),
+    ]) {
+      test('is not sent while the store $what', () async {
+        await confirmedOnline();
+        breakStore();
+        await expectLater(
+          runtime!.account.deleteCommonAccount(),
+          throwsA(isA<StateError>()),
+        );
+        expect(deletions, isEmpty);
+        await until(() => runtime!.isCurrentSessionVerified);
+        expect(erased, isEmpty);
+      });
+    }
+
+    test('that the server refuses costs only the offline start', () async {
+      await confirmedOnline();
+      deletionStatus = 429;
+      await expectLater(
+        runtime!.account.deleteCommonAccount(),
+        throwsA(isA<StateError>()),
+      );
+      expect(deletions, [null]);
+      await until(() => runtime!.isCurrentSessionVerified);
+      expect(sessions.record, isNotNull);
+      expect(erased, isEmpty);
+      // The next answer of the server confirms the person again.
+      await runtime!.refreshIdentity();
+      await until(() => confirmations.record != null);
+      offline = true;
+      await opens();
+    });
+
+    test('refused after a lost one keeps the start closed', () async {
+      await confirmedOnline();
+      await expectLater(
+        runtime!.account.deleteCommonAccount(),
+        throwsA(isA<MotionOperationUnknown>()),
+      );
+      offline = false;
+      deletionStatus = 429;
+      await expectLater(
+        runtime!.account.deleteCommonAccount(),
+        throwsA(isA<StateError>()),
+      );
+      await runtime!.refreshIdentity();
+      await settle();
+      await nextStartWithoutNetworkIsClosed();
+    });
+
+    test('that never left keeps the record', () async {
+      await confirmedOnline();
+      offline = true;
+      await expectLater(
+        runtime!.account.deleteCommonAccount(),
+        throwsA(isA<MotionOperationUnknown>()),
+      );
+      expect(deletions, isEmpty);
+      await opens();
+    });
+  });
 
   testWidgets('the gate shows the app, not the choice of retry and guest', (
     tester,

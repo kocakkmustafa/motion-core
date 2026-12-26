@@ -148,6 +148,7 @@ class MotionAccountRuntime with WidgetsBindingObserver {
       _passwordRecovery = _OwnedValueNotifier<bool>(false),
       _callbackFailure = _OwnedValueNotifier<MotionAuthCallbackFailure?>(null) {
     _realRuntimes[this] = this;
+    motionConfirmationKeepers[_client] = _lastConfirmation;
     _observedSession = _client.auth.currentSession;
     _announcedSession = _observedSession;
     _membershipOwner = _client.auth.currentUser?.id;

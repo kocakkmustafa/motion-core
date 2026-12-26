@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased (O2-116, a deletion whose answer is lost)
+
+Only for hosts that pass a `lastConfirmationStore`; for every other host nothing changes. No signature changes.
+
+- `deleteCommonAccount` clears the record of the last confirmation before the deletion request is sent. Before, the record stayed when the answer was lost or the app was closed first, and a start without a network could open the deleted account until the seven days were over. Until the next start of the app, nothing confirms that person on the device again, unless the server definitely refused the deletion.
+- When the record can neither be cleared nor overwritten within five seconds, the deletion is not sent and `deleteCommonAccount` throws a `StateError`; `MotionAccountPage` says that the request failed, and the person can try again. A `MotionLastConfirmationStore` therefore has to throw when a `write` or `clear` did not work.
+- A refused deletion costs only the start without a network: the person stays signed in and keeps everything on the device. The next answer of the server that confirms the person allows such a start again.
+- Known limits: another device learns of a deletion only when it reaches the server, so it can still open without a network until its own seven days are over; the same holds for an account that is deleted on the server without this device. When the app is closed and started again with a network while the server is still at work on the deletion, that start can confirm the person once more; the next check that gets an answer closes the account.
+
 ## Unreleased (O2-116, start without a network, password before deletion)
 
 New API, nothing removed. A host that passes nothing new starts as before; the deletion dialog changes for every host that shows `MotionAccountPage`.
