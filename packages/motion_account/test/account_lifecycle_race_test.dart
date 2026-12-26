@@ -88,6 +88,9 @@ class _DialogAccount extends MotionAccountClient {
   Future<Map<String, dynamic>?> loadProfile() async => null;
 
   @override
+  Future<void> confirmPassword(String password) async {}
+
+  @override
   Future<void> deleteCommonAccount({
     Future<void> Function(String userId)? afterRemoteDelete,
   }) async {
@@ -172,6 +175,13 @@ void main() {
     account.value = replacementAccount;
     await tester.pumpAndSettle();
     expect(identical(client.auth.currentSession, openingSession), isTrue);
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'aaaaaaaa',
+    );
     await tester.tap(find.text('Delete account'));
     await tester.pumpAndSettle();
     expect(openingAccount.deletionDispatches, 1);
@@ -215,6 +225,13 @@ void main() {
     final replacement = client.auth.currentSession;
     expect(identical(openingSession, replacement), isFalse);
     await tester.pump();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'aaaaaaaa',
+    );
     await tester.tap(find.text('Delete account'));
     await tester.pumpAndSettle();
     expect(account.deletionDispatches, 0);

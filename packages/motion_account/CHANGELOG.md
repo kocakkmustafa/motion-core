@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (O2-116, start without a network, password before deletion)
+
+New API, nothing removed. A host that passes nothing new starts as before; the deletion dialog changes for every host that shows `MotionAccountPage`.
+
+- `MotionAccountRuntime.initialize(lastConfirmationStore: …)` with `MotionLastConfirmation`, `MotionLastConfirmationStore` and `motionOfflineStartLimit` (7 days). With a store, a person the server confirmed on this device less than seven days ago is let in when the app starts and the server does not answer. The stored session must belong to the same person. The check is repeated every 30 seconds and on app resume; a refusal closes the account and clears the record. Without a store: as before, a start without a network does not open the account.
+- The record holds the account id and the time, no token and no e-mail. The host keeps it outside device backups. Sign-out, the guest choice, a refusal, another person and a deletion clear it. The seven days are counted with the clock of the device: a record from the future counts as none.
+- The deletion dialog of `MotionAccountPage` asks for the account password. `MotionAccountClient.confirmPassword` checks it with a sign-in apart from the session of the app; a wrong password throws `MotionPasswordRefused` and no deletion is sent. The server is then asked to end the session of that check (best effort). When the session of the app is renewed while the dialog is open or the check runs, nothing is deleted and the page says that the request failed; before, it said nothing. "Forgot password" in the dialog sends the reset mail. New optional constructor parameter `passwordProof` (for tests and special hosts).
+- For every host, about a person who was confirmed before: when the server refuses a token that is past its expiry (`bad_jwt`), the renewal of the session decides; until it is answered the person stays in. Before, the account closed. When the SDK swaps the session during a check that gets no answer, the person stays in after that one wait, and the new session is checked next.
+- Known limit: on a device whose clock is behind, the server can refuse a token the device still takes for valid; the account closes as before, and the record is cleared.
+- `deleteCommonAccount` and the request to the server are unchanged, so released apps keep working. Hosts whose tests delete through the page have to enter a password there; a fake client overrides `confirmPassword`.
+
 ## Unreleased (O2-NIGHT-SEEN)
 
 - Layout only: the account page leaves space between the text, the fields and the button of the age question, the parent approval form, sign-in and sign-up, the new password form and the profile name. Before, they touched. No text, key or signature changes; a host with golden images of this page renews them.

@@ -81,6 +81,13 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'aaaaaaaa',
+    );
     await tester.tap(find.widgetWithText(FilledButton, 'Delete account'));
     await tester.pump();
     expect(account.deletions, 1);
@@ -170,6 +177,13 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'aaaaaaaa',
+    );
     await tester.tap(find.widgetWithText(FilledButton, 'Delete account'));
     await tester.pump();
     account.pending.single.completeError(
@@ -397,6 +411,9 @@ class _FakeAccount implements MotionAccountClient {
 
   @override
   Future<void> signOut() => _hold(null);
+
+  @override
+  Future<void> confirmPassword(String password) async {}
 
   @override
   Future<void> deleteCommonAccount({

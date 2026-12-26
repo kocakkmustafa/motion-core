@@ -11,6 +11,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:motion_account/motion_account.dart';
+import 'package:motion_account/src/motion_last_confirmation.dart'
+    show LastConfirmationKeeper;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 const _alice = '00000000-0000-4000-8000-000000000001';
@@ -84,8 +86,12 @@ class _Rig {
     Duration outageRecheck = const Duration(seconds: 30),
     MotionMembershipStore? store,
     bool startOffline = false,
+    _Answer? firstAnswer,
+    MotionLastConfirmationStore? confirmations,
+    String? confirmedUserId,
   }) async {
     final rig = _Rig._()..offline = startOffline;
+    if (firstAnswer != null) rig.user = firstAnswer;
     rig.client = SupabaseClient(
       'https://motion.example.invalid',
       'public-test-key',
@@ -113,6 +119,10 @@ class _Rig {
       onDeletedAccount: (id) async => rig.erased.add(id),
       identityVerificationTimeout: identityTimeout,
       outageRecheck: outageRecheck,
+      lastConfirmation: confirmations == null
+          ? null
+          : LastConfirmationKeeper(confirmations),
+      confirmedUserId: confirmedUserId,
       membershipCache: store == null
           ? null
           : MotionMembershipCache(store: store, clock: () => rig.now),
@@ -125,7 +135,7 @@ class _Rig {
       rig.runtime.dispose();
       await rig.client.dispose();
     });
-    if (!startOffline) {
+    if (!startOffline && firstAnswer == null) {
       await rig.until(() => rig.runtime.isCurrentSessionVerified);
     }
     rig.runtime.phase.addListener(
@@ -214,6 +224,20 @@ Future<_LessonState> _openLesson(WidgetTester tester, _Rig rig) async {
   await tester.pump();
   expect(find.text('BAR 1'), findsOneWidget);
   return tester.state<_LessonState>(find.byType(_Lesson));
+}
+
+class _Kept implements MotionLastConfirmationStore {
+  MotionLastConfirmation? record = MotionLastConfirmation(
+    userId: _alice,
+    confirmedAt: DateTime.now(),
+  );
+  @override
+  Future<MotionLastConfirmation?> read() async => record;
+  @override
+  Future<void> write(MotionLastConfirmation confirmation) async =>
+      record = confirmation;
+  @override
+  Future<void> clear() async => record = null;
 }
 
 void main() {
@@ -630,6 +654,89 @@ void main() {
       });
     });
   }
+
+  group('a start whose first check gets no answer', () {
+    const wait = Duration(seconds: 1);
+    Future<http.Response> never() => Completer<http.Response>().future;
+
+    test('opens after one wait, also when the session was swapped', () async {
+      final rig = await _Rig.boot(
+        identityTimeout: wait,
+        firstAnswer: never,
+        confirmedUserId: _alice,
+      );
+      await rig.until(() => rig.userChecks == 1);
+      // The SDK's own second restore: an equal session, no event.
+      await rig.client.auth.recoverSession(_session(_alice));
+      await rig.until(() => rig.open);
+      expect(rig.userChecks, 1);
+      // The new session still gets its own check.
+      rig.user = () async => _refused('session_not_found');
+      await rig.until(() => rig.userChecks == 2);
+      await rig.settle();
+      rig.expectClosed();
+    });
+
+    test('a swapped session of somebody else does not open', () async {
+      final rig = await _Rig.boot(
+        identityTimeout: wait,
+        firstAnswer: never,
+        confirmedUserId: _alice,
+      );
+      await rig.until(() => rig.userChecks == 1);
+      await rig.client.auth.setInitialSession(_session(_bob));
+      await Future<void>.delayed(wait * 3);
+      expect(rig.open, isFalse);
+      expect(rig.opened, isEmpty);
+    });
+
+    // The record on the device can say more than this run knows, for example
+    // when it could not be read in time.
+    for (final overtaken in [true, false]) {
+      test('a late refusal clears the record of an unknown person '
+          '(${overtaken ? 'overtaken' : 'after its wait'})', () async {
+        final store = _Kept();
+        final first = Completer<http.Response>();
+        final rig = await _Rig.boot(
+          identityTimeout: wait,
+          firstAnswer: () => first.future,
+          confirmations: store,
+        );
+        await rig.until(() => rig.userChecks == 1);
+        if (overtaken) {
+          rig.user = _noNetwork;
+          await expectLater(rig.runtime.refreshIdentity(), throwsA(anything));
+        } else {
+          await rig.until(
+            () => rig.runtime.phase.value == MotionIdentityPhase.unavailable,
+          );
+        }
+        expect(store.record, isNotNull);
+        first.complete(_refused('session_not_found'));
+        await rig.until(() => store.record == null);
+        rig.expectClosed();
+      });
+    }
+
+    test('a late refusal does not undo a newer confirmation', () async {
+      final store = _Kept();
+      final first = Completer<http.Response>();
+      final rig = await _Rig.boot(
+        identityTimeout: wait,
+        firstAnswer: () => first.future,
+        confirmations: store,
+      );
+      await rig.until(
+        () => rig.runtime.phase.value == MotionIdentityPhase.unavailable,
+      );
+      rig.user = () async => _json(_userJson(_alice));
+      await rig.runtime.refreshIdentity();
+      first.complete(_refused('session_not_found'));
+      await rig.settle();
+      expect(rig.open, isTrue);
+      expect(store.record, isNotNull);
+    });
+  });
 
   test('nothing is asked after dispose', () async {
     final rig = await _Rig.boot(

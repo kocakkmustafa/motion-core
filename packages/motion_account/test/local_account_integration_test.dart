@@ -72,6 +72,16 @@ void main() {
           isFalse,
         );
 
+        // O2-116: the real sign-in service tells a wrong password from a right
+        // one, and the session of the app stays the same.
+        final own = client.auth.currentSession;
+        await expectLater(
+          account.confirmPassword('$password-x'),
+          throwsA(isA<MotionPasswordRefused>()),
+        );
+        await account.confirmPassword(password);
+        expect(identical(client.auth.currentSession, own), isTrue);
+
         await account.deleteCommonAccount();
         expect(account.currentUser, isNull);
       } finally {

@@ -9,6 +9,7 @@ export 'src/motion_account_runtime.dart'
         motionCheckReplacedSession,
         motionReplacedWithoutEvent,
         motionStaysOpen;
+export 'src/motion_last_confirmation.dart' hide LastConfirmationKeeper;
 export 'src/motion_session_restore_order.dart' show MotionSignOutNote;
 export 'src/motion_session_storage.dart';
 export 'src/motion_identity_gate.dart';

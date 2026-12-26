@@ -540,6 +540,13 @@ void main() {
     );
     expect(explanation, findsOneWidget);
     expect(Directionality.of(tester.element(explanation)), TextDirection.rtl);
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'aaaaaaaa',
+    );
     await tester.tap(
       find.text(arabic.text(MotionAccountString.confirmDeleteAccount)),
     );
@@ -732,6 +739,9 @@ class _CatalogAccount implements MotionAccountClient {
   @override
   Future<MotionMembershipStatus> membershipStatus() async =>
       const MotionMembershipStatus(active: false, anyActive: false);
+  @override
+  Future<void> confirmPassword(String password) async {}
+
   @override
   Future<void> deleteCommonAccount({
     Future<void> Function(String userId)? afterRemoteDelete,

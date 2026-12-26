@@ -405,6 +405,16 @@ class MotionAgeAnswerRefused implements Exception {
   const MotionAgeAnswerRefused();
 }
 
+/// The server did not accept the password given to `confirmPassword`.
+class MotionPasswordRefused implements Exception {
+  const MotionPasswordRefused();
+}
+
+/// Signs in with e-mail and password apart from the app's own session and
+/// returns the id of the account the server answered with.
+typedef MotionPasswordProof =
+    Future<String?> Function({required String email, required String password});
+
 /// A thin client around Supabase Auth and the RLS-protected Motion tables.
 ///
 /// Initialize Supabase once in the host app with the same Motion project URL
@@ -422,10 +432,13 @@ class MotionAccountClient {
     this.operationTimeout = const Duration(seconds: 20),
     this.readTimeout = const Duration(seconds: 10),
     this.membershipCache,
+    MotionPasswordProof? passwordProof,
   }) : _supabase = supabase,
+       _passwordProof = passwordProof,
        _deletionReceipt = deletionReceipt;
 
   final SupabaseClient _supabase;
+  final MotionPasswordProof? _passwordProof;
   SupabaseClient get supabase => _supabase;
   final MotionApp app;
   final String emailRedirectTo;
@@ -567,6 +580,62 @@ class MotionAccountClient {
     MotionAccountOperation.signOut,
     (_) => _supabase.auth.signOut(),
   );
+
+  /// Asks the server whether [password] belongs to the signed-in account.
+  ///
+  /// The session of the app stays as it is: the answer comes from a separate
+  /// sign-in whose session is not kept. A wrong password throws
+  /// [MotionPasswordRefused]; no answer, or any other refusal, throws that
+  /// error. The account page calls this before [deleteCommonAccount].
+  Future<void> confirmPassword(String password) async {
+    final user = _requireUser();
+    final email = user.email;
+    if (email == null || email.isEmpty) {
+      throw const AuthException('Email address required');
+    }
+    final deadline = MotionDeadline(operationTimeout);
+    try {
+      final proof = _passwordProof ?? _separateSignIn;
+      final confirmed = await deadline.race(
+        Future.sync(() => proof(email: email, password: password)),
+      );
+      if (confirmed != user.id) throw const MotionPasswordRefused();
+    } on AuthException catch (error) {
+      if (error.code == 'invalid_credentials') {
+        throw const MotionPasswordRefused();
+      }
+      rethrow;
+    } finally {
+      deadline.close();
+    }
+  }
+
+  Future<String?> _separateSignIn({
+    required String email,
+    required String password,
+  }) async {
+    final rest = _supabase.rest.url;
+    final auth = GoTrueClient(
+      url: '${rest.substring(0, rest.length - '/rest/v1'.length)}/auth/v1',
+      headers: Map.of(_supabase.auth.headers),
+      autoRefreshToken: false,
+    );
+    try {
+      final answer = await auth.signInWithPassword(
+        email: email,
+        password: password,
+      );
+      final token = answer.session?.accessToken;
+      // Asks the server to end the session of this check, not the one of the
+      // app. Best effort and not waited for.
+      if (token != null) {
+        auth.admin.signOut(token, scope: SignOutScope.local).ignore();
+      }
+      return answer.user?.id;
+    } finally {
+      auth.dispose();
+    }
+  }
 
   /// Deletes the common identity across all five apps. The host app must
   /// remove its own local journal after this method confirms deletion, and explain
