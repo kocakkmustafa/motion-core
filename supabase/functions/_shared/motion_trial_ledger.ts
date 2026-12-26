@@ -20,6 +20,13 @@ export function motionPlusTrialOffered(
   return env(MOTION_PLUS_TRIAL_OFFER_ENV) === "on";
 }
 
+/**
+ * How long one ledger call may take. A call that has not answered by then
+ * counts as failed, like one that answers with an error; a write that was
+ * stored all the same is met by the repeated one (the first record wins).
+ */
+export const TRIAL_LEDGER_TIMEOUT_MS = 3000;
+
 /** The minimal admin-client surface used here. */
 export interface LedgerTable {
   // deno-lint-ignore no-explicit-any
@@ -29,7 +36,7 @@ export interface LedgerTable {
 /**
  * Records a store-verified Motion+ free-trial purchase for the account. The
  * first record wins (later ones are ignored). Returns false only when the
- * write failed; non-trial or non-Motion+ claims need no record. A test purchase
+ * write failed or did not answer in time; non-trial or non-Motion+ claims need no record. A test purchase
  * (O2-048) leaves none: it must not use up the account's real trial.
  */
 export async function recordMotionPlusTrial(
@@ -51,7 +58,8 @@ export async function recordMotionPlusTrial(
     store: claim.store,
     app_id: claim.originatingAppId,
     original_transaction_id: claim.reference,
-  }, { onConflict: "user_id", ignoreDuplicates: true });
+  }, { onConflict: "user_id", ignoreDuplicates: true })
+    .abortSignal(AbortSignal.timeout(TRIAL_LEDGER_TIMEOUT_MS));
   return !error;
 }
 
@@ -68,7 +76,8 @@ export async function motionPlusTrialWithheld(
     : true;
 }
 
-/** True when the account already used its Motion+ trial; null on error. */
+/** True when the account already used its Motion+ trial; null on error or
+ * when the ledger does not answer in time. */
 export async function motionPlusTrialUsed(
   admin: LedgerTable,
   userId: string,
@@ -76,6 +85,7 @@ export async function motionPlusTrialUsed(
   const { data, error } = await admin.from("motion_trial_ledger")
     .select("user_id")
     .eq("user_id", userId)
+    .abortSignal(AbortSignal.timeout(TRIAL_LEDGER_TIMEOUT_MS))
     .maybeSingle();
   if (error) return null;
   return data !== null;

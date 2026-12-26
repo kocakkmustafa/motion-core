@@ -14,6 +14,8 @@
 //     log line without any data;
 //   * the 200 answers stay exactly as they were.
 import { RATE_SLOT_TIMEOUT_MS } from "../_shared/motion_edge_rate_limit.ts";
+import { INCOMPLETE_VERIFICATION } from "../_shared/motion_membership_ttl.ts";
+import { TRIAL_LEDGER_TIMEOUT_MS } from "../_shared/motion_trial_ledger.ts";
 import { fixtureGoogleServiceAccount, loadHandler } from "./local/support.ts";
 
 const USER_A = "00000000-0000-4000-8000-0000000000a1";
@@ -1250,7 +1252,10 @@ const PRIVATE_VALUES = [
 ];
 const SPILL = `Key (user_id, token)=(${PRIVATE_VALUES.join(", ")})`;
 
-type Fault = (init?: RequestInit) => Response | Promise<Response>;
+type Fault = (
+  init?: RequestInit,
+  url?: URL,
+) => Response | Promise<Response>;
 const databaseError = (status: number, code: string): Fault => () =>
   Response.json({ message: SPILL, details: SPILL, hint: SPILL, code }, {
     status,
@@ -1306,7 +1311,7 @@ async function callWith(
     const step = stepOf(url, init?.method ?? "GET");
     if (step) steps.push(step);
     const answer = step ? answers[step] : undefined;
-    return answer ? await answer(init) : await base(input, init);
+    return answer ? await answer(init, url) : await base(input, init);
   }) as typeof fetch;
   globalThis.setTimeout = ((work: () => void, ms?: number) => {
     waited += ms ?? 0;
@@ -1869,4 +1874,83 @@ Deno.test("O2-047-F: a quota store that does not answer in time counts as failed
     release.resolve();
     await server.shutdown();
   }
+});
+
+Deno.test("P2-23 c: the stamp of a failed retry does not overwrite what was written since the row was read", async () => {
+  const read = "2026-12-20T10:00:00.123456+00:00";
+  const since = "2026-12-26T09:00:00.654321+00:00";
+  // [what another request writes meanwhile, whether the stamp may land]
+  for (
+    const [meanwhile, stamps] of [
+      [null, true],
+      [INCOMPLETE_VERIFICATION, false],
+      [since, false],
+    ] as const
+  ) {
+    reset();
+    const row: Record<string, unknown> = {
+      ...staleTrialRow(),
+      state: "revoked",
+      verified_at: read,
+    };
+    playAnswer = () => {
+      if (meanwhile) row.verified_at = meanwhile;
+      return Response.json({ error: "unavailable" }, { status: 503 });
+    };
+    const seen = await callWith({
+      rowRead: () => Response.json([{ ...row }]),
+      // Like the database: only a row that meets every filter is written.
+      rowWrite: (init, url) => {
+        const met = [...url!.searchParams].every(([column, filter]) =>
+          !filter.startsWith("eq.") || String(row[column]) === filter.slice(3)
+        );
+        if (met) Object.assign(row, JSON.parse(String(init?.body)));
+        return new Response(null, { status: 204 });
+      },
+    }, callCheck);
+    same(seen.status, 200, "a revoked row is no 503");
+    assert(seen.steps.includes("rowWrite"), "the stamp is tried");
+    const age = Date.now() - Date.parse(String(row.verified_at));
+    if (stamps) assert(age >= 0 && age < 30_000, "the quiet row is stamped");
+    else same(row.verified_at, meanwhile, "the newer value stays");
+  }
+});
+
+Deno.test("P2-23 f: a trial ledger that does not answer in time counts as failed", async () => {
+  const later = globalThis.setTimeout;
+  // Silent until the caller gives up; without a limit it answers far too late.
+  const silent: Fault = (init) =>
+    new Promise((resolve, reject) => {
+      // The library repeats a read at once after the limit; fetch refuses it.
+      if (init?.signal?.aborted) return reject(init.signal.reason);
+      const timer = later(
+        () => resolve(Response.json([], { status: 200 })),
+        TRIAL_LEDGER_TIMEOUT_MS + 3000,
+      );
+      init?.signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        reject(init.signal!.reason);
+      });
+    });
+  const timed = async (step: Step, call: () => Promise<Response>) => {
+    reset();
+    playAnswer = playPurchase(TRIAL_LINE);
+    const { tables, answers } = rememberedTables(staleTrialRow());
+    const started = performance.now();
+    const seen = await callWith({ ...answers, [step]: silent }, call);
+    const took = performance.now() - started;
+    assert(took >= TRIAL_LEDGER_TIMEOUT_MS - 50, `${step}: has its time`);
+    assert(took < TRIAL_LEDGER_TIMEOUT_MS + 1500, `${step}: ${took} ms`);
+    same(seen.logged, [], `${step}: no log line`);
+    return { seen, row: tables.row };
+  };
+  const check = await timed("ledgerWrite", callCheck);
+  sameAnswer(check.seen, "check, write");
+  same(check.row?.verified_at, INCOMPLETE_VERIFICATION, "the row stays due");
+  const buy = await timed("ledgerWrite", buyMotionPlusTrial);
+  refusedWith(buy.seen, 503, "verification_write_failed", "purchase, write");
+  same(buy.row?.verified_at, INCOMPLETE_VERIFICATION, "the row stays due");
+  sameAnswer((await timed("ledgerRead", callCheck)).seen, "check, read");
+  const offer = await timed("ledgerRead", callOffer);
+  refusedWith(offer.seen, 503, "server_unavailable", "offer, read");
 });

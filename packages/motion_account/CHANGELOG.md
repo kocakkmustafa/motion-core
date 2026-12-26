@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (O2-116, server functions)
+
+No change in the Dart package, no migration, no new answer. What the shared server does differently for every app that uses it:
+
+- `motion-check-membership`: when the store gives no answer for a revoked purchase, the time of that attempt is written only while the stored row is still the one that was read. What another request has written since then stays.
+- The calls of the trial ledger end after three seconds and then count as failed, as an error did before. The answers for a failed ledger are the known ones: `motion-check-membership` offers no trial, `motion-verify-purchase` answers `503 verification_write_failed` and can be repeated, `motion-offer-eligibility` answers `503 server_unavailable`.
+
 ## Unreleased (O2-116, a deletion whose answer is lost)
 
 Only for hosts that pass a `lastConfirmationStore`; for every other host nothing changes. No signature changes.

@@ -28,20 +28,25 @@ function ledger(options: { fail?: boolean; row?: boolean } = {}) {
       return {
         upsert(values: Record<string, unknown>, upsertOptions: unknown) {
           writes.push({ values, options: upsertOptions });
-          return Promise.resolve({
-            error: options.fail ? { message: "db" } : null,
-          });
+          return {
+            abortSignal: () =>
+              Promise.resolve({
+                error: options.fail ? { message: "db" } : null,
+              }),
+          };
         },
         select() {
           return {
             eq: () => ({
-              maybeSingle: () =>
-                Promise.resolve(
-                  options.fail ? { data: null, error: { message: "db" } } : {
-                    data: options.row ? { user_id: userId } : null,
-                    error: null,
-                  },
-                ),
+              abortSignal: () => ({
+                maybeSingle: () =>
+                  Promise.resolve(
+                    options.fail ? { data: null, error: { message: "db" } } : {
+                      data: options.row ? { user_id: userId } : null,
+                      error: null,
+                    },
+                  ),
+              }),
             }),
           };
         },

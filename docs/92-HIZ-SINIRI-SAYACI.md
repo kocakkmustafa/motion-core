@@ -5,27 +5,27 @@
 ## 1. Olay nedir
 Kod: `supabase/functions/_shared/motion_edge_rate_limit.ts`, işlev `rateLimitRefusal` (satır 77).
 - Sınırlayıcı çağrısı `admin.rpc("motion_edge_rate_slot", ...)` (satır 84-89). Çağrının süre sınırı 3 saniyedir (`RATE_SLOT_TIMEOUT_MS`, satır 61): o sürede tamamlanmayan yanıt da hata sayılır. Hata dönerse `seconds` boş kalır (satır 90); çağrı istisna fırlatırsa yine boş kalır (satır 91-93).
-- Satır yazılır (satır 94-105) şu durumlarda: `seconds` bir sayı değilse, tam sayı değilse ya da 0'dan küçükse. Yani RPC hatası, ağ hatası, süre aşımı ve geçersiz yanıt aynı sayılır. Testler: `supabase/functions/tests/store_rate_limit_test.ts:544` (null, metin, kesirli, negatif, nesne, boolean, ağ hatası) ve aynı dosyada adı `O2-047-F: a quota store that does not answer in time` ile başlayan test (süre aşımı).
+- Satır yazılır (satır 94-105) şu durumlarda: `seconds` bir sayı değilse, tam sayı değilse ya da 0'dan küçükse. Yani RPC hatası, ağ hatası, süre aşımı ve geçersiz yanıt aynı sayılır. Testler: `supabase/functions/tests/store_rate_limit_test.ts:556` (null, metin, kesirli, negatif, nesne, boolean, ağ hatası) ve aynı dosyada adı `O2-047-F: a quota store that does not answer in time` ile başlayan test (süre aşımı).
 - Satır: `console.error(JSON.stringify({event: "motion_rate_limit_unavailable", endpoint: rate.endpoint}))` (satır 99-102). Yalnız iki alan: `event` ve `endpoint`.
-- `endpoint` sabit bir sabittir: `RateLimit.endpoint` değerleri satır 27, 32, 45, 50'daki dört `export const` içinde, beşincisi `_shared/motion_ostinato_progress.ts` içinde (`OSTINATO_PROGRESS_RATE`) yazılıdır. Satıra kullanıcı kimliği, IP, belirteç ya da istek gövdesi girmez (satır 97-98 yorumu aynı şeyi söyler; test: `store_rate_limit_test.ts:336-337` satırın tam metnini sabitler).
+- `endpoint` sabit bir sabittir: `RateLimit.endpoint` değerleri satır 27, 32, 45, 50'daki dört `export const` içinde, beşincisi `_shared/motion_ostinato_progress.ts` içinde (`OSTINATO_PROGRESS_RATE`) yazılıdır. Satıra kullanıcı kimliği, IP, belirteç ya da istek gövdesi girmez (satır 97-98 yorumu aynı şeyi söyler; test: `store_rate_limit_test.ts:348-349` satırın tam metnini sabitler).
 - Çağıran ne yapar: işlev `null` döner (satır 105); çağıran `if (refused) return refused;` ile devam eder, istek sürer. Bu, kodda kayıtlı karardır (satır 70-75 yorumu: "fail-open", ödeme yapan müşteri kilitlenmesin).
 - Sınır aşıldığında (`seconds > 0`) yazılan satır bu değildir; o durum 429 `rate_limited` yanıtıdır (satır 108-111) ve bu sayaca girmez.
 
 ## 2. Sınırlayıcıyı kullanan uçlar
-Beş uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı çağırır; yani satır yalnız doğrulanmış istekte yazılır. Beklenen karar: sınırlayıcı yokken istek devam eder; hiçbir uçta sınırlayıcı yüzünden reddedilmez (aynı veritabanı arızası sonraki adımda yine 503 verebilir, örnek `motion-check-membership/index.ts:105`).
+Beş uç vardır. Hepsi önce belirteci doğrular, sonra sınırlayıcıyı çağırır; yani satır yalnız doğrulanmış istekte yazılır. Beklenen karar: sınırlayıcı yokken istek devam eder; hiçbir uçta sınırlayıcı yüzünden reddedilmez (aynı veritabanı arızası sonraki adımda yine 503 verebilir, örnek `motion-check-membership/index.ts:119`).
 
 | Uç (günlükteki `endpoint`) | Fonksiyon | Çağrı yeri | Sınırlayıcı yokken | Sabitleyen test |
 |---|---|---|---|---|
-| `check-membership` | `motion-check-membership` | `index.ts:87-92` | devam eder | `store_rate_limit_test.ts:499`, `:544` |
-| `verify-purchase` | `motion-verify-purchase` | `index.ts:86-91` | devam eder | `store_rate_limit_test.ts:526` |
-| `offer-eligibility` | `motion-offer-eligibility` | `_shared/motion_offer_eligibility.ts:72-73` (bağlantı: `motion-offer-eligibility/index.ts:35-40`) | devam eder | `store_rate_limit_test.ts:1017` |
-| `delete-account` | `motion-delete-account` | `index.ts:72-77` | devam eder | `store_rate_limit_test.ts:1017` |
+| `check-membership` | `motion-check-membership` | `index.ts:92-97` | devam eder | `store_rate_limit_test.ts:511`, `:556` |
+| `verify-purchase` | `motion-verify-purchase` | `index.ts:131-136` | devam eder | `store_rate_limit_test.ts:538` |
+| `offer-eligibility` | `motion-offer-eligibility` | `_shared/motion_offer_eligibility.ts:72-73` (bağlantı: `motion-offer-eligibility/index.ts:40-44`) | devam eder | `store_rate_limit_test.ts:1029` |
+| `delete-account` | `motion-delete-account` | `index.ts:73-78` | devam eder | `store_rate_limit_test.ts:1029` |
 | `ostinato-progress` | `motion-ostinato-progress` | `index.ts`, `handle` içinde, gövde okunmadan önce | devam eder | `ostinato_progress_test.ts`, test 24 |
 
 Kodda kayıtlı gerekçe tektir (`_shared/motion_edge_rate_limit.ts:70-75` yorumu): uçlar zaten aynı veritabanına bağlıdır ve bozuk bir sınırlayıcı ödeme yapan müşteriyi kilitlememelidir. Beş uç aynı işlevi kullandığı için davranış beşinde de aynıdır. `ostinato-progress` için (O2-083, henüz yayında değil; 10 dakikada 60, tahmin) ek dayanak: hesap başına kayıt sınırları sayaca bağlı değildir. Yanıtları `docs/sync/O2-082-D-progress-table-and-service.md` bölüm 3'tedir; aşağıdaki O2-047 tablosu yalnız ilk dört ucu anlatır. Hesap silme yolunun kesilmemesi için ayrı bir gerekçe kodda yazılı değildir.
 
 ### Depo arızasında bugünkü yanıtlar (O2-047)
-Sınırlayıcı tek başına bozulursa dört uç da normal yanıtını verir. Sonraki adımların bugünkü yanıtları tablodadır. "Hata" üç biçimdir: hata yanıtı, 503, bağlantı kurulamaması; sınırlayıcının hiç yanıt vermemesi de denenir (3 saniye sonra hata sayılır, istek sürer; O2-047-F), öbür adımlarda yanıt vermeyen çağrı denenmedi. Sabitleyen testler: `store_rate_limit_test.ts` içindeki `O2-047` testleri. Gerçek veritabanında yalnız kotanın eşzamanlı isteklerde tutması, kota işlevinin hata vermesi (`tests/local/store_rate_limit_local_test.ts`) ve reddedilen deneme kaydı (`tests/local/membership_rows_local_test.ts`) denenir.
+Sınırlayıcı tek başına bozulursa dört uç da normal yanıtını verir. Sonraki adımların bugünkü yanıtları tablodadır. "Hata" üç biçimdir: hata yanıtı, 503, bağlantı kurulamaması; sınırlayıcının hiç yanıt vermemesi de denenir (3 saniye sonra hata sayılır, istek sürer; O2-047-F); deneme defterinin yanıt vermemesi de denenir (yazma ve okuma ayrı ayrı en çok 3 saniye bekler, `TRIAL_LEDGER_TIMEOUT_MS`, sonra hata sayılır; P2-23 f). Öbür adımlarda yanıt vermeyen çağrı denenmedi. Sabitleyen testler: `store_rate_limit_test.ts` içindeki `O2-047` testleri. Gerçek veritabanında yalnız kotanın eşzamanlı isteklerde tutması, kota işlevinin hata vermesi (`tests/local/store_rate_limit_local_test.ts`) ve reddedilen deneme kaydı (`tests/local/membership_rows_local_test.ts`) denenir.
 
 | Uç | Kota (10 dk) | Yalnız sınırlayıcı bozuk | Bütün tablo ve RPC çağrıları hata veriyor, Auth ayakta | Auth hata veriyor | Mağaza hata veriyor |
 |---|---|---|---|---|---|
@@ -34,13 +34,13 @@ Sınırlayıcı tek başına bozulursa dört uç da normal yanıtını verir. So
 | `offer-eligibility` | 30 | normal yanıt | deneme teklifi kapalıyken (O2-051) defter okunmaz: 200 imzalı ret (imza anahtarı yoksa 503 `store_not_configured`); açıkken 503 `server_unavailable`, imza yok | 401 `unauthorized` | mağazaya sormaz |
 | `delete-account` | 5 | normal yanıt | silme sürer (silmeyi Auth yapar) | 401 `unauthorized`; silme adımında hata: 500 `deletion_failed`, makbuz yok, deneme kotadan düşer | mağazaya sormaz |
 
-Auth da aynı Postgres'i kullanır: veritabanının kendisi tümden durursa beklenen, Auth sütunundaki yanıtlardır (çıkarım, denenmedi). 503 ya da bağlantı hatasında veritabanı istemcisi okumayı 1, 2 ve 4 saniye sonra yineler; yanıt yaklaşık 7 saniye gecikir.
+Auth da aynı Postgres'i kullanır: veritabanının kendisi tümden durursa beklenen, Auth sütunundaki yanıtlardır (çıkarım, denenmedi). 503 ya da bağlantı hatasında veritabanı istemcisi okumayı 1, 2 ve 4 saniye sonra yineler; yanıt yaklaşık 7 saniye gecikir. Deneme defterinin okuması yinelemelerle birlikte 3 saniyede biter.
 
 Hata yanıtları yalnız sabit `error` kodunu taşır; kimlik, e-posta, belirteç, satın alma belirteci ve ayar adı ne yanıta ne günlüğe girer. Mağaza inceleme hesabı izni dışında `active` yalnız mağazanın doğruladığı ya da taze satırdan gelir; `anyActive`, mağazaya sorulamayan başka bir satırın son kayıtlı durumunu da sayar (bilinçli). Deneme defteri okunamazsa ya da mağazanın bildirdiği deneme deftere yazılamazsa `check-membership` yanıtı sürer, `motionPlusTrialAvailable` `false` olur. Deneme kaydı üyelik satırından önce yazılır; yazılamazsa satır "eksik doğrulandı" işaretiyle saklanır (`verified_at` = 1970-01-01, `INCOMPLETE_VERIFICATION`). İşaretli satır, mağazanın kesin yanıtı eksiksiz yazılana kadar yeniden sorulur ve o sürede deneme sunulmaz; tekrarlanan ve eşzamanlı istek de aynı alanı aynı değerle döner. Mağaza o anda yanıt vermezse tablodaki 503 geçerlidir (O2-047-F).
 
 Kapsam dışı: iki uç (`motion-observe`, `motion-parental-consent`) bu işlevi çağırmaz ve bu satırı yazmaz; sınırları kendi veritabanı çağrılarındadır ve o çağrı hata verdiğinde istek sürmez.
 - `motion-observe` kimliksizdir: `motion-observe/index.ts` (`motion_observation_failed`) ve `_shared/motion_observation.ts` (`observationResponse`) (yanıt 503, gözlem kaydedilmez, ayrı bir `motion_observation_failed` satırı yazılır).
-- `motion-parental-consent` içinde belirteç isteyen "request" eylemi (`handleRequest`, satır 270; belirteç denetimi 276-296): günlük e-posta sınırı çağrısı hata verirse yanıt 503'tür (`motion-parental-consent/index.ts:376-379`). Aynı ucun öbür eylemleri bu belgenin konusu değildir.
+- `motion-parental-consent` içinde belirteç isteyen "request" eylemi (`handleRequest`; önce belirteç denetlenir): günlük e-posta sınırı çağrısı (`motion_consent_mail_slot`) hata verirse yanıt 503'tür. Aynı ucun öbür eylemleri bu belgenin konusu değildir.
 
 Bu belge o iki ucu saymaz.
 
