@@ -431,8 +431,9 @@ package default stays `parentalConsentRequired`.
 
 Under-13 parental consent (0.9.0, opt-in, default off): a host may pass
 `underThirteenConsentEnabled: true` and `onUnderThirteen` to `MotionAccountPage`
-(an under-13 result then calls `onUnderThirteen`, never `onAgeBlocked`; no
-request, no account) and `underThirteenConsent: true` to
+(an under-13 result of a guest then calls `onUnderThirteen`, not `onAgeBlocked`;
+no request, no account; a signed-in account is blocked and `onAgeBlocked` is
+called) and `underThirteenConsent: true` to
 `MotionAgePolicy.bandFor`, `MotionAgeStatus.bandOn/restrictedOn` and
 `purchaseRestrictedOn/storeDecidesPurchaseOn` (new band
 `MotionAgeBand.underThirteenConsentRequired`; new

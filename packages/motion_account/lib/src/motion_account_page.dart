@@ -95,9 +95,10 @@ class MotionAccountPage extends StatefulWidget {
   final VoidCallback? onAgeBlocked;
 
   /// Opt-in (default false = today's permanent under-13 block). When true an
-  /// under-13 result calls [onUnderThirteen] instead of [onAgeBlocked]; the
-  /// page sends no request and creates no account, and the host runs the
-  /// parent-approval flow (device wait token) before any account exists.
+  /// under-13 result of a guest calls [onUnderThirteen] instead of
+  /// [onAgeBlocked]; the page sends no request and creates no account, and the
+  /// host runs the parent-approval flow (device wait token) before any account
+  /// exists. A signed-in account is blocked and [onAgeBlocked] is called.
   /// With [onUnderThirteen] set, the texts of a block say that an account under
   /// 13 needs a parent's approval instead of "13 and older".
   final bool underThirteenConsentEnabled;
