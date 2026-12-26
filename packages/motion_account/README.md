@@ -40,7 +40,11 @@ with a Session renewed meanwhile, and the Gate leaves the screen open. The SDK
 goes on renewing the Session; an unanswered check is repeated every 30 seconds
 and on app resume. A refusal closes the account when it arrives, also after the
 wait has ended. A person who was not confirmed in this run (a start without a
-network) is not opened. The membership grace period is not affected.
+network) is not opened, unless the host passes a `lastConfirmationStore` to
+`initialize`: then the person the server confirmed on this device less than
+seven days ago (`motionOfflineStartLimit`) starts as confirmed, with the same
+repeated checks. The host keeps that record outside device backups. The
+membership grace period is not affected.
 
 Hosts query the live bool when the proof listenable notifies and at admission
 boundaries. A same-UUID accepted Session notifies even if userId and phase did not
@@ -173,6 +177,12 @@ The default membership page belongs to its opening Session: replacing it retires
 retained sale actions and held store acknowledgements. Reopen the page after
 verified identity retry, including when credential refresh replaces the Session.
 Auth-stream replay of an unchanged opening Session keeps the page usable.
+
+The account deletion dialog asks for the password. `confirmPassword` checks it
+with a separate sign-in, so the Session of the app stays the same; a wrong
+password or no answer sends no deletion. The page then asks the server to end that
+sign-in, without waiting for it. A session renewed in the meantime sends no deletion either; the page
+then says that the request failed.
 
 The account deletion dialog captures its account client, Session, UUID and local
 cleanup callback when opened. Confirmation dispatches only while that page and
@@ -333,6 +343,7 @@ stages race the same expiry, so per-stage timeouts never reset the total.
 | reconciliation pass | 10 s per receipt read, 20 s per pass | the pass throws (inconclusive), single-flight is released and the retry timer runs; a stalled receipt is never `false` |
 | `continueAsGuest` | 20 s | `MotionOperationUnknown(continueAsGuest)`; no guest success is fabricated. A retry completes locally (the SDK already dropped the token) |
 | sign-up, sign-in, reset, resend, password update, sign-out | 20 s | `MotionOperationUnknown(operation)` |
+| `confirmPassword` | 20 s | `TimeoutException`; no deletion is sent |
 | `saveDisplayName` | 20 s | `MotionOperationUnknown(saveProfile)` |
 | `deleteCommonAccount` | 20 s + one 10 s receipt read | positive receipt for the captured UUID continues as a confirmed deletion; otherwise `MotionOperationUnknown(deleteAccount)` and every local file is kept |
 | `loadProfile`, `membershipStatus`, receipt read | 10 s | `TimeoutException`; unknown membership never grants access |

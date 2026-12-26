@@ -50,6 +50,13 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.byType(AlertDialog), findsOneWidget);
+        await tester.enterText(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(TextField),
+          ),
+          'aaaaaaaa',
+        );
         await tester.tap(
           find.descendant(
             of: find.byType(AlertDialog),
@@ -240,6 +247,13 @@ void main() {
       expect(find.text('Privacy policy'), findsOneWidget);
       await tester.tap(find.text('Delete Yula Lab account'));
       await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        'aaaaaaaa',
+      );
       await tester.tap(find.text('Delete account'));
       await tester.pumpAndSettle();
       expect(clearedUser, 'user-a');
@@ -270,6 +284,13 @@ void main() {
     await tester.ensureVisible(find.text('Delete Yula Lab account'));
     await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'aaaaaaaa',
+    );
     await tester.tap(find.text('Delete account'));
     await tester.pumpAndSettle();
     expect(account.deleted, isFalse);
@@ -299,6 +320,13 @@ void main() {
     await tester.ensureVisible(find.text('Delete Yula Lab account'));
     await tester.tap(find.text('Delete Yula Lab account'));
     await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'aaaaaaaa',
+    );
     await tester.tap(find.text('Delete account'));
     await tester.pumpAndSettle();
     expect(account.deleted, isTrue);
@@ -399,6 +427,13 @@ void main() {
     await tester.pumpAndSettle();
     account.switchTo('user-b');
     await tester.pump();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(TextField),
+      ),
+      'aaaaaaaa',
+    );
     await tester.tap(find.text('Delete account'));
     await tester.pumpAndSettle();
     expect(account.deleteCalls, 0);
@@ -571,6 +606,13 @@ void main() {
       final account = _SignedInAccount();
       var calls = 0;
       await openDialog(tester, account: account, inDialog: () => calls++);
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(TextField),
+        ),
+        'aaaaaaaa',
+      );
       await tester.tap(find.text('Delete account'));
       await tester.pumpAndSettle();
       expect(account.deleted, isTrue);
@@ -655,6 +697,9 @@ class _SignedInAccount extends _SignedOutAccount {
   }
 
   @override
+  Future<void> confirmPassword(String password) async {}
+
+  @override
   Future<void> deleteCommonAccount({
     Future<void> Function(String userId)? afterRemoteDelete,
   }) async {
@@ -681,6 +726,9 @@ class _SwitchableAccount extends _SignedOutAccount {
   final _firstProfile = Completer<Map<String, dynamic>?>();
   String _id = 'user-a';
   int deleteCalls = 0;
+
+  @override
+  Future<void> confirmPassword(String password) async {}
 
   @override
   Future<void> deleteCommonAccount({

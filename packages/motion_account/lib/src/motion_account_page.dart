@@ -11,6 +11,7 @@ import 'motion_account_client.dart';
 import 'motion_account_deadline.dart';
 import 'motion_account_localizations.dart';
 import 'motion_age_policy.dart';
+import 'motion_delete_dialog.dart';
 import 'motion_email.dart';
 import 'motion_legal_pages.dart';
 import 'motion_membership_page.dart';
@@ -145,6 +146,9 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
   bool _profileSaveBusy = false;
   int _profileSaveGeneration = 0;
   MotionAccountString? _message;
+
+  /// The deletion was not sent: the server refused the password.
+  bool _passwordRefused = false;
   String? _lastUserId;
   int _profileRequestGeneration = 0;
   // Same-owner refreshes must retain local intent, including a saved draft.
@@ -208,6 +212,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
           // An unacknowledged unknown outcome keeps its explanation visible
           // across same-owner events such as token refresh.
           if (_unresolved == null) _message = null;
+          _passwordRefused = false;
           if (accountChanged || state.event == AuthChangeEvent.userUpdated) {
             _refreshMembership();
           }
@@ -629,6 +634,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
     setState(() {
       _busy = true;
       _message = null;
+      _passwordRefused = false;
     });
     try {
       await action();
@@ -654,6 +660,13 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
       });
     } catch (error) {
       if (!mounted) return;
+      if (error is MotionPasswordRefused) {
+        // Told to the person who was asked, not to whoever came after.
+        if (widget.account.currentUser?.id == owner) {
+          setState(() => _passwordRefused = true);
+        }
+        return;
+      }
       if (error is AuthException && error.code == 'weak_password') {
         setState(() => _message = MotionAccountString.weakPassword);
         return;
@@ -717,6 +730,7 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
     setState(() {
       _profileSaveBusy = true;
       _message = null;
+      _passwordRefused = false;
     });
     try {
       await widget.account.saveDisplayName(displayName);
@@ -816,56 +830,46 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
     if (clear == null || userId == null) return;
     // Captured now: the dialog can outlive this page (retained route).
     final manageSubscription = widget.onManageSubscriptionInDeleteDialog;
-    final confirmed = await showDialog<bool>(
+    bool sameAccount() =>
+        mounted &&
+        identical(widget.account.supabase, account.supabase) &&
+        identical(account.supabase.auth.currentSession, initiatingSession) &&
+        account.currentUser?.id == userId;
+    final choice = await showDialog<MotionDeleteChoice>(
       context: context,
-      builder: (dialogContext) {
-        final strings = MotionAccountLocalizations.of(dialogContext);
-        return AlertDialog(
-          // The whole deletion text must stay reachable at large text or on a
-          // small screen. A dialog that fits looks the same as without it.
-          scrollable: true,
-          title: Text(strings.text(MotionAccountString.deleteMotionAccount)),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(strings.text(MotionAccountString.deleteExplanation)),
-              const SizedBox(height: 12),
-              Text(strings.text(MotionAccountString.deleteOtherDevices)),
-              if (manageSubscription != null)
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: TextButton(
-                    onPressed: manageSubscription,
-                    child: Text(
-                      strings.text(MotionAccountString.manageStoreSubscription),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: Text(strings.text(MotionAccountString.cancel)),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: Text(
-                strings.text(MotionAccountString.confirmDeleteAccount),
-              ),
-            ),
-          ],
-        );
-      },
+      builder: (_) =>
+          MotionDeleteAccountDialog(onManageSubscription: manageSubscription),
     );
-    if (confirmed != true ||
-        !mounted ||
-        !identical(widget.account.supabase, account.supabase) ||
-        !identical(account.supabase.auth.currentSession, initiatingSession) ||
-        account.currentUser?.id != userId)
+    if (choice == null) return;
+    // The same person with a renewed session: nothing is sent, and the page
+    // must not look as if the account were gone.
+    bool samePerson() =>
+        mounted &&
+        identical(widget.account.supabase, account.supabase) &&
+        account.currentUser?.id == userId;
+    if (!sameAccount()) {
+      if (samePerson()) {
+        setState(() => _message = MotionAccountString.requestFailed);
+      }
       return;
-    await _run(() => account.deleteCommonAccount(afterRemoteDelete: clear));
+    }
+    switch (choice) {
+      case MotionDeleteForgotPassword():
+        await _run(
+          () => account.sendPasswordReset(account.currentUser?.email ?? ''),
+          success: MotionAccountString.passwordResetEmail,
+        );
+      case MotionDeleteConfirmed(:final password):
+        await _run(() async {
+          await account.confirmPassword(password);
+          // The answer took time: only the account that was asked goes.
+          if (!sameAccount()) {
+            if (samePerson()) throw StateError('Session replaced');
+            return;
+          }
+          await account.deleteCommonAccount(afterRemoteDelete: clear);
+        });
+    }
   }
 
   @override
@@ -887,6 +891,17 @@ class _MotionAccountPageState extends State<MotionAccountPage> {
                     child: Text(_text(MotionAccountString.acknowledgeUnknown)),
                   ),
                 ),
+              const SizedBox(height: 16),
+            ],
+            if (_passwordRefused && user != null) ...[
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  motionDeletePasswordWrong(
+                    MotionAccountLocalizations.of(context).locale,
+                  ),
+                ),
+              ),
               const SizedBox(height: 16),
             ],
             if (_isBusy) const LinearProgressIndicator(),
