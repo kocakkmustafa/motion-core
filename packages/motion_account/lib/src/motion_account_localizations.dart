@@ -123,6 +123,11 @@ enum MotionAccountString {
   consentDecided,
   answerLater,
   ageAnswerKept,
+
+  // Appended (O2-057, parent path): shown instead of [ageBlocked] and
+  // [ageBlockedAccount] by a host that offers the parent path.
+  ageBlockedParentPath,
+  ageBlockedAccountParentPath,
 }
 
 /// Fourteen-locale account copy. Existing hosts may keep their locale resolver;
@@ -2315,5 +2320,41 @@ const _messages = <MotionAccountString, _Translations>{
     hi: "इस डिवाइस पर पहले ही 13 वर्ष से कम उम्र बताई जा चुकी है, इसलिए यहाँ कोई दूसरी उम्र स्वीकार नहीं की जाती। अगर आप कोई और हैं, तो support@yulalab.com पर लिखें।",
     zhHans:
         "此设备上已填写过未满 13 岁的年龄，因此这里不接受其他年龄。如果你是其他人，请写信至 support@yulalab.com。",
+  ),
+  MotionAccountString.ageBlockedParentPath: _Translations(
+    tr: "Üzgünüz, burada Yula Lab hesabı oluşturamazsın. 13 yaşından küçükler için hesap, ebeveyn ya da vasi onayı ister.",
+    en: "Sorry, you can't create a Yula Lab account here. Under 13 an account needs the approval of a parent or guardian.",
+    es419:
+        "Lo sentimos, no puedes crear una cuenta de Yula Lab aquí. Si tienes menos de 13 años, la cuenta necesita la aprobación de tu madre, padre o tutor.",
+    ptBR:
+        "Desculpe, você não pode criar uma conta Yula Lab aqui. Para menores de 13 anos, uma conta precisa da aprovação de um responsável.",
+    de: "Leider kannst du hier kein Yula Lab-Konto erstellen. Unter 13 Jahren braucht ein Konto die Zustimmung eines Elternteils oder einer erziehungsberechtigten Person.",
+    fr: "Désolé, tu ne peux pas créer de compte Yula Lab ici. Avant 13 ans, un compte nécessite l’accord d’un parent ou d’un tuteur.",
+    ja: "申し訳ありませんが、ここではYula Labアカウントを作成できません。13歳未満の場合、アカウントには保護者の承認が必要です。",
+    ar: "عذرًا، لا يمكنك إنشاء حساب Yula Lab هنا. دون سن 13 عامًا، يتطلب الحساب موافقة وليّ الأمر أو الوصي.",
+    it: "Ci dispiace, qui non puoi creare un account Yula Lab. Sotto i 13 anni per un account serve l'approvazione di un genitore o tutore.",
+    ko: "죄송합니다. 여기에서는 Yula Lab 계정을 만들 수 없습니다. 만 13세 미만이면 계정에 보호자의 승인이 필요합니다.",
+    id: "Maaf, kamu tidak dapat membuat akun Yula Lab di sini. Di bawah 13 tahun, akun memerlukan persetujuan orang tua atau wali.",
+    pl: "Niestety nie możesz tu założyć konta Yula Lab. Jeśli masz mniej niż 13 lat, konto wymaga zgody rodzica lub opiekuna.",
+    hi: "क्षमा करें, आप यहाँ Yula Lab खाता नहीं बना सकते। 13 वर्ष से कम उम्र में खाते के लिए माता-पिता या अभिभावक की स्वीकृति चाहिए।",
+    zhHans: "抱歉，你无法在此创建 Yula Lab 账户。未满 13 岁时，账户需要家长或监护人批准。",
+  ),
+  MotionAccountString.ageBlockedAccountParentPath: _Translations(
+    tr: "13 yaşından küçükler için Yula Lab hesabı, ebeveyn ya da vasi onayı ister. Bu hesap sınırlı kalır; bu cihazdaki pratik çalışmaya devam eder. Hesabı hesap sayfasından silebilirsin.",
+    en: "Under 13 a Yula Lab account needs the approval of a parent or guardian. This account stays limited; practice on this device keeps working. You can delete the account on the account page.",
+    es419:
+        "Si tienes menos de 13 años, una cuenta de Yula Lab necesita la aprobación de tu madre, padre o tutor. Esta cuenta seguirá limitada; la práctica en este dispositivo sigue funcionando. Puedes eliminar la cuenta en la página de la cuenta.",
+    ptBR:
+        "Para menores de 13 anos, uma conta Yula Lab precisa da aprovação de um responsável. Esta conta continua limitada; a prática neste dispositivo continua funcionando. Você pode excluir a conta na página da conta.",
+    de: "Unter 13 Jahren braucht ein Yula Lab-Konto die Zustimmung eines Elternteils oder einer erziehungsberechtigten Person. Dieses Konto bleibt eingeschränkt; das Üben auf diesem Gerät funktioniert weiter. Du kannst das Konto auf der Kontoseite löschen.",
+    fr: "Avant 13 ans, un compte Yula Lab nécessite l’accord d’un parent ou d’un tuteur. Ce compte reste limité ; l’entraînement sur cet appareil continue de fonctionner. Tu peux supprimer le compte sur la page du compte.",
+    ja: "13歳未満の場合、Yula Labアカウントには保護者の承認が必要です。このアカウントは制限されたままですが、この端末での練習は続けられます。アカウントはアカウントページで削除できます。",
+    ar: "دون سن 13 عامًا، يتطلب حساب Yula Lab موافقة وليّ الأمر أو الوصي. يبقى هذا الحساب محدودًا، ويظل التمرين على هذا الجهاز متاحًا. يمكنك حذف الحساب من صفحة الحساب.",
+    it: "Sotto i 13 anni per un account Yula Lab serve l'approvazione di un genitore o tutore. Questo account resta limitato; gli esercizi su questo dispositivo continuano a funzionare. Puoi eliminare l'account nella pagina dell'account.",
+    ko: "만 13세 미만이면 Yula Lab 계정에 보호자의 승인이 필요합니다. 이 계정은 계속 제한되지만, 이 기기에서의 연습은 계속 이용할 수 있습니다. 계정은 계정 페이지에서 삭제할 수 있습니다.",
+    id: "Di bawah 13 tahun, akun Yula Lab memerlukan persetujuan orang tua atau wali. Akun ini tetap dibatasi; latihan di perangkat ini tetap berjalan. Kamu dapat menghapus akun di halaman akun.",
+    pl: "Jeśli masz mniej niż 13 lat, konto Yula Lab wymaga zgody rodzica lub opiekuna. To konto pozostaje ograniczone; ćwiczenia na tym urządzeniu nadal działają. Konto możesz usunąć na stronie konta.",
+    hi: "13 वर्ष से कम उम्र में Yula Lab खाते के लिए माता-पिता या अभिभावक की स्वीकृति चाहिए। यह खाता सीमित रहेगा; इस डिवाइस पर अभ्यास चलता रहेगा। आप खाता पेज पर खाता हटा सकते हैं।",
+    zhHans: "未满 13 岁时，Yula Lab 账户需要家长或监护人批准。此账户将继续受限；此设备上的练习不受影响。你可以在账户页面删除账户。",
   ),
 };
