@@ -10,6 +10,8 @@ const _accountNamed = <MotionAccountString>[
   MotionAccountString.deletionUnknown,
   MotionAccountString.ageBlocked,
   MotionAccountString.ageUndeclared,
+  MotionAccountString.ageBlockedParentPath,
+  MotionAccountString.ageBlockedAccountParentPath,
 ];
 
 void main() {
