@@ -12,9 +12,9 @@ Depoda **down-migration yoktur** ve olmayacaktır. Bu belge geri almanın nasıl
 5. Geriye uyum kapısı (OST-CORE-004) ayrıca geçerlidir: yeni migration kaba kuraldan geçmiyorsa Orchestration kararı + tabanı taşıyan ayrı PR gerekir. İleri-düzeltme migration'ı da bu yolu izler.
 
 ## Canlıya uygulama: sıra ve kim
-- **Kim:** canlı Supabase'e migration'ı yalnız **H1 / Motion yönü** uygular (OST-CORE-002 sırası). PR'lar, CI ve bu depodaki hiçbir iş canlıya gitmez; bir uygulama oturumu ya da Sonnet uygulayıcı canlıya migration uygulamaz.
-- **Sıra:** önce yerel koşu (`docs/80-YEREL-SUPABASE.md`: `run_local_suite.sh all`), PR CI yeşil, main'e birleşme; sonra H1 migration'ı canlıya uygular; **ardından** ona dayanan uç işlevi dağıtır (örnek: `20261204120000_motion_consent_device_caps_v2.sql` önce, edge sonra). Edge önce giderse eksik işlevden 503 döner.
-- **Bozuk migration canlıdayken:** geri sarma yok; dur, ileri-düzeltme migration'ını yaz, aynı yoldan (yerel → CI → main → H1) uygula. Acil kapatma gerekiyorsa uç işlevi önce kapatılır (migration'a dokunmadan).
+- **Kim:** oturum hazırlar, kuru koşuyu yapar, komutu başlatır ve geri okur; **kurucu bu adım için tarihli sözünü verir ve `UPDATE` sözcüğünü klavyeden kendisi yazar**. Araç: `tools/live_update/live_update.py` (`docs/96-CANLI-GUNCELLEME.md`). PR'lar, CI ve bu depodaki hiçbir iş kendiliğinden canlıya gitmez.
+- **Sıra:** önce yerel koşu (`docs/80-YEREL-SUPABASE.md`: `run_local_suite.sh all`), PR CI yeşil, main'e birleşme; sonra migration canlıya uygulanır; **ardından** ona dayanan uç işlevi dağıtılır (örnek: `20261204120000_motion_consent_device_caps_v2.sql` önce, edge sonra). Edge önce giderse eksik işlevden 503 döner.
+- **Bozuk migration canlıdayken:** geri sarma yok; dur, ileri-düzeltme migration'ını yaz, aynı yoldan (yerel → CI → main → kurucunun sözü) uygula. Acil durumda uç işlevi önce devreden çıkarılır (migration'a dokunmadan): anahtarı (ayarı) olan işlevde kurucu ayarı kaldırır, olmayanda önceki kaynak yeniden konur (`docs/90`, bölüm 2).
 - Para, fiyat ya da canlıda geri dönüşsüz veri silme gerektiren düzeltme kurucu sözü ister (Anayasa §3).
 
 ## Geri dönüş notu şablonu

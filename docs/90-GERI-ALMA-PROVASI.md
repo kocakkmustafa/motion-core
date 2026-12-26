@@ -1,16 +1,18 @@
 # Geri Alma Provası: Supabase ve Mağaza (OST-025)
 
-**Statü:** şablon · süreler ölçülmedi · maliyet 0 USD · yalnız Motion yönü ve yerel yığın; mağaza adımları H1/kurucu işidir.
+**Statü:** 2026-12-26'da güncellendi · süreler ölçülmedi · maliyet 0 USD · ilk gerçek ölçüm deneme projesinde yapılır (`docs/93-DENEME-PROJESI-KURULUMU.md`); mağaza adımları kurucunundur. Olay anında izlenecek sayfa uygulama deposundadır: `docs/operations/INCIDENT-RUNBOOK.md`.
 
 ## 1. Supabase: geri alma = ileri düzeltme
-Migration'ın geri alması yoktur; yeni ileri-düzeltme migration'ı yazılır. İlke, sıra ve her migration'ın notu: `docs/88-MIGRATION-ILERI-DUZELTME.md` ve `docs/migration-geri-donus-notlari.v1.json`; burada tekrarlanmaz. Canlıya uygulamayı yalnız H1 / Motion yönü yapar.
+Migration'ın geri alması yoktur; yeni ileri-düzeltme migration'ı yazılır. İlke, sıra ve her migration'ın notu: `docs/88-MIGRATION-ILERI-DUZELTME.md` ve `docs/migration-geri-donus-notlari.v1.json`; burada tekrarlanmaz. Canlıda kim ne yapar: oturum hazırlar ve geri okur, kurucu tarihli sözünü verir ve `UPDATE` yazar (`docs/88`).
 
 ## 2. Edge işlevini önceki sürüme döndürme
-1. Hatalı işlevi ve onu getiren birleşme commit'ini belirle (`git log -- supabase/functions/<işlev>`).
-2. Acil durumda işlev önce kapatılır (migration'a dokunmadan; `docs/88` "Bozuk migration canlıdayken").
-3. Yeni dalda işlev dizinini son iyi commit'in içeriğine döndüren bir düzeltme commit'i yaz. Paylaşılan `_shared/` dosyaları başka işlevleri etkiler, onları da kontrol et.
-4. Yerel yığında doğrula (bölüm 3), PR, CI yeşil, main.
-5. H1 işlevi yeniden dağıtır. Bağlı migration varsa sıra: migration önce, işlev sonra (`docs/88`).
+Önce canlı iyileşir, sonra kaynak düzelir.
+1. Hatalı işlevi ve değişiklikten önce canlıda olan commit'i belirle. Commit son dağıtımın kaydında yazar; yazmıyorsa DUR, tahmin etme.
+2. O commit'in temiz bir kopyasını aç: `git worktree add --detach <yeni klasör> <commit>`. İşlev, içe aktardığı bütün `_shared/` dosyalarıyla birlikte bu kopyadan gider.
+3. **Anahtar okumasına bak:** `<klasör>/supabase/functions/_shared/motion_api_keys.ts` yoksa o kaynak yalnız Supabase'in eski anahtarlarını (`anon`, `service_role`) bilir ve yalnız bu anahtarların hâlâ açık olduğu bir projede çalışır. 2025-11-01'den sonra açılan ya da duraklatılıp geri getirilen projede eski anahtar yoktur (sağlayıcının duyurusu).
+4. Araçla geri koy (`docs/96-CANLI-GUNCELLEME.md`): `python3 tools/live_update/live_update.py functions <işlev …> --root <klasör>` kuru koşudur; aynı satır `--go` ile gönderir, `UPDATE` sözcüğünü kurucu yazar. Migration'lara dokunulmaz.
+5. Geri oku: `check` (sürüm numarası bir artar), işlevin yanıt kodu, telefonda bir bakış.
+6. Sonra kaynağı düzelt: yeni dalda düzeltme commit'i. Paylaşılan `_shared/` dosyaları başka işlevleri etkiler, onları da kontrol et. Yerel yığında doğrula (bölüm 3), PR, CI yeşil, main; oradan aynı araçla yeniden dağıt. Bağlı migration varsa sıra: migration önce, işlev sonra (`docs/88`).
 
 ## 3. Yerel yığında prova
 Koşucu: `tools/local_supabase/run_local_suite.sh` (`docs/80-YEREL-SUPABASE.md`). Yığın taze bir bilet worktree'sinde, bağlı olmayan dizinde ve tek seferde açılır.
@@ -21,22 +23,27 @@ Koşucu: `tools/local_supabase/run_local_suite.sh` (`docs/80-YEREL-SUPABASE.md`)
 5. `down`.
 
 ## 4. Ölçülecek süreler
+Deneme projesinde ölçülen süre canlının süresi değildir; ayrı satırda durur.
+
 | Adım | Süre |
 |---|---|
 | Hata tespiti → karar | ölçülmedi |
-| İşlevi kapatma (H1) | ölçülmedi |
+| Beş işlevi önceki kaynağa döndürme, deneme projesinde (O2-110) | ölçülmedi |
+| Beş işlevi yeniden bugünkü kaynağa alma, deneme projesinde (O2-110) | ölçülmedi |
+| Erişim anahtarı + işlevi önceki kaynağa döndürme, canlıda | ölçülmedi |
 | Düzeltme yazma + yerel doğrulama | ölçülmedi |
 | PR → CI yeşil → main | ölçülmedi |
-| Canlıya uygulama + işlev dağıtımı (H1) | ölçülmedi |
+| Canlıya uygulama + işlev dağıtımı | ölçülmedi |
 | Toplam (tespit → sağlıklı) | ölçülmedi |
 
-## 5. Mağaza tarafı (yalnız H1 / kurucu adımı)
-Komut ve panel yazımı yok; yalnız adım listesi:
-- App Store: aşamalı yayını durdurma; gerekirse önceki sürüme dönüş kararı.
-- Google Play: aşamalı yayını durdurma; önceki sürüm.
+## 5. Mağaza tarafı (yalnız kurucu)
+Hiçbir mağaza yayımlanmış bir uygulamayı eski sürüme döndürmez. Durdurmak yalnız yayılmayı keser; yeni sürümü almış kişilerde o sürüm kalır. Çare, daha yüksek build numaralı yeni bir derlemedir.
+- App Store: aşamalı yayını duraklat.
+- Google Play: aşamalı yayını durdur.
+- Ayrıntı ve build listesi: uygulama deposu, `INCIDENT-RUNBOOK.md` 3.3.
 
 ## 6. Kabul ölçütü: prova kaydı ve ölçülen süre
-Kayıt bu şablonla H1 ya da yerel provada doldurulur; doldurulana dek OST-025 "belge hazır, prova yapılmadı" durumundadır.
+Kayıt bu şablonla deneme projesindeki ya da yerel provada doldurulur; doldurulana dek OST-025 "belge hazır, prova yapılmadı" durumundadır.
 | Alan | Değer |
 |---|---|
 | Tarih (YYYY-MM-DD) | ölçülmedi |
