@@ -48,7 +48,8 @@ import {
 // _shared/motion_smtp.ts). Without a complete MOTION_SMTP_* configuration the
 // request fails closed with mail_unavailable. A failed mail logs one
 // secret-free line (failure class, stage, reply code or the missing variable's
-// name); the response stays 503 mail_unavailable.
+// name); the response stays 503 mail_unavailable, except when only the reply
+// to a complete message was lost (sendMail).
 // The consent page calls view/decide from the browser: origins listed in
 // MOTION_CONSENT_ALLOWED_ORIGINS (default https://yulalab.com and
 // https://www.yulalab.com) get CORS.
@@ -167,6 +168,9 @@ export function mailFailureLog(
   });
 }
 
+// False only when the mail did not go out. A mail that was handed over whole
+// and whose reply was lost may be in the parent's inbox (P2-30): it counts as
+// sent, so that its link works, and it still logs the line of a failed mail.
 async function sendMail(
   env: Env,
   to: string,
@@ -183,8 +187,9 @@ async function sendMail(
     return false;
   }
   const outcome = await submitSmtpMail(env.smtp.config, { to, subject, text });
-  if (!outcome.ok) console.error(mailFailureLog(outcome));
-  return outcome.ok;
+  if (outcome.ok) return true;
+  console.error(mailFailureLog(outcome));
+  return outcome.unconfirmed === true;
 }
 
 // OST-053 / OST-188: day caps on the request mails of BOTH paths (the 13+

@@ -301,6 +301,50 @@ Deno.test("configuration issues name the variable, never its value", () => {
   assert(readSmtpConfig(env(base)).config !== undefined, "complete config");
 });
 
+Deno.test("P2-30: a complete message without a valid reply is unconfirmed; a refusal is not", async () => {
+  const message = { to: "parent@example.invalid", subject: "s", text: "t" };
+  const lost = { ok: false, failure: "network", stage: "data" };
+  const cases: [string, unknown][] = [
+    ["close", { ...lost, unconfirmed: true }],
+    ["silence", { ...lost, unconfirmed: true }],
+    ["not a reply", { ...lost, unconfirmed: true }],
+    ["451 4.3.0 try later", {
+      ok: false,
+      failure: "message",
+      stage: "data",
+      code: 451,
+    }],
+    ["554 5.7.1 rejected", {
+      ok: false,
+      failure: "message",
+      stage: "data",
+      code: 554,
+    }],
+  ];
+  for (const [afterMessage, expected] of cases) {
+    const server = new FakeSmtp({ afterMessage });
+    const options = {
+      connect: loopback(server),
+      stepTimeoutMs: 200,
+      totalTimeoutMs: 2000,
+    };
+    try {
+      const outcome = await submitSmtpMail(config, message, options);
+      assert(
+        JSON.stringify(outcome) === JSON.stringify(expected),
+        `${afterMessage}: ${JSON.stringify(outcome)}`,
+      );
+      assert(server.mails.length === 1, `${afterMessage}: it arrived`);
+      assert(
+        await sendSmtpMail(config, message, options) === false,
+        `${afterMessage}: never called accepted`,
+      );
+    } finally {
+      await server.close();
+    }
+  }
+});
+
 Deno.test("the outcome names the refusing step and its reply code only", async () => {
   const message = { to: "parent@example.invalid", subject: "s", text: "t" };
   const auth = new FakeSmtp({ authReply: "535 5.7.8 bad credentials" });

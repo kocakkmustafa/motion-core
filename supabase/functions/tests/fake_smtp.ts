@@ -25,6 +25,11 @@ export type FakeSmtpOptions = {
    * once (race tests) without any timing guess on the asserting side.
    */
   delayMs?: number;
+  /**
+   * What follows a complete message instead of "queued": "close" cuts the
+   * connection, "silence" says nothing, any other text is sent as the reply.
+   */
+  afterMessage?: string;
 };
 
 function decodeBase64(value: string): string {
@@ -137,7 +142,12 @@ export class FakeSmtp {
               setTimeout(resolve, this.options.delayMs)
             );
           }
-          await send("250 2.0.0 queued");
+          const after = this.options.afterMessage;
+          if (after === "close") {
+            conn.close();
+            return;
+          }
+          if (after !== "silence") await send(after ?? "250 2.0.0 queued");
           continue;
         }
         const end = buffer.indexOf("\r\n");

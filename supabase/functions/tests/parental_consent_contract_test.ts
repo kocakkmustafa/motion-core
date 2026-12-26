@@ -3684,6 +3684,52 @@ Deno.test("P2-30: after a key change the 13+ path counts on and the waiting row 
   assert(globalCount() === 0 && mails.length === 0, "no slot, no mail");
 });
 
+Deno.test("P2-30: a mail whose reply is lost keeps its link, row and count on both paths", async () => {
+  for (const path of ["account", "device"]) {
+    reset();
+    smtp.options = { afterMessage: "close" };
+    const { result, logged } = await capturingErrors(() =>
+      path === "account" ? post(REQUEST, "teen-token") : device()
+    );
+    assert(result.status === 200, `${path}: ${result.status}`);
+    assert((await result.json()).status === "pending", `${path}: pending`);
+    assert(
+      logged.join() ===
+        '{"event":"motion_consent_mail_failed","failure":"network","stage":"data"}',
+      `${path}: log ${logged.join()}`,
+    );
+    assert(usedKeys("p:").length === 1, `${path}: the mail counts`);
+    assert(globalCount() === 1, `${path}: globally too`);
+    // The mail did arrive: its link works.
+    smtp.options = {};
+    const approve = await post({
+      action: "decide",
+      token: linkToken(),
+      decision: "approve",
+    });
+    assert((await approve.json()).status === "approved", `${path}: approved`);
+  }
+});
+
+Deno.test("P2-30: a mail refused after its text is not sent and leaves nothing", async () => {
+  for (const path of ["account", "device"]) {
+    reset();
+    smtp.options = { afterMessage: "554 5.7.1 rejected" };
+    const { result } = await capturingErrors(() =>
+      path === "account" ? post(REQUEST, "teen-token") : device()
+    );
+    assert(result.status === 503, `${path}: ${result.status}`);
+    assert(
+      (await result.json()).error === "mail_unavailable",
+      `${path}: the known answer`,
+    );
+    assert(
+      usedKeys("p:").length === 0 && globalCount() === 0,
+      `${path}: no count`,
+    );
+  }
+});
+
 // One account request with [own] as the account's address.
 async function requestAs(own: string, parentEmail: string): Promise<Response> {
   reset();

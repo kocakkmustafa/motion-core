@@ -289,6 +289,12 @@ değişkeni yalnız adres tavanını geçersiz kılar (canlı değer operatör i
   istek bilinen `429 daily_limit` yanıtını alır; kayıt yazılmaz, alınan öbür slotlar
   geri verilir. Bedeli: velinin adresini bilen biri o günün beş hakkını bitirebilir;
   gerçek istek ertesi UTC gününü bekler. Cihaz yolunda bu bedel zaten vardı.
+- **Posta sunucusunun yanıtı kaybolursa (P2-30):** ileti sonuna kadar yazıldıysa ama
+  geçerli yanıt gelmediyse posta velide olabilir. İki yolda da gönderilmiş sayılır:
+  bağlantı çalışır, sayaçlar kalır, uygulama `pending` yanıtını alır, günlüğe yine
+  `motion_consent_mail_failed` satırı düşer. Posta gerçekte gitmediyse on dakika sonra
+  yeniden istenir. Kesin ret (4xx, 5xx) ve ileti bitmeden kopan bağlantı eskisi gibi
+  "gönderilmedi" sayılır; ileti bitmeden kopan ama yine de teslim edilen posta bilinen sınırdır.
 - Veritabanında iki sürüm yan yanadır (eklemeli): OST-075 işlevleri
   (`motion_device_consent_request_capped`, `…_mail_failed`, `motion_consent_slot_keys`)
   ve günlük tuz tablosu (`motion_consent_daily_salt`, `motion_consent_ip_key`)
