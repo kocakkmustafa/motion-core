@@ -2233,7 +2233,7 @@ const _messages = <MotionAccountString, _Translations>{
     zhHans: "18 岁以下用户的购买受商店家庭或家长控制约束，商店可能会要求家长批准。账户功能在家长批准后开放。",
   ),
   MotionAccountString.ageLimitedUntilAnswer: _Translations(
-    tr: "Yanıtlayana kadar bazı hesap özellikleri kapalı kalır. Satın aldıkların sende kalır, bu cihazdaki pratik çalışmaya devam eder.",
+    tr: "Yanıtlayana kadar bazı hesap özellikleri kapalı kalır. Satın aldıkların sende kalır, bu cihazda çalışmaya devam edebilirsin.",
     en: "Until you answer, some account features stay closed. You keep what you have bought, and practice on this device keeps working.",
     es419:
         "Hasta que respondas, algunas funciones de la cuenta seguirán cerradas. Conservas lo que compraste y la práctica en este dispositivo sigue funcionando.",
@@ -2251,7 +2251,7 @@ const _messages = <MotionAccountString, _Translations>{
     zhHans: "在你回答之前，部分账户功能将保持关闭。你已购买的内容会保留，此设备上的练习不受影响。",
   ),
   MotionAccountString.ageBlockedAccount: _Translations(
-    tr: "Yula Lab hesapları 13 yaş ve üzeri içindir. Bu hesap sınırlı kalır; bu cihazdaki pratik çalışmaya devam eder. Hesabı hesap sayfasından silebilirsin.",
+    tr: "Yula Lab hesapları 13 yaş ve üzeri içindir. Bu hesap sınırlı kalır; bu cihazda çalışmaya devam edebilirsin. Hesabı hesap sayfasından silebilirsin.",
     en: "Yula Lab accounts are for people 13 and older. This account stays limited; practice on this device keeps working. You can delete the account on the account page.",
     es419:
         "Las cuentas de Yula Lab son para personas de 13 años o más. Esta cuenta seguirá limitada; la práctica en este dispositivo sigue funcionando. Puedes eliminar la cuenta en la página de la cuenta.",
@@ -2265,11 +2265,11 @@ const _messages = <MotionAccountString, _Translations>{
     ko: "Yula Lab 계정은 만 13세 이상만 이용할 수 있습니다. 이 계정은 계속 제한되지만, 이 기기에서의 연습은 계속 이용할 수 있습니다. 계정은 계정 페이지에서 삭제할 수 있습니다.",
     id: "Akun Yula Lab untuk orang berusia 13 tahun ke atas. Akun ini tetap dibatasi; latihan di perangkat ini tetap berjalan. Kamu dapat menghapus akun di halaman akun.",
     pl: "Konta Yula Lab są dla osób w wieku 13 lat i starszych. To konto pozostaje ograniczone; ćwiczenia na tym urządzeniu nadal działają. Konto możesz usunąć na stronie konta.",
-    hi: "Yula Lab खाते 13 वर्ष या उससे अधिक उम्र के लोगों के लिए हैं। यह खाता सीमित रहेगा; इस डिवाइस पर अभ्यास चलता रहेगा। आप खाता पेज पर खाता हटा सकते हैं।",
+    hi: "Yula Lab खाते 13 वर्ष या उससे अधिक उम्र के लोगों के लिए हैं। यह खाता सीमित रहेगा; इस डिवाइस पर अभ्यास चलता रहेगा। आप खाता पेज पर खाता मिटा सकते हैं।",
     zhHans: "Yula Lab 账户仅面向 13 岁及以上用户。此账户将继续受限；此设备上的练习不受影响。你可以在账户页面删除账户。",
   ),
   MotionAccountString.consentDecided: _Translations(
-    tr: "Ebeveynin ya da vasin bu hesap için onay vermedi veya onayını geri aldı. Hesap sınırlı kalır; bu cihazdaki pratik çalışmaya devam eder.",
+    tr: "Ebeveynin ya da vasin bu hesap için onay vermedi veya onayını geri aldı. Hesap sınırlı kalır; bu cihazda çalışmaya devam edebilirsin.",
     en: "Your parent or guardian did not approve this account, or took the approval back. The account stays limited; practice on this device keeps working.",
     es419:
         "Tu madre, padre o tutor no aprobó esta cuenta o retiró la aprobación. La cuenta seguirá limitada; la práctica en este dispositivo sigue funcionando.",
@@ -2340,7 +2340,7 @@ const _messages = <MotionAccountString, _Translations>{
     zhHans: "抱歉，你无法在此创建 Yula Lab 账户。未满 13 岁时，账户需要家长或监护人批准。",
   ),
   MotionAccountString.ageBlockedAccountParentPath: _Translations(
-    tr: "13 yaşından küçükler için Yula Lab hesabı, ebeveyn ya da vasi onayı ister. Bu hesap sınırlı kalır; bu cihazdaki pratik çalışmaya devam eder. Hesabı hesap sayfasından silebilirsin.",
+    tr: "13 yaşından küçükler için Yula Lab hesabı, ebeveyn ya da vasi onayı ister. Bu hesap sınırlı kalır; bu cihazda çalışmaya devam edebilirsin. Hesabı hesap sayfasından silebilirsin.",
     en: "Under 13 a Yula Lab account needs the approval of a parent or guardian. This account stays limited; practice on this device keeps working. You can delete the account on the account page.",
     es419:
         "Si tienes menos de 13 años, una cuenta de Yula Lab necesita la aprobación de tu madre, padre o tutor. Esta cuenta seguirá limitada; la práctica en este dispositivo sigue funcionando. Puedes eliminar la cuenta en la página de la cuenta.",
@@ -2354,7 +2354,7 @@ const _messages = <MotionAccountString, _Translations>{
     ko: "만 13세 미만이면 Yula Lab 계정에 보호자의 승인이 필요합니다. 이 계정은 계속 제한되지만, 이 기기에서의 연습은 계속 이용할 수 있습니다. 계정은 계정 페이지에서 삭제할 수 있습니다.",
     id: "Di bawah 13 tahun, akun Yula Lab memerlukan persetujuan orang tua atau wali. Akun ini tetap dibatasi; latihan di perangkat ini tetap berjalan. Kamu dapat menghapus akun di halaman akun.",
     pl: "Jeśli masz mniej niż 13 lat, konto Yula Lab wymaga zgody rodzica lub opiekuna. To konto pozostaje ograniczone; ćwiczenia na tym urządzeniu nadal działają. Konto możesz usunąć na stronie konta.",
-    hi: "13 वर्ष से कम उम्र में Yula Lab खाते के लिए माता-पिता या अभिभावक की स्वीकृति चाहिए। यह खाता सीमित रहेगा; इस डिवाइस पर अभ्यास चलता रहेगा। आप खाता पेज पर खाता हटा सकते हैं।",
+    hi: "13 वर्ष से कम उम्र में Yula Lab खाते के लिए माता-पिता या अभिभावक की स्वीकृति चाहिए। यह खाता सीमित रहेगा; इस डिवाइस पर अभ्यास चलता रहेगा। आप खाता पेज पर खाता मिटा सकते हैं।",
     zhHans: "未满 13 岁时，Yula Lab 账户需要家长或监护人批准。此账户将继续受限；此设备上的练习不受影响。你可以在账户页面删除账户。",
   ),
 };

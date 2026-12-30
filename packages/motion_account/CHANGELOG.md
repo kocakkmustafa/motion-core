@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (account wording, Turkish and Hindi)
+
+Text only; no API, string id or behaviour change. Hosts show the new sentences after moving their pin.
+
+- Turkish: the sentences for an unanswered age question, the two under-13 account blocks and a parental refusal now say that the person can keep practising on this device; the old wording could be read as practice going on by itself (`ageLimitedUntilAnswer`, `ageBlockedAccount`, `ageBlockedAccountParentPath`, `consentDecided`).
+- Hindi: the two under-13 account blocks use the same verb for deleting an account as the rest of the page (`ageBlockedAccount`, `ageBlockedAccountParentPath`).
+
 ## Unreleased (O2-116, server functions)
 
 No change in the Dart package, no migration, no new answer. What the shared server does differently for every app that uses it:
