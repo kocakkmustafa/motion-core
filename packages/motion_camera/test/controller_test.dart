@@ -25,7 +25,7 @@ void main() {
           'w': 1080,
           'h': 1920,
           'clock': 'monotonic',
-          'library': 'mp-ios-0.10.21',
+          'library': 'mp-ios-0.10.33',
         },
       );
       final MotionCameraController controller = MotionCameraController();
@@ -38,7 +38,7 @@ void main() {
       expect(info.width, 1080);
       expect(info.height, 1920);
       expect(info.clockDomain, ClockDomain.monotonic);
-      expect(info.libraryTag, 'mp-ios-0.10.21');
+      expect(info.libraryTag, 'mp-ios-0.10.33');
       expect(calls.single.method, 'start');
       final Map<Object?, Object?> args =
           calls.single.arguments as Map<Object?, Object?>;

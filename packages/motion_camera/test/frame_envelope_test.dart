@@ -24,7 +24,7 @@ Map<Object?, Object?> validEvent({
       't': t,
       'w': 1080,
       'h': 1920,
-      'model': 'mp-ios-0.10.21+pose_landmarker_full',
+      'model': 'mp-ios-0.10.33+pose_landmarker_full',
       'clock': 'monotonic',
       'infUs': 21000,
       'dropped': 2,
@@ -46,7 +46,7 @@ void main() {
       expect(e.ran(BodyOrientation.inverted), isFalse);
       final PoseFrame frame = e.pass(BodyOrientation.upright)!;
       expect(frame.tUs, 1000000);
-      expect(frame.modelVersion, 'mp-ios-0.10.21+pose_landmarker_full');
+      expect(frame.modelVersion, 'mp-ios-0.10.33+pose_landmarker_full');
       expect(frame.landmarks.length, Lm.count);
       expect(frame.visibility(0), closeTo(0.9, 1e-6));
     });
