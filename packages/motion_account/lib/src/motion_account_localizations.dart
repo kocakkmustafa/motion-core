@@ -2010,7 +2010,7 @@ const _messages = <MotionAccountString, _Translations>{
     zhHans: "请确认你的出生年份和月份，以继续使用 Yula Lab 账户。",
   ),
   MotionAccountString.parentalConsentNeeded: _Translations(
-    tr: "Hesap özellikleri açılmadan önce bir ebeveynin ya da vasinin bu hesabı onaylaması gerekiyor. Bu cihazdaki pratik çalışmaya devam eder.",
+    tr: "Hesap özellikleri açılmadan önce bir ebeveynin ya da vasinin bu hesabı onaylaması gerekiyor. Bu cihazda çalışmaya devam edebilirsin.",
     en: "A parent or guardian needs to approve this account before account features open. Practice on this device keeps working.",
     es419:
         "Una madre, un padre o un tutor debe aprobar esta cuenta antes de activar sus funciones. La práctica en este dispositivo sigue funcionando.",

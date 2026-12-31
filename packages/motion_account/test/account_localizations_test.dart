@@ -93,6 +93,24 @@ void main() {
     }
   });
 
+  // "Pratik çalışmaya devam eder" can be read as practice going on by itself.
+  test('Turkish says that the person can keep practising', () {
+    String text(MotionAccountString key) =>
+        MotionAccountLocalizations.templateFor(const Locale('tr'), key);
+    expect(
+      text(MotionAccountString.parentalConsentNeeded),
+      'Hesap özellikleri açılmadan önce bir ebeveynin ya da vasinin bu hesabı '
+      'onaylaması gerekiyor. Bu cihazda çalışmaya devam edebilirsin.',
+    );
+    for (final key in MotionAccountString.values) {
+      expect(
+        text(key),
+        isNot(contains('pratik çalışmaya devam')),
+        reason: '$key',
+      );
+    }
+  });
+
   // O2-057: with a parent path "13 and older" is untrue; without it, it stays.
   test('the parent path has block texts of its own in every language', () {
     const pairs = [
