@@ -1355,18 +1355,21 @@ def check_shadowing(root):
 
 
 # Exact text (comments and blank lines aside) of everything that decides how the consumer-contract
-# job runs: the workflow header (name, trigger, permissions) and the job itself. Not a key list:
+# job runs: the workflow header (name, trigger, concurrency, permissions) and the job itself. Not a key list:
 # a key list misses quoted keys, flow style, continuation lines (review #8 E1) and anything around
 # the job such as top-level `defaults:`/`env:` or a checkout `ref:` (E2). Changing a pinned action
 # or a command is a gate change (docs/85: ci.yml is a protected file).
 CI_JOB_HEADER = "  consumer-contract:"
-CI_TOP_KEYS = ["name", "on", "permissions", "jobs"]
+CI_TOP_KEYS = ["name", "on", "concurrency", "permissions", "jobs"]
 CI_PREAMBLE = [
     "name: ci",
     "on:",
     "  push:",
-    '    branches: ["**"]',
+    '    branches: ["main"]',
     "  pull_request:",
+    "concurrency:",
+    "  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}",
+    "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
     "permissions:",
     "  contents: read",
 ]
@@ -1408,7 +1411,7 @@ def check_ci_workflow(text):
         problems.append(f"ci.yml: top-level keys are {keys}, they must be exactly {CI_TOP_KEYS}")
     head = code[: code.index("jobs:")] if "jobs:" in code else code
     if head != CI_PREAMBLE:
-        problems.append("ci.yml: the workflow header (name, on, permissions) is not the pinned text")
+        problems.append("ci.yml: the workflow header (name, on, concurrency, permissions) is not the pinned text")
     starts = [i for i, line in enumerate(code) if line == CI_JOB_HEADER]
     if len(starts) != 1:
         return problems + [f"ci.yml: the job `{CI_JOB_HEADER.strip()}` is missing or defined twice"]
