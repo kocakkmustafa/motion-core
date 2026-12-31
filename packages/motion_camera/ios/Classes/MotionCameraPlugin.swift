@@ -15,7 +15,7 @@ import UIKit
 ///  - own the AVCaptureSession and two orientation PoseLandmarker VIDEO graphs
 ///  - latest-wins backpressure: never queue frames, count what was discarded
 ///  - run the passes the current PassPlan asks for on the SAME pixel buffer;
-///    inverted pass = MPImage(pixelBuffer:orientation: .down) (0.10.21's
+///    inverted pass = MPImage(pixelBuffer:orientation: .down) (0.10.35's
 ///    in-plane-rotation surface), landmarks mapped back x→1-x, y→1-y
 ///    (in-plane rotation, no L/R index swap)
 ///  - stamp envelopes with the capture PTS (host clock — monotonic on iOS)
@@ -42,7 +42,7 @@ final class PreviewTexture: NSObject, FlutterTexture {
 }
 
 public class MotionCameraPlugin: NSObject, FlutterPlugin {
-  static let libraryTag = "mp-ios-0.10.21"
+  static let libraryTag = "mp-ios-0.10.35"
 
   private var control: FlutterMethodChannel?
   private var frames: FlutterEventChannel?
@@ -563,7 +563,7 @@ public class MotionCameraPlugin: NSObject, FlutterPlugin {
     func run(rotated: Bool) -> FlutterStandardTypedData? {
       guard isCurrentGeneration(generation) else { return nil }
       // ROTATION LIVES ON THE IMAGE, not on a separate options object.
-      // Measured against the pin (J-071, first compile ever): 0.10.21 has
+      // Measured against 0.10.21 (J-071), same headers in 0.10.35: it has
       // NO `ImageProcessingOptions` type at all, and
       // `detect(videoFrame:timestampInMilliseconds:)` takes no
       // `imageProcessingOptions:` argument — both were compile errors. The

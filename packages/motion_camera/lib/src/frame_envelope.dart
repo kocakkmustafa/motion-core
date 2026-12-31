@@ -24,7 +24,7 @@ enum ClockDomain { monotonic, unknown }
 ///   't': int,          // monotonic timestamp, µs (see 'clock')
 ///   'w': int, 'h': int, // capture size AFTER sensor-rotation normalization
 ///   'model': String,    // '<libraryTag>+<modelId>', e.g.
-///                       // 'mp-ios-0.10.21+pose_landmarker_full'
+///                       // 'mp-ios-0.10.35+pose_landmarker_full'
 ///   'clock': String,    // 'monotonic' | 'unknown'
 ///   'infUs': int,       // measured inference latency for this frame (all passes)
 ///   'dropped': int,     // camera frames discarded since the previous envelope

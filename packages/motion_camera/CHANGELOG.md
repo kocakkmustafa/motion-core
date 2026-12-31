@@ -1,3 +1,16 @@
+## 0.4.1 — 2026-12-31 — MediaPipe Tasks 0.10.35 on both platforms
+
+iOS `MediaPipeTasksVision` 0.10.21 → 0.10.35, Android `tasks-vision` 0.10.29 →
+0.10.35. The Dart API, the channel messages and the native code of the bridge
+are unchanged; only the library tag of the envelopes names the new version. The
+iOS `MPPPoseLandmarker` headers of both versions are identical, the Android
+library asks for the same other packages as before and still for API 24.
+
+A consumer that moves its pin here needs iOS 15 or later (the pod asks for it;
+0.10.21 asked for iOS 12, this plugin for 14). Nothing changes for a consumer
+that keeps its pin. A new library version can move the landmarks a little: each
+consumer measures its own thresholds again.
+
 ## 0.4.0 — 2026-11-05 — isteğe bağlı önizleme texture'ı
 
 `start/startOwned/CameraCaptureLease.start` yeni `preview` bayrağını alır

@@ -37,7 +37,7 @@ import java.util.concurrent.Executors
 
 /**
  * ⚠️ CURRENT OWNED BRIDGE NOT YET COMPILED OR RUN — source targets
- * tasks-vision 0.10.29 (M-L-02). Host helper tests do not compile this bridge.
+ * tasks-vision 0.10.35 (M-L-02). Host helper tests do not compile this bridge.
  * Historical 0.1.2 compilation does not validate this change. Liveness (a real session emitting
  * envelopes) is a separate, named step; until it happens this file is design
  * made concrete, not a working bridge (beyan ≠ canlı).
@@ -57,7 +57,7 @@ class MotionCameraPlugin : FlutterPlugin, MethodChannel.MethodCallHandler,
     EventChannel.StreamHandler, ActivityAware, DefaultLifecycleObserver {
 
     companion object {
-        const val LIBRARY_TAG = "mp-android-0.10.29"
+        const val LIBRARY_TAG = "mp-android-0.10.35"
     }
 
     private lateinit var context: Context
