@@ -34,7 +34,7 @@ final class CameraSessionInfo {
 
   final ClockDomain clockDomain;
 
-  /// Native MediaPipe library identifier, e.g. `mp-ios-0.10.35` /
+  /// Native MediaPipe library identifier, e.g. `mp-ios-0.10.33` /
   /// `mp-android-0.10.35` (M-L-02 pins). Combined with the app-declared
   /// modelId into each envelope's `model` string.
   final String libraryTag;

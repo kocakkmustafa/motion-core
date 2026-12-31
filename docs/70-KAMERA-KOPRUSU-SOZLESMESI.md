@@ -24,7 +24,7 @@ kalır" ilkesi. Native katman aptal, pinli bir borudur.
 
 ## 2. Pinler (M-L-02)
 
-- iOS: `MediaPipeTasksVision` **= 0.10.35** (podspec'te TAM pin, `~>` değil)
+- iOS: `MediaPipeTasksVision` **= 0.10.33** (podspec'te TAM pin, `~>` değil)
 - Android: `com.google.mediapipe:tasks-vision` **= 0.10.35**
 - Sessiz minor-bump = model davranış değişikliği = YASAK; sürüm değişikliği aile
   kararıyla gelir ve `libraryTag` üzerinden her zarfa damgalanır.
@@ -83,7 +83,7 @@ dosyasını pinler, `modelId` beyanı her zarfın provenance'ına girer.
 
 ## 7. Canlılık listesi (kapanmadan "köprü var" DENMEZ)
 
-1. `pod install` 0.10.35'i çözer; Swift derlenir (API adları 0.10.35'e karşı
+1. `pod install` 0.10.33'i çözer; Swift derlenir (API adları 0.10.33'e karşı
    yazıldı, derleyici doğrulaması YOK).
 2. Gradle 0.10.35'i çözer; Kotlin derlenir (aynı çekince; CameraX 1.4.2).
 3. Gerçek cihazda oturum: zarf akışı ≥ 30 sn, `judgedRatio` ve

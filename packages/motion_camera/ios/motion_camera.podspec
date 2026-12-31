@@ -4,7 +4,7 @@ Pod::Spec.new do |s|
   s.summary          = 'Native camera → MediaPipe pose bridge for the Yula Motion family.'
   s.description      = <<-DESC
 Streams 33-landmark pose frames from the camera into motion_core's
-PoseSourceDriver contract. MediaPipeTasksVision pinned at 0.10.35 (M-L-02);
+PoseSourceDriver contract. MediaPipeTasksVision pinned at 0.10.33 (M-L-02);
 upgrades are deliberate, never automatic.
                        DESC
   s.homepage         = 'https://yulalab.com'
@@ -18,7 +18,9 @@ upgrades are deliberate, never automatic.
   s.dependency 'Flutter'
   # M-L-02 pin — exact, not pessimistic (~>): a silent 0.10.x bump is a model
   # behavior change and must arrive as a deliberate family decision.
-  s.dependency 'MediaPipeTasksVision', '0.10.35'
+  # Not 0.10.35: its iOS library brings a network client that sends use
+  # statistics; 0.10.33 has none. Read the files again before the next move.
+  s.dependency 'MediaPipeTasksVision', '0.10.33'
   s.platform = :ios, '15.0'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386' }
   s.swift_version = '5.0'

@@ -12,7 +12,7 @@ Map<String, Object> _running(String owner, {int generation = 1}) => {
   'w': 720,
   'h': 1280,
   'clock': 'monotonic',
-  'library': 'mp-ios-0.10.35',
+  'library': 'mp-ios-0.10.33',
 };
 
 Map<String, Object> _closed(
@@ -36,7 +36,7 @@ Map<String, Object?> _frame(String owner, int generation) => {
   't': 1,
   'w': 720,
   'h': 1280,
-  'model': 'mp-ios-0.10.35+model',
+  'model': 'mp-ios-0.10.33+model',
   'clock': 'monotonic',
   'infUs': 1,
   'dropped': 0,
@@ -940,7 +940,7 @@ void main() {
           't': 1,
           'w': 720,
           'h': 1280,
-          'model': 'mp-ios-0.10.35+model',
+          'model': 'mp-ios-0.10.33+model',
           'clock': 'monotonic',
           'infUs': 1,
           'dropped': 0,

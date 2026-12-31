@@ -13,7 +13,7 @@ Map<String, Object> _running(
   'w': 720,
   'h': 1280,
   'clock': 'monotonic',
-  'library': 'mp-ios-0.10.35',
+  'library': 'mp-ios-0.10.33',
   ...extra,
 };
 
@@ -93,7 +93,7 @@ void main() {
       width: 720,
       height: 1280,
       clockDomain: ClockDomain.monotonic,
-      libraryTag: 'mp-ios-0.10.35',
+      libraryTag: 'mp-ios-0.10.33',
       previewTextureId: 3,
     );
     await tester.pumpWidget(
@@ -118,7 +118,7 @@ void main() {
       width: 720,
       height: 1280,
       clockDomain: ClockDomain.monotonic,
-      libraryTag: 'mp-ios-0.10.35',
+      libraryTag: 'mp-ios-0.10.33',
     );
     await tester.pumpWidget(
       const Directionality(

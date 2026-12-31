@@ -3,7 +3,7 @@
 Yula Motion ailesinin native kamera → MediaPipe pose köprüsü.
 Sözleşme: [`docs/70-KAMERA-KOPRUSU-SOZLESMESI.md`](../../docs/70-KAMERA-KOPRUSU-SOZLESMESI.md).
 Çekirdek görüntü görmez; yalnız landmark zarfları alır. İki platformda aynı pin:
-iOS MediaPipeTasksVision ve Android tasks-vision **0.10.35** (M-L-02).
+iOS MediaPipeTasksVision **0.10.33**, Android tasks-vision **0.10.35** (M-L-02).
 
 ## 0.2.0 kaynak ve kabul durumu
 

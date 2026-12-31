@@ -4,7 +4,7 @@
 /// principle carried over from motion_core: the Dart side never sees images,
 /// only landmark envelopes on a monotonic clock with measured rates —
 /// orientation strategy stays in `OrientationAwarePoseSource`, and the native
-/// layer is a dumb, pinned pipe (iOS MediaPipeTasksVision 0.10.35, Android
+/// layer is a dumb, pinned pipe (iOS MediaPipeTasksVision 0.10.33, Android
 /// tasks-vision 0.10.35 — M-L-02).
 library;
 
