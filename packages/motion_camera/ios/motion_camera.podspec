@@ -21,6 +21,9 @@ upgrades are deliberate, never automatic.
   # Not 0.10.35: its iOS library brings a network client that sends use
   # statistics; 0.10.33 has none. Read the files again before the next move.
   s.dependency 'MediaPipeTasksVision', '0.10.33'
+  # The module map of 0.10.21 asked for these system libraries by itself, the one
+  # of 0.10.33 does not. The pose graph needs them.
+  s.frameworks = 'Metal', 'MetalKit', 'OpenGLES', 'GLKit', 'UIKit'
   s.platform = :ios, '15.0'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386' }
   s.swift_version = '5.0'

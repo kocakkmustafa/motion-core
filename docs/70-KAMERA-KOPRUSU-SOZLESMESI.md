@@ -25,6 +25,8 @@ kalır" ilkesi. Native katman aptal, pinli bir borudur.
 ## 2. Pinler (M-L-02)
 
 - iOS: `MediaPipeTasksVision` **= 0.10.33** (podspec'te TAM pin, `~>` değil)
+  - 0.10.33 pod'larının xcframework içindekiler tablosu yanlış ad taşır; tüketici
+    `ios/Podfile` içinde Ostinato'daki `pre_install` adımını kullanır.
 - Android: `com.google.mediapipe:tasks-vision` **= 0.10.35**
 - Sessiz minor-bump = model davranış değişikliği = YASAK; sürüm değişikliği aile
   kararıyla gelir ve `libraryTag` üzerinden her zarfa damgalanır.

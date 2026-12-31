@@ -11,6 +11,12 @@ that sends use statistics of the library; 0.10.21 and 0.10.33 have no network
 code (read from the symbols and strings of the files). Android had such a
 client before and has it unchanged; the app decides there whether it can send.
 
+The pods of 0.10.33 are packed with a wrong table of contents (`Info.plist` of
+the xcframeworks names `<pod>.a`, the archive holds `<pod>.framework`), so a
+consumer needs the `pre_install` step of Ostinato's `ios/Podfile`; without it
+Swift does not find the module. The podspec now names the system libraries that
+the module map of 0.10.21 used to ask for.
+
 A consumer that moves its pin here needs iOS 15 or later (the pod asks for it;
 0.10.21 asked for iOS 12, this plugin for 14). Nothing changes for a consumer
 that keeps its pin. A new library version can move the landmarks a little: each
