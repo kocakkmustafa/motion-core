@@ -2750,7 +2750,10 @@ class CiWorkflowTest(unittest.TestCase):
         yield "job defaults", text.replace(head, head + "    defaults:\n      run:\n        shell: true\n")
         yield "job renamed away", text.replace("  consumer-contract:", "  consumer-contract-renamed:")
         yield "trigger removed", text.replace("  pull_request:\n", "")
-        yield "push removed", text.replace('  push:\n    branches: ["**"]\n', "")
+        yield "push removed", text.replace('  push:\n    branches: ["main"]\n', "")
+        yield "push narrowed away from main", text.replace('    branches: ["main"]\n', '    branches: ["release"]\n', 1)
+        yield "every run cancels", text.replace("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "cancel-in-progress: true")
+        yield "one group for every run", text.replace("github.event.pull_request.number || github.run_id", "github.ref")
         # review #8 E1: forms the line-by-line key list did not see
         yield "continuation or true", text.replace("run: " + self.CHECK, "run: " + self.CHECK + "\n          || true")
         yield "quoted if", text.replace(head, head + '    "if": false\n')
