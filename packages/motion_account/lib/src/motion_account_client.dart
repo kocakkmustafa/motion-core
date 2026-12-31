@@ -687,6 +687,7 @@ class MotionAccountClient {
         await deadline.raceWithin(
           const Duration(seconds: 5),
           confirmations.beforeDeletion(user.id),
+          onDevice: true,
         );
       } catch (_) {
         confirmations.deletionDidNotHappen(user.id);

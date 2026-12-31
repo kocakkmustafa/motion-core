@@ -46,7 +46,24 @@ class MotionDeadline {
     _timer = Timer(total, _expire);
   }
 
-  late final Timer _timer;
+  /// A budget for work on the device itself: only time in which the app runs
+  /// counts. A plain timer is due as soon as an app that stood still (paused,
+  /// or its thread was busy) goes on, before the answer of work that needed
+  /// only milliseconds gets its turn. Here a standstill of any length uses up
+  /// one step of [total]; without one the budget is as long as [total].
+  MotionDeadline.whileRunning(Duration total) {
+    _count(total ~/ _steps, _steps);
+  }
+
+  static const _steps = 20;
+
+  void _count(Duration step, int left) => _timer = Timer(
+    step,
+    // Started anew each time: a periodic timer would catch up.
+    () => left > 1 ? _count(step, left - 1) : _expire(),
+  );
+
+  late Timer _timer;
   final _expired = Completer<void>();
 
   bool get isExpired => _expired.isCompleted;
@@ -93,9 +110,16 @@ class MotionDeadline {
   }
 
   /// Races [work] against both this budget and a shorter per-stage [limit].
-  /// The stage timer is cancelled as soon as the race settles.
-  Future<T> raceWithin<T>(Duration limit, Future<T> work) {
-    final stage = MotionDeadline(limit);
+  /// The stage timer is cancelled as soon as the race settles. With
+  /// [onDevice] the stage is a [MotionDeadline.whileRunning].
+  Future<T> raceWithin<T>(
+    Duration limit,
+    Future<T> work, {
+    bool onDevice = false,
+  }) {
+    final stage = onDevice
+        ? MotionDeadline.whileRunning(limit)
+        : MotionDeadline(limit);
     final both = Completer<T>.sync();
     race(stage.race(work)).then(
       (value) {
