@@ -305,7 +305,7 @@ def readback(api: Api, list_path: str) -> int:
             found.append(f"switch: is on: {name}")
         elif kind is None:
             found.append(f"setting: not listed in settings.v1.json: {name}")
-    if "MOTION_SMTP_HOST" in names and "MOTION_CONSENT_PAGE_URL" not in names:
+    if names & {"MOTION_SMTP_HOST", "MOTION_AMAZON_SMTP_HOST"} and "MOTION_CONSENT_PAGE_URL" not in names:
         found.append("setting: mail is on without MOTION_CONSENT_PAGE_URL, so it would name the public page")
     if state(api)["has_cron"]:
         jobs = api.rows("select jobname from cron.job where active order by jobname")

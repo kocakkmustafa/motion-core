@@ -381,3 +381,119 @@ Deno.test("the outcome names the refusing step and its reply code only", async (
     await Promise.all([auth.close(), rcpt.close(), silent.close(), ok.close()]);
   }
 });
+
+const GOOGLE: Record<string, string> = {
+  MOTION_SMTP_HOST: "127.0.0.1",
+  MOTION_SMTP_TLS: "none",
+  MOTION_SMTP_USER: "google-user@example.invalid",
+  MOTION_SMTP_PASSWORD: "google-fixture",
+  MOTION_MAIL_FROM: "Yula Lab <no-reply@example.invalid>",
+};
+const AMAZON: Record<string, string> = {
+  MOTION_AMAZON_SMTP_HOST: "127.0.0.1",
+  MOTION_AMAZON_SMTP_TLS: "none",
+  MOTION_AMAZON_SMTP_USER: "amazon-user",
+  MOTION_AMAZON_SMTP_PASSWORD: "amazon-fixture",
+};
+
+Deno.test("the switch sends the same mail through the other sender, and back", async () => {
+  const google = new FakeSmtp();
+  const amazon = new FakeSmtp();
+  try {
+    const values: Record<string, string> = {
+      ...GOOGLE,
+      ...AMAZON,
+      MOTION_SMTP_PORT: String(google.port),
+      MOTION_AMAZON_SMTP_PORT: String(amazon.port),
+    };
+    const message = { to: "parent@example.invalid", subject: "s", text: "t" };
+    const counts: number[][] = [];
+    for (const sender of [undefined, "amazon", "google", " amazon\n", ""]) {
+      if (sender === undefined) delete values.MOTION_MAIL_SENDER;
+      else values.MOTION_MAIL_SENDER = sender;
+      const { config } = readSmtpConfig((name) => values[name]);
+      assert(config && await sendSmtpMail(config, message), `sent: ${sender}`);
+      counts.push([google.mails.length, amazon.mails.length]);
+    }
+    assert(
+      JSON.stringify(counts) === "[[1,0],[1,1],[2,1],[2,2],[3,2]]",
+      `one mail each time, at the chosen sender: ${JSON.stringify(counts)}`,
+    );
+    assert(
+      google.mails.every((m) =>
+        m.auth === "\0google-user@example.invalid\0google-fixture"
+      ) && amazon.mails.every((m) =>
+        m.auth === "\0amazon-user\0amazon-fixture"
+      ),
+      "each server sees only its own sign-in",
+    );
+    for (const mail of [...google.mails, ...amazon.mails]) {
+      assert(
+        mail.from === "<no-reply@example.invalid>" &&
+          mail.headers["from"] === "Yula Lab <no-reply@example.invalid>" &&
+          mail.subject === "s" && mail.text === "t",
+        "the reader sees the same sender and text",
+      );
+    }
+  } finally {
+    await Promise.all([google.close(), amazon.close()]);
+  }
+});
+
+Deno.test("the backup has its own settings and the same rules", () => {
+  const read = (values: Record<string, string>) =>
+    readSmtpConfig((name) => values[name]);
+  const remote: Record<string, string> = {
+    ...AMAZON,
+    MOTION_AMAZON_SMTP_HOST: "email-smtp.eu-central-1.amazonaws.com",
+    MOTION_MAIL_FROM: GOOGLE.MOTION_MAIL_FROM,
+    MOTION_MAIL_SENDER: "amazon",
+  };
+  const { MOTION_AMAZON_SMTP_TLS: _, ...base } = remote;
+  const config = read(base).config;
+  assert(
+    config?.host === "email-smtp.eu-central-1.amazonaws.com" &&
+      config.port === 465 && config.tls === "implicit",
+    "465 with implicit TLS, without any Google setting",
+  );
+  const cases: [Record<string, string>, string][] = [
+    [{ ...base, MOTION_MAIL_SENDER: "Amazon" }, "invalid:MOTION_MAIL_SENDER"],
+    [{ ...base, MOTION_MAIL_SENDER: "other" }, "invalid:MOTION_MAIL_SENDER"],
+    [remote, "invalid:MOTION_AMAZON_SMTP_TLS"],
+    [
+      { ...base, MOTION_AMAZON_SMTP_TLS: "starttls" },
+      "invalid:MOTION_AMAZON_SMTP_TLS",
+    ],
+    [
+      { ...base, MOTION_AMAZON_SMTP_PORT: "x" },
+      "invalid:MOTION_AMAZON_SMTP_PORT",
+    ],
+    [
+      { ...base, MOTION_AMAZON_SMTP_PORT: "0" },
+      "invalid:MOTION_AMAZON_SMTP_PORT",
+    ],
+    [{ ...base, MOTION_MAIL_FROM: "" }, "missing:MOTION_MAIL_FROM"],
+    // Google complete, Amazon not: no silent way back to Google.
+    [
+      { ...GOOGLE, MOTION_MAIL_SENDER: "amazon" },
+      "missing:MOTION_AMAZON_SMTP_HOST",
+    ],
+    [
+      { ...GOOGLE, ...base, MOTION_AMAZON_SMTP_USER: "" },
+      "missing:MOTION_AMAZON_SMTP_USER",
+    ],
+    [
+      { ...GOOGLE, ...base, MOTION_AMAZON_SMTP_PASSWORD: " " },
+      "missing:MOTION_AMAZON_SMTP_PASSWORD",
+    ],
+    // And the backup alone does not switch itself on.
+    [{ ...base, MOTION_MAIL_SENDER: "" }, "missing:MOTION_SMTP_HOST"],
+  ];
+  for (const [values, issue] of cases) {
+    const found = read(values);
+    assert(
+      found.config === undefined && found.issue === issue,
+      `${issue}: ${found.issue}`,
+    );
+  }
+});

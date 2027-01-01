@@ -321,7 +321,8 @@ def whole_run() -> None:
     same_moment()
     grants(False)
     sql("delete from auth.users; delete from public.motion_cleanup_runs;"
-        " delete from public.motion_deleted_account_receipts")
+        " delete from public.motion_deleted_account_receipts;"
+        " delete from public.motion_unconsented_counts")
     goes = [candidate(f"goes{i}") for i in range(2)]
     pays = candidate("pays")
     adult = sign_up("adult", 400)

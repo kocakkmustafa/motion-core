@@ -30,7 +30,7 @@ Needed by every case of O2-107, by none of O2-106, O2-108 and O2-109. A store's 
 - Not in the list: the free trial of Motion+ (closed), an old Apple purchase without an account mark (O2-049), and seven days without a connection (the founder's own list).
 
 ## Parents (O2-108)
-The mail leaves only with `MOTION_SMTP_HOST` and what a person enters in the panel: `MOTION_SMTP_USER`, `MOTION_SMTP_PASSWORD`, `MOTION_MAIL_FROM`, `MOTION_CONSENT_DIGEST_KEY`. The page behind the link (`MOTION_CONSENT_PAGE_URL`) must ask the trial project; at another address than ours it also needs `MOTION_CONSENT_ALLOWED_ORIGINS`. Without such a page send the page's own requests by hand; the token is the last part of the link in the mail:
+(Google's settings; the backup sender has its own, `docs/94`.) The mail leaves only with `MOTION_SMTP_HOST` and what a person enters in the panel: `MOTION_SMTP_USER`, `MOTION_SMTP_PASSWORD`, `MOTION_MAIL_FROM`, `MOTION_CONSENT_DIGEST_KEY`. The page behind the link (`MOTION_CONSENT_PAGE_URL`) must ask the trial project; at another address than ours it also needs `MOTION_CONSENT_ALLOWED_ORIGINS`. Without such a page send the page's own requests by hand; the token is the last part of the link in the mail:
 
     printf '{"action":"view","token":"%s"}' "$TOKEN" | curl -sS -X POST -H 'Content-Type: application/json' --data @- "https://$MOTION_TRIAL_REF.supabase.co/functions/v1/motion-parental-consent"
 

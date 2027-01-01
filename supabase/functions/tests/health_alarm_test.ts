@@ -163,6 +163,12 @@ const NAMES = [
   "MOTION_SMTP_USER",
   "MOTION_SMTP_PASSWORD",
   "MOTION_MAIL_FROM",
+  "MOTION_MAIL_SENDER",
+  "MOTION_AMAZON_SMTP_HOST",
+  "MOTION_AMAZON_SMTP_PORT",
+  "MOTION_AMAZON_SMTP_TLS",
+  "MOTION_AMAZON_SMTP_USER",
+  "MOTION_AMAZON_SMTP_PASSWORD",
 ];
 
 let epoch = 0;
@@ -614,6 +620,46 @@ function setUp(smtp: FakeSmtp): void {
   Deno.env.set("MOTION_SMTP_PASSWORD", "fixture");
   Deno.env.set("MOTION_MAIL_FROM", "Yula Lab <sender@example.invalid>");
 }
+
+Deno.test("handler: switched to the backup sender, the alarm goes out there only", async () => {
+  await fresh(false);
+  const usual = new FakeSmtp();
+  const backup = new FakeSmtp();
+  try {
+    setUp(usual);
+    Deno.env.set("MOTION_MAIL_SENDER", "amazon");
+    const lines = await logged(async () => {
+      const unready = await call();
+      assertEquals(
+        [unready.status, await unready.json()],
+        [503, { error: "not_configured" }],
+        "without its settings nobody is told, and the watch turns red",
+      );
+    });
+    assertEquals(lines, [
+      '{"event":"motion_health_alarm_setup","issue":"missing:MOTION_AMAZON_SMTP_HOST"}',
+    ], "names the setting");
+    Deno.env.set("MOTION_AMAZON_SMTP_HOST", "127.0.0.1");
+    Deno.env.set("MOTION_AMAZON_SMTP_PORT", String(backup.port));
+    Deno.env.set("MOTION_AMAZON_SMTP_TLS", "none");
+    Deno.env.set("MOTION_AMAZON_SMTP_USER", "backup-user");
+    Deno.env.set("MOTION_AMAZON_SMTP_PASSWORD", "backup-fixture");
+    db.limiterDown = true;
+    const response = await call();
+    assertEquals(
+      [response.status, await response.json()],
+      [200, { result: "ok", mail: "sent" }],
+      "answer",
+    );
+    assertEquals(
+      [usual.mails.length, backup.mails.map((m) => m.to)],
+      [0, [`<${RECIPIENT}>`]],
+      "one mail, at the backup",
+    );
+  } finally {
+    await Promise.all([usual.close(), backup.close()]);
+  }
+});
 
 Deno.test("handler: the mail reaches the one test recipient, and carries nothing else", async () => {
   await fresh(false);

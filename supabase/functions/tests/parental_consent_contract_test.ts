@@ -775,6 +775,67 @@ Deno.test("an app password stored with Google's spaces still logs in", async () 
   }
 });
 
+Deno.test("switched to the backup sender, the parent mail goes out there only", async () => {
+  reset();
+  const backup = new FakeSmtp();
+  const settings = {
+    MOTION_MAIL_SENDER: "amazon",
+    MOTION_AMAZON_SMTP_HOST: "127.0.0.1",
+    MOTION_AMAZON_SMTP_PORT: String(backup.port),
+    MOTION_AMAZON_SMTP_TLS: "none",
+    MOTION_AMAZON_SMTP_USER: "backup-user",
+    MOTION_AMAZON_SMTP_PASSWORD: "backup-fixture",
+  };
+  const ask = () =>
+    capturingErrors(() =>
+      post(
+        { action: "request", parentEmail: "p@example.invalid" },
+        "teen-token",
+      )
+    );
+  try {
+    await ask();
+    const [usual] = mails;
+    for (const [name, value] of Object.entries(settings)) {
+      Deno.env.set(name, value);
+    }
+    reset();
+    const { result, logged } = await ask();
+    assert(result.status === 200 && logged.length === 0, "accepted");
+    assert(mails.length === 0, "nothing at the usual sender");
+    assert(backup.mails.length === 1, "one mail at the backup");
+    const [mail] = backup.mails;
+    assert(mail.auth === "\0backup-user\0backup-fixture", "its own sign-in");
+    const withoutToken = (text: string) =>
+      text.replace(/#token=\S+/, "#token=");
+    assert(
+      mail.headers["from"] === usual.headers["from"] &&
+        mail.to === usual.to && mail.subject === usual.subject &&
+        withoutToken(mail.text) === withoutToken(usual.text),
+      "the same mail as before",
+    );
+    // A refusal there answers as before and does not wake the usual sender.
+    reset();
+    backup.options = { authReply: "535 Authentication Credentials Invalid" };
+    const refused = await ask();
+    assert(
+      refused.result.status === 503 &&
+        (await refused.result.json()).error === "mail_unavailable",
+      "503 mail_unavailable",
+    );
+    assert(
+      JSON.stringify(refused.logged) === JSON.stringify([
+        '{"event":"motion_consent_mail_failed","failure":"auth","stage":"auth","code":535}',
+      ]),
+      `${refused.logged}`,
+    );
+    assert(mails.length === 0 && backup.mails.length === 1, "no second try");
+  } finally {
+    for (const name of Object.keys(settings)) Deno.env.delete(name);
+    await backup.close();
+  }
+});
+
 Deno.test("a fresh pending request is rate limited", async () => {
   reset();
   await post(
