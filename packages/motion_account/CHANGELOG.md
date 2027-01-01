@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased (a deletion while the app stands still)
+
+Only for hosts that pass a `lastConfirmationStore`. No signature that a host uses changes.
+
+- `deleteCommonAccount`: the five seconds for clearing the record of the last confirmation count only while the app runs. Before, an app that stood still for longer than that (paused, or its thread was busy) ended the wait although the store needed only milliseconds; the deletion was not sent and the page said that the request failed. A store that really hangs still ends it after five seconds.
+- Unchanged: the whole operation keeps its 20 seconds by the clock.
+
 ## Unreleased (account wording, Turkish and Hindi)
 
 Text only; no API, string id or behaviour change. Hosts show the new sentences after moving their pin.

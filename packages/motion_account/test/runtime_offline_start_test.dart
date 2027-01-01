@@ -62,6 +62,8 @@ class _Confirmations implements MotionLastConfirmationStore {
   bool hangs = false;
   bool clearFails = false;
   bool clearHangs = false;
+  // The whole app gets no turn for this long, right when the clear begins.
+  Duration standstill = Duration.zero;
   Future<void> _reach() async {
     if (hangs) await Completer<void>().future;
     if (fails) throw const FileSystemException('synthetic');
@@ -84,6 +86,11 @@ class _Confirmations implements MotionLastConfirmationStore {
     await _reach();
     if (clearHangs) await Completer<void>().future;
     if (clearFails) throw const FileSystemException('synthetic');
+    if (standstill > Duration.zero) {
+      sleep(standstill);
+      // The storage itself is quick, but answers only in a later turn.
+      await Directory.systemTemp.stat();
+    }
     record = null;
   }
 }
@@ -458,6 +465,17 @@ void main() {
         throwsA(isA<MotionOperationUnknown>()),
       );
       expect(deletions.single?.userId, isEmpty, reason: 'nobody\'s record');
+      await nextStartWithoutNetworkIsClosed();
+    });
+
+    test('is sent after the app stood still during the clear', () async {
+      await confirmedOnline();
+      confirmations.standstill = const Duration(milliseconds: 5500);
+      await expectLater(
+        runtime!.account.deleteCommonAccount(),
+        throwsA(isA<MotionOperationUnknown>()),
+      );
+      expect(deletions, [null], reason: 'cleared, then sent');
       await nextStartWithoutNetworkIsClosed();
     });
 

@@ -9,6 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:motion_account/motion_account.dart';
+import 'package:motion_account/src/motion_account_deadline.dart'
+    show MotionDeadline;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 const _alice = '00000000-0000-4000-8000-000000000001';
@@ -111,6 +113,48 @@ Matcher _unknown(MotionAccountOperation operation) =>
     );
 
 void main() {
+  group('a limit for work on the device', () {
+    const limit = Duration(milliseconds: 400);
+    // Work of a moment, begun right before the app stands still.
+    Future<String> quick() async {
+      sleep(limit * 2);
+      await Directory.systemTemp.stat();
+      return 'done';
+    }
+
+    test('does not count a standstill', () async {
+      final whole = MotionDeadline(_wait);
+      addTearDown(whole.close);
+      final begun = Completer<void>();
+      final work = begun.future.then((_) => quick());
+      final race = whole.raceWithin(limit, work, onDevice: true);
+      begun.complete();
+      expect(await race, 'done');
+    });
+
+    test('still ends work that hangs, and is not longer', () async {
+      final whole = MotionDeadline(_wait);
+      addTearDown(whole.close);
+      final clock = Stopwatch()..start();
+      await expectLater(
+        whole.raceWithin(limit, Completer<void>().future, onDevice: true),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(clock.elapsed, greaterThanOrEqualTo(limit));
+      expect(clock.elapsed, lessThan(limit * 3));
+    });
+
+    test('ends with the whole operation', () async {
+      final whole = MotionDeadline(_short);
+      final clock = Stopwatch()..start();
+      await expectLater(
+        whole.raceWithin(_wait, Completer<void>().future, onDevice: true),
+        throwsA(isA<TimeoutException>()),
+      );
+      expect(clock.elapsed, lessThan(_wait));
+    });
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('T07/T08 Auth mutations', () {
