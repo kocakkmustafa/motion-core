@@ -217,6 +217,14 @@
    "veri_kaybi_riski": "var",
    "veri_kaybi_aciklama": "Migration satır silmez ve değiştirmez, hiçbir işi açmaz. Ancak kurucunun onayıyla elle başlatılan hesap temizliğinin bir durma nedenini yeni auth sürümünde kaldırır; o temizlik hesap siler.",
    "uygulamalara_etkisi": "Yok: istemciler ve uç işlevler bu işlevi çağırmaz."
+  },
+  {
+   "dosya": "20270102100000_motion_cleanup_stops_after_lock.sql",
+   "ne_degisir": "motion_cleanup_delete_one() işlevini create or replace eder: durma nedenleri (motion_cleanup_stops) hesap kilitlendikten sonra bir kez daha sorulur. Neden varsa çağrı 'motion_cleanup_stop: ...' ile geri çevrilir, hesap kalır, koşu biter. Başka davranış değişmez; işlevi yine hiçbir rol çalıştıramaz.",
+   "geri_alma": "Yeni migration ile işlevin 20261222150000 dosyasındaki gövdesi create or replace edilir; durma nedenleri o zaman yine yalnız koşunun başında sorulur.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Migration satır silmez ve değiştirmez, hiçbir işi açmaz ve yetki vermez. Değişiklik silmeyi yalnız daraltır: eskiden silinmeyen hiçbir hesap silinmez.",
+   "uygulamalara_etkisi": "Yok: istemciler ve uç işlevler bu işlevi çağırmaz."
   }
  ]
 }

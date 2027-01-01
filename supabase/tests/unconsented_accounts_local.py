@@ -118,7 +118,10 @@ def digest(u: str) -> str:
 
 
 def open_run(u: str) -> str:
-    """A running run for one account, written directly: here only the last step counts."""
+    """A running run for one account, written directly: here only the last step counts.
+    Last month's count is written new each time, so nothing else stops the deletion."""
+    sql("delete from public.motion_unconsented_counts; select public.motion_unconsented_count_store();"
+        " update public.motion_unconsented_counts set taken_at = now() - interval '20 days'")
     return sql("insert into public.motion_cleanup_runs (n, fingerprint, state, started_at) values"
                f" (1, public.motion_digest_list_hash(array['{digest(u)}']), 'running', now())"
                " returning id")
@@ -194,6 +197,22 @@ def same_moment() -> None:
                     " select pg_sleep(2); commit;",
                     f"select public.motion_cleanup_delete_one({run}, array['{d}'], '{d}')")
     check("the parent approves while the deletion waits: kept", b == "kept" and alive(u), b[-60:])
+    # A company's directory points to the account. A table of ours takes the
+    # place of auth.scim_users, which not every version of the auth service has.
+    installed = sql("select pg_get_functiondef('public.motion_cleanup_stops()'::regprocedure)")
+    check("the clean-up looks at the directory", "auth.scim_users" in installed)
+    sql("create table public.motion_test_directory"
+        " (user_id uuid references auth.users (id) on delete set null);"
+        + installed.replace("auth.scim_users", "public.motion_test_directory"))
+    u = candidate("directory")
+    run, d = open_run(u), digest(u)
+    a, b = together(f"begin; insert into public.motion_test_directory values ('{u}');"
+                    " select pg_sleep(2); commit;",
+                    f"select public.motion_cleanup_delete_one({run}, array['{d}'], '{d}')")
+    check("a directory user is linked while the deletion waits: refused, the account stays",
+          "ERROR" not in a and "motion_cleanup_stop: directory_user_stays_behind" in b and alive(u),
+          b[-90:])
+    sql(installed + "; drop table public.motion_test_directory")
     # under a stricter level the second look would be blind: refused
     u = candidate("level")
     run, d = open_run(u), digest(u)
