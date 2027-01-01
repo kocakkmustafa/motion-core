@@ -861,6 +861,8 @@ begin
     ('unknown_linked_table',
       $$create table public.motion_something_new (user_id uuid references auth.users(id) on delete cascade)$$),
     ('unknown_linked_table',
+      $$create table public.motion_something_new (user_id uuid references auth.users(id) on delete set null)$$),
+    ('unknown_linked_table',
       $$alter table public.motion_profiles drop constraint motion_profiles_user_id_fkey, add foreign key (user_id) references auth.users(id)$$),
     ('rules_changed,dropped_to_zero_unexplained',
       $$select pg_temp.patch('public.motion_consent_age(text)', '''FR'' then 15', '''FR'' then 14')$$),
@@ -881,6 +883,27 @@ begin
     exception when sqlstate 'P0099' then null;
     end;
   end loop;
+end;
+$test$;
+
+-- Newer auth services only: a person sent by a company's directory would stay
+-- behind with name and mail address, so one such row stops every run.
+do $test$
+begin
+  if to_regclass('auth.scim_users') is null then
+    raise notice 'auth.scim_users is not there: its stop is not tried';
+    return;
+  end if;
+  begin
+    execute $$insert into auth.sso_providers (id) values (pg_temp.uid(900))$$;
+    execute $$insert into auth.scim_users (id, sso_provider_id, resource)
+      values (pg_temp.uid(901), pg_temp.uid(900), '{"userName": "invented"}')$$;
+    if pg_temp.stops() <> 'directory_user_stays_behind' then
+      raise exception 'a directory user must stop the run: %', pg_temp.stops();
+    end if;
+    raise exception using errcode = 'P0099';
+  exception when sqlstate 'P0099' then null;
+  end;
 end;
 $test$;
 
