@@ -209,6 +209,14 @@
    "veri_kaybi_riski": "var",
    "veri_kaybi_aciklama": "Migration kendisi satır silmez ve değiştirmez. İş çalışınca eski sayaçlar ve 3 yılı geçmiş makbuzlar kalıcı gider (bilerek). Satın alma, deneme, onay, ret, geri çekme ve hesap kayıtları silinmez.",
    "uygulamalara_etkisi": "Yok: hız sınırı penceresi dakikalarla ölçülür, silinen sayaç hiçbir sınırı gevşetmez. İstemciler ve uç işlevler bu işlevleri çağırmaz."
+  },
+  {
+   "dosya": "20270101150000_motion_cleanup_newer_auth_tables.sql",
+   "ne_degisir": "motion_cleanup_stops() işlevini create or replace eder: auth.mfa_recovery_code_sets hesapla birlikte silindiği için bilinen tablolara eklenir; auth.scim_users hesap silinince yalnız bağını boşalttığı için ancak boşken kabul edilir, içinde tek satır varsa 'directory_user_stays_behind' ile durur. Tanınmayan her tablo temizliği durdurmayı sürdürür.",
+   "geri_alma": "Yeni migration ile işlevin 20261222150000 dosyasındaki gövdesi create or replace edilir; temizlik o zaman yeni auth sürümünde yine 'unknown_linked_table' ile durur (güvenli taraf).",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Migration satır silmez ve değiştirmez, hiçbir işi açmaz. Ancak kurucunun onayıyla elle başlatılan hesap temizliğinin bir durma nedenini yeni auth sürümünde kaldırır; o temizlik hesap siler.",
+   "uygulamalara_etkisi": "Yok: istemciler ve uç işlevler bu işlevi çağırmaz."
   }
  ]
 }
