@@ -907,15 +907,31 @@ begin
 end;
 $test$;
 
--- The same on every version of the auth service: a table of ours takes the
--- place of the directory in the installed function. Empty it is accepted
--- although it only lets go of a deleted account; with one row it is not.
+-- The same on every version of the auth service: where the directory does not
+-- exist, a table of ours takes its place in the installed function. Empty it
+-- is accepted although it only lets go of a deleted account; with one row it
+-- is not.
 create function pg_temp.directory() returns void language plpgsql as $$
 begin
-  create table public.motion_test_directory (
-    user_id uuid references auth.users (id) on delete set null);
-  perform pg_temp.patch('public.motion_cleanup_stops()',
-    'auth.scim_users', 'public.motion_test_directory');
+  if to_regclass('auth.scim_users') is null then
+    create table public.motion_test_directory (
+      user_id uuid references auth.users (id) on delete set null);
+    perform pg_temp.patch('public.motion_cleanup_stops()',
+      'auth.scim_users', 'public.motion_test_directory');
+  end if;
+end $$;
+create function pg_temp.directory_row(p_user uuid) returns void
+language plpgsql as $$
+begin
+  if to_regclass('auth.scim_users') is null then
+    insert into public.motion_test_directory values (p_user);
+  else
+    execute 'insert into auth.sso_providers (id) values ($1)'
+      using pg_temp.uid(900);
+    execute 'insert into auth.scim_users (id, sso_provider_id, resource, user_id)'
+      || ' values ($1, $2, ''{"userName": "invented"}'', $3)'
+      using pg_temp.uid(901), pg_temp.uid(900), p_user;
+  end if;
 end $$;
 do $test$
 begin
@@ -924,7 +940,7 @@ begin
     if pg_temp.stops() <> 'none' then
       raise exception 'an empty directory must not stop a run: %', pg_temp.stops();
     end if;
-    insert into public.motion_test_directory values (null);
+    perform pg_temp.directory_row(null);
     if pg_temp.stops() <> 'directory_user_stays_behind' then
       raise exception 'a directory user must stop the run: %', pg_temp.stops();
     end if;
@@ -1129,7 +1145,7 @@ begin
   -- a reason to stop that came up after the start: refused, the account stays
   begin
     perform pg_temp.directory();
-    insert into public.motion_test_directory values (pg_temp.uid(1));
+    perform pg_temp.directory_row(pg_temp.uid(1));
     perform pg_temp.refused('stop: directory_user_stays_behind',
       pg_temp.del(r, p, pg_temp.dig(1)));
     if not exists (select 1 from auth.users where id = pg_temp.uid(1))
