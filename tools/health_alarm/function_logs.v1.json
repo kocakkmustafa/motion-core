@@ -19,6 +19,10 @@
       "console.error(JSON.stringify({ event: \"motion_auth_lookup_unavailable\", endpoint: \"check-membership\", status: null, threw: true, }))",
       "console.error(JSON.stringify({ event: \"motion_auth_lookup_unavailable\", endpoint: \"check-membership\", status: authLookupStatus(authError), threw: false, }))"
     ],
+    "motion-family-plan/index.ts": [
+      "console.error(JSON.stringify({ event: \"motion_auth_lookup_unavailable\", endpoint: FAMILY_RATE.endpoint, status: authLookupStatus(lookup.error), }))",
+      "console.error(JSON.stringify({ event: \"motion_family_plan_unavailable\", step: known?.step ?? \"unexpected\", code: known?.code ?? null, }))"
+    ],
     "motion-health-alarm/index.ts": [
       "console.error(JSON.stringify({ event: \"motion_health_alarm_setup\", issue }))",
       "console.error(JSON.stringify({ event: \"motion_health_alarm_mail_failed\", failure: outcome.failure, stage: outcome.stage, ...(outcome.code === undefined ? {} : { code: outcome.code }), }))"

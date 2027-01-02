@@ -28,11 +28,11 @@ import {
   type MotionStore,
 } from "./motion_purchase_claim.ts";
 import {
-  errorCode,
   FAMILY_PLACES,
   familySeats,
   FamilyUnavailable,
 } from "./motion_family_seats.ts";
+import { errorCode } from "./motion_ostinato_progress_table.ts";
 
 export const FAMILY_PLAN_ENV = "MOTION_FAMILY_PLAN";
 

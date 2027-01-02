@@ -6,6 +6,7 @@
 // at the same moment (three places, one place per person, a code used once)
 // are keys and single statements of the database, not checks made here.
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.117.1";
+import { errorCode } from "./motion_ostinato_progress_table.ts";
 
 const TABLE = "motion_family_seats";
 const COLUMNS =
@@ -37,13 +38,6 @@ export class FamilyUnavailable extends Error {
   constructor(readonly step: string, readonly code: string | null = null) {
     super("family_unavailable");
   }
-}
-
-export function errorCode(error: unknown): string | null {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === "string" && /^[A-Za-z0-9]{1,10}$/.test(code)
-    ? code
-    : null;
 }
 
 export function familySeats(admin: SupabaseClient, appId: string) {

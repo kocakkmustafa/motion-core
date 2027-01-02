@@ -13,6 +13,7 @@ Read 2026-12-24 (O2-116, release condition B20): all nine functions and every sh
 | `motion-offer-eligibility`, `motion-delete-account` | none of their own | | |
 | `motion-store-notifications` | none of its own; through the shared store check `motion_membership_unknown_provider_response` | `store` | `apple` or `google` |
 | `motion-ostinato-progress` | `motion_auth_lookup_unavailable`, `motion_ostinato_progress_unavailable` | `step`, `code` | fixed word of the step; error code of the database |
+| `motion-family-plan` (added 2027-01-02) | `motion_auth_lookup_unavailable`, `motion_family_plan_unavailable` | `endpoint`, `status`, `step`, `code` | fixed words; number of the sign-in service's answer or nothing; error code of the database |
 | `motion-parental-consent` | `motion_consent_mail_failed`, `motion_consent_key_config`, `motion_consent_forget_failed`, `motion_consent_unclaim_failed`, `motion_consent_trace_failed`, `motion_consent_reopen_failed` | `failure`, `stage`, `code`, `issue` | fixed words; the mail server's three-digit answer, never its text; name of the setting that is missing or wrong, never its value |
 | `motion-observe` | `motion_observation_recipient_invalid`, `motion_observation_failed`, `motion_observation_delivery_failed` | `code` | error code of the database; for the delivery the receiving service's three-digit answer or the word `network` |
 | `motion-health-alarm` | `motion_health_alarm_setup`, `motion_health_alarm_mail_failed` | `issue`, `failure`, `stage`, `code` | as for the parent mail |

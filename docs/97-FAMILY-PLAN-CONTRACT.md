@@ -1,6 +1,6 @@
 # Family plan: server contract
 
-Status: written 2027-01-02 (O2, row OS-51), before the code; the code follows this page. Switched off: nothing here answers until `MOTION_FAMILY_PLAN` is `on`. No store product and no price exists yet.
+Status: written 2027-01-02 (row OS-51) before the code, `supabase/functions/motion-family-plan` and `_shared/motion_family_*.ts`. Switched off: nothing here answers until `MOTION_FAMILY_PLAN` is `on`. No store product and no price exists yet.
 
 One membership for up to four people: the person who bought it (the owner) and up to three others. Each has an account and progress of their own. Nobody sees anybody's progress, e-mail address or account id.
 
@@ -79,7 +79,7 @@ The app must accept unknown fields.
 
 ## Errors
 
-Body `{ "error": "<code>" }`. In the order they are checked:
+Body `{ "error": "<code>" }`. In the order they are checked, except that the two narrow limits of `join` and `invite` (below) count only a try that gets as far as the code or a free place:
 
 | Status | `error` | When | What the app does |
 |---|---|---|---|
@@ -116,3 +116,12 @@ The member has no row in `motion_entitlements`, so a screen that reads "valid un
 ## For a made-up server
 
 Cases worth a journey: owner with three empty places; an open invitation; four people; the fifth (`places_full`); join, join again (`already_member`), wrong code; removed by the owner; left; plan ended (owner and member side); restricted teenager; no age; store not reachable (`active: null`); family switched off.
+
+## On the server
+
+- Table `motion_family_seats` (migrations `20270102130000`, `20270102130100`), reached only with the server key. Three places, one place per person and app, a code used once: keys and single statements of the database, so they hold for calls at the same moment.
+- What is kept about a person: that an account has a place in another account's plan and since when; the owner's note (`label`); counters of the limits. Of a code only its SHA-256. All of it goes with either account. A used code is gone; an invitation that ran out is removed when the owner makes the next one.
+- Log lines name a step and an error code, never a person, place, note or code.
+
+**Before it is switched on** (each a live step of its own, on the founder's word): the two migrations; the functions `motion-family-plan`, `motion-check-membership`, `motion-verify-purchase`, `motion-store-notifications`; the store products in the same subscription group as the individual plan (otherwise a person can hold both); the privacy text says what the owner and a member learn about each other (that the place is taken, nothing else); then `MOTION_FAMILY_PLAN=on`.
+**Way back:** unset `MOTION_FAMILY_PLAN`. Members lose access with their next check, owners keep theirs, places stay stored and count again when it is switched on. The functions may go back to the version before only while no family product is sold: that version does not know the product and would take the owner's right back.
