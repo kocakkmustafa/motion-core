@@ -133,7 +133,7 @@ export function readSmtpConfig(
   );
   if (!prefix) return { issue: "invalid:MOTION_MAIL_SENDER" };
   const host = get(`${prefix}HOST`)?.trim();
-  const user = get(`${prefix}USER`);
+  const user = get(`${prefix}USER`)?.trim();
   const password = normalizeSmtpPassword(get(`${prefix}PASSWORD`));
   const from = get("MOTION_MAIL_FROM")?.trim();
   const tls = (get(`${prefix}TLS`) ?? "implicit").trim();

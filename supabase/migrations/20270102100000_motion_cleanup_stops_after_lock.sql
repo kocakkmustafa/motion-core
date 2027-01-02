@@ -1,17 +1,13 @@
--- O2-054: the deletion of one account asks the reasons to stop again, after it
--- has locked the account. Until now only the start of a run asked them, so a
--- reason that came up during a run (for example a row in a directory table
--- that only lets go of the account) was not seen any more.
+-- O2-054: motion_cleanup_delete_one() also asks motion_cleanup_stops() after it
+-- has locked the account. With a reason the call is refused
+-- ('motion_cleanup_stop: ...', the same answer as from motion_cleanup_begin):
+-- the account stays and the caller ends the run. Everything else is the text
+-- of 20261222150000.
 --
--- With a reason the call is refused ('motion_cleanup_stop: ...', as at the
--- start): the account stays and the caller has to end the run. Everything else
--- is the text of 20261222150000.
---
--- Applying this removes and changes no row and schedules nothing. Afterwards
--- still no role may run the function, its owner included. PostgreSQL replaces a
--- function only for somebody who may run it, so the owner gets that right for
--- the one statement and loses it again in the same transaction: nobody else
--- ever sees it.
+-- Applying this removes and changes no row and schedules nothing. The rights
+-- are the same before and after: no role may run the function. PostgreSQL
+-- replaces a function only for a role that may run it, so the owner gets that
+-- right for the one statement and gives it back in the same transaction.
 
 set local lock_timeout = '5s';
 
@@ -86,8 +82,8 @@ begin
     if v_ready is not true then
       v_result := 'kept';
     else
-      -- The reasons to stop, asked again: the start saw the state before this
-      -- lock. A new statement too. With a reason the account stays.
+      -- The reasons to stop, in a new statement as well. With a reason the
+      -- account stays.
       select string_agg(s, ',') into v_stops
         from public.motion_cleanup_stops() s;
       if v_stops is not null then

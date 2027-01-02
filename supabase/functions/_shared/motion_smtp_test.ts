@@ -456,6 +456,22 @@ Deno.test("the backup has its own settings and the same rules", () => {
       config.port === 465 && config.tls === "implicit",
     "465 with implicit TLS, without any Google setting",
   );
+  for (
+    const [values, name] of [
+      [GOOGLE, "MOTION_SMTP_USER"],
+      [base, "MOTION_AMAZON_SMTP_USER"],
+    ] as const
+  ) {
+    assert(
+      read({ ...values, [name]: ` ${values[name]}\r\n` }).config?.user ===
+        values[name],
+      `${name}: blanks around a pasted value are dropped`,
+    );
+    assert(
+      read({ ...values, [name]: " \n" }).issue === `missing:${name}`,
+      `${name}: only blanks is missing`,
+    );
+  }
   const cases: [Record<string, string>, string][] = [
     [{ ...base, MOTION_MAIL_SENDER: "Amazon" }, "invalid:MOTION_MAIL_SENDER"],
     [{ ...base, MOTION_MAIL_SENDER: "other" }, "invalid:MOTION_MAIL_SENDER"],
