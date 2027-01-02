@@ -83,8 +83,18 @@ async function handle(request: Request): Promise<Response> {
   if (!body) return refuse("invalid_request", 400);
   if (body.expectedUserId !== userId) return refuse("account_changed", 409);
   return Response.json(
-    await familyActions(admin, userId, body.appId, new Date()).run(body),
+    await familyActions(admin, userId, body.appId, new Date())
+      .run(body, logUnavailable),
   );
+}
+
+function logUnavailable(error: unknown): void {
+  const known = error instanceof FamilyUnavailable ? error : null;
+  console.error(JSON.stringify({
+    event: "motion_family_plan_unavailable",
+    step: known?.step ?? "unexpected",
+    code: known?.code ?? null,
+  }));
 }
 
 Deno.serve(async (request: Request) => {
@@ -95,12 +105,7 @@ Deno.serve(async (request: Request) => {
     if (error instanceof FamilyRefusal) {
       response = error.response ?? refuse(error.error, error.status);
     } else {
-      const known = error instanceof FamilyUnavailable ? error : null;
-      console.error(JSON.stringify({
-        event: "motion_family_plan_unavailable",
-        step: known?.step ?? "unexpected",
-        code: known?.code ?? null,
-      }));
+      logUnavailable(error);
       response = refuse("server_unavailable", 503);
     }
   }

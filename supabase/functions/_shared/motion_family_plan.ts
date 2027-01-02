@@ -445,7 +445,12 @@ export function familyActions(
   }
 
   return {
-    async run(request: FamilyRequest) {
+    /**
+     * Once a change is stored the answer says so, whatever happens while the
+     * state is read again: `status` is null then and `note` gets the reason.
+     * A code that is not handed out now could never be read again.
+     */
+    async run(request: FamilyRequest, note: (reason: unknown) => void) {
       let made: Awaited<ReturnType<typeof invite>> | undefined;
       if (request.action === "invite") made = await invite(request.label);
       if (request.action === "join") await join(request.code);
@@ -453,7 +458,14 @@ export function familyActions(
         await seats.remove(userId, request.seatId);
       }
       if (request.action === "leave") await seats.leave(userId);
-      return { status: await status(), ...(made ? { invite: made } : {}) };
+      let state: Awaited<ReturnType<typeof status>> | null = null;
+      try {
+        state = await status();
+      } catch (reason) {
+        if (request.action === "status") throw reason;
+        note(reason);
+      }
+      return { status: state, ...(made ? { invite: made } : {}) };
     },
   };
 }

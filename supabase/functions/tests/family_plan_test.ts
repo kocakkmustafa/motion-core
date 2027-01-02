@@ -968,8 +968,13 @@ test("a database that does not answer is 503 everywhere, with a line that names 
     ]
   ) {
     broken = new Set([name]);
-    for (const action of ["status", "leave"]) {
-      await refused(act(fresh, action), 503, "server_unavailable", name);
+    await refused(act(fresh, "status"), 503, "server_unavailable", name);
+    if (name === "motion_family_seats") {
+      await refused(act(fresh, "leave"), 503, "server_unavailable", name);
+    } else {
+      // Leaving itself went through; only the look afterwards did not.
+      const left = await act(fresh, "leave");
+      same([left.status, left.body], [200, { status: null }], name);
     }
     await refused(
       act(fresh, "join", { code }),
@@ -990,6 +995,54 @@ test("a database that does not answer is 503 everywhere, with a line that names 
     "only event, step and code",
   );
   same(seats.length, 2, "nothing changed");
+});
+
+test("a change that is stored is never answered as if nothing happened", async () => {
+  const owner = await signUp();
+  await buys(owner);
+  const ada = await signUp();
+  for (
+    const name of [
+      "motion_age_declarations",
+      "motion_account_restricted",
+      "motion_entitlements",
+    ]
+  ) {
+    /** The write goes through, and from then on this part does not answer. */
+    const breaksAt = (write: string) => {
+      logs = [];
+      before = [`${write} motion_family_seats`, () => void broken.add(name)];
+    };
+    const seenOnce = (seen: Seen, label: string) => {
+      broken = new Set();
+      same([seen.status, seen.body.status], [200, null], `${label}: ${name}`);
+      same(logs.length, 1, "one line for the operator");
+      same(Object.keys(JSON.parse(logs[0])).join(), "event,step,code", "line");
+    };
+    breaksAt("POST");
+    const invited = await act(owner, "invite");
+    seenOnce(invited, "invite");
+    same(seats.length, 1, "the place is taken");
+
+    breaksAt("PATCH");
+    const joined = await act(ada, "join", { code: invited.body.invite.code });
+    seenOnce(joined, "join with the code of that answer");
+    same(joined.body, { status: null }, "nothing else");
+    same(await hasAccess(ada), true, "the place counts");
+    const { status } = (await act(owner, "status")).body;
+    same(status.plan.members[0].seatId, invited.body.invite.seatId, "the seat");
+
+    breaksAt("DELETE");
+    seenOnce(await act(ada, "leave"), "leave");
+    same(seats, [], "left");
+    await codeFrom(owner);
+    breaksAt("DELETE");
+    seenOnce(
+      await act(owner, "remove", { seatId: seats[0].seat_id }),
+      "remove",
+    );
+    same(seats, [], "removed");
+  }
 });
 
 // ------------------------------------------------------------ the switch, form

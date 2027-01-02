@@ -10,7 +10,7 @@ One membership for up to four people: the person who bought it (the owner) and u
 2. A member has access because the owner's family purchase is verified now. Nothing is copied to the member. When the plan ends, is refunded or is changed to an individual plan, the members' access ends with the next membership check; when the owner renews, it returns and nobody needs a new invitation.
 3. One plan per app. It opens the app it was bought for, not the other Motion apps. Today only `ostinato` has family products.
 4. An invitation is a code that the owner hands on; the server sends no message. It works once, for 7 days, and takes one of the three places from the moment it is made.
-5. A person holds at most one place per app. A member cannot invite.
+5. A person holds at most one place per app. Inviting needs a family plan of one's own, never a place in somebody else's.
 6. Age: inviting and joining need a stated age and an account that is not waiting for a parent's approval (under 13 is always refused here). A member whose account is restricted later has no access through the plan while that lasts; the place stays. Looking, removing and leaving are always possible.
 7. A deleted account: a member's place becomes free; with the owner's account the whole group goes. "Restore purchases" on a new account brings the plan back (as for the individual plan), with empty places.
 
@@ -41,7 +41,7 @@ An unknown field is refused (`invalid_request`).
 
 ## Answer, 200
 
-Every action answers with the whole new state, so the app never has to work it out:
+Every action answers with the whole new state, so the app never has to work it out. One exception: `status` is `null` when `invite`, `join`, `remove` or `leave` is done but the state could not be read afterwards. The change holds; show the code of an `invite`, then ask for `status`:
 
 ```json
 {
@@ -65,6 +65,7 @@ Every action answers with the whole new state, so the app never has to work it o
 
 | Field | Meaning |
 |---|---|
+| `status` | `null` only after a change, see above; never for the action `status` |
 | `plan` | `null` when this account owns no family plan and no places |
 | `plan.active` | `true` or `false` as the store says; `null`: the store could not be asked now. The list is right in every case |
 | `plan.validUntil` | end of the paid time, `null` while not active |
@@ -79,14 +80,14 @@ The app must accept unknown fields.
 
 ## Errors
 
-Body `{ "error": "<code>" }`. In the order they are checked, except that the two narrow limits of `join` and `invite` (below) count only a try that gets as far as the code or a free place:
+Body `{ "error": "<code>" }`. In the order they are checked, except that the two narrow limits of `join` and `invite` (below) count only a try that gets as far as the code or a free place, and that `join` asks the store about this account's own plan, if it has one, before it looks at the code:
 
 | Status | `error` | When | What the app does |
 |---|---|---|---|
 | 405 | `method_not_allowed` | not `POST` | |
 | 401 | `unauthorized` | no session, or the account is gone | sign in |
 | 503 | `family_off` | the switch is off | hide the family screens |
-| 503 | `server_unavailable` | sign-in service, database or setting not available | try again; nothing was decided |
+| 503 | `server_unavailable` | sign-in service, database or setting not available | `status`: try again. Any other action: ask for `status` first, then try again if it is not done. Nearly always nothing was stored, but the database's own answer can have been lost |
 | 429 | `rate_limited` | too many calls; header `Retry-After` in seconds | wait |
 | 413 | `payload_too_large` | body too long | |
 | 400 | `invalid_request` | shape, unknown app, action or field | |
@@ -115,7 +116,7 @@ The member has no row in `motion_entitlements`, so a screen that reads "valid un
 
 ## For a made-up server
 
-Cases worth a journey: owner with three empty places; an open invitation; four people; the fifth (`places_full`); join, join again (`already_member`), wrong code; removed by the owner; left; plan ended (owner and member side); restricted teenager; no age; store not reachable (`active: null`); family switched off.
+Cases worth a journey: owner with three empty places; an open invitation; four people; the fifth (`places_full`); join, join again (`already_member`), wrong code; removed by the owner; left; plan ended (owner and member side); restricted teenager; no age; store not reachable (`active: null`); `invite` and `join` done with `status: null`; family switched off.
 
 ## On the server
 
