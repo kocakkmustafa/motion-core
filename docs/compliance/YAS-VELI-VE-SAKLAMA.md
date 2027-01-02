@@ -422,7 +422,8 @@ isteklerini, eski posta sayaçlarını ve tuzları siler; hesaba dokunmaz.
   **hiçbir rolün çalıştırma yetkisi yoktur**, sahibin de. Yetki ayrı, onaylı bir canlı
   adımdır. Koşul: en az 7 gün arayla iki liste, 14 ile 60 gün arası önce ulaşmış bildirim,
   veritabanı dışındaki silme günlüğü, sayıyı ve listeyi adlandıran 48 saatlik onay; bir
-  koşuda en çok 10 hesap. Durma koşulları bayrakla geçilemez.
+  koşuda en çok 10 hesap. Durma koşulları bayrakla geçilemez; her hesap silinmeden
+  önce, hesap kilitliyken yeniden sorulur. Biri varsa hesap kalır ve koşu biter.
 - **Araç** `tools/account_cleanup/`: varsayılanı sayımdır ve hiçbir şey silmez; silen
   kip yalnız yerel test veritabanının adresini kabul eder. Silme günlüğünün yeri bir
   ayardır; yer ayarlanmadıysa hiçbir şey silinmez.

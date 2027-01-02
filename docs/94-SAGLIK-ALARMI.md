@@ -7,7 +7,7 @@ Kaynak: `supabase/functions/motion-health-alarm/index.ts`, `_shared/motion_healt
 ## Nasıl çalışır
 1. Bekçi (`.github/workflows/health-alarm.yml`) her 30 dakikada alarm işlevini bir kez çağırır. Bekçi izlediği projenin dışındadır; veritabanı durunca o durmaz.
 2. İşlev koşullara bakar, daha önce söylenenle karşılaştırır ve yalnız **değişiklik** varsa tek e-posta yollar.
-3. E-posta, veli onayı e-postalarının kullandığı SMTP ayarlarıyla tek alıcıya gider.
+3. E-posta, veli onayı e-postalarıyla aynı göndericiden tek alıcıya gider (aşağıda "Gönderici ve yedeği").
 
 ## Hangi durum alarm verir
 | Koşul | Nasıl anlaşılır | Ne zaman biter |
@@ -50,10 +50,27 @@ Seyrek bir durum: e-posta kabul edilir ama durum yazılamazsa (`state_not_saved`
 | Sunucu sırrı | `MOTION_HEALTH_ALARM_TO` | tek alıcı, yalnız adres |
 | Sunucu sırrı | `MOTION_HEALTH_ALARM_KEY` | bekçinin anahtarı, en az 32 karakter |
 | Sunucu sırrı | `MOTION_SMTP_*`, `MOTION_MAIL_FROM` | vardır; veli e-postalarınınki |
+| Sunucu ayarı | `MOTION_MAIL_SENDER`, `MOTION_AMAZON_SMTP_*` | yedek gönderici (aşağıda); yoksa Google |
 | GitHub sırrı | `HEALTH_ALARM_URL`, `HEALTH_ALARM_KEY` | işlevin tam adresi ve aynı anahtar |
 | GitHub değişkeni | `HEALTH_ALARM_WATCH` | yalnız `on` bekçiyi çalıştırır |
 
 İşlevde `verify_jwt` kapalıdır (`supabase/config.toml`); kapı `x-health-alarm-key` başlığıdır.
+
+## Gönderici ve yedeği
+Sunucu işlevlerinin yazdığı her e-posta (veli onayı ve bu alarm) tek yerden çıkar: `_shared/motion_smtp.ts`. Giriş e-postaları (kayıt doğrulama, parola yenileme) buradan geçmez; onları giriş hizmeti kendi panelindeki SMTP ayarıyla yollar.
+
+| `MOTION_MAIL_SENDER` | Gönderici | Ayarları |
+|---|---|---|
+| yok, boş ya da `google` | Google Workspace | `MOTION_SMTP_HOST`, `_PORT`, `_TLS`, `_USER`, `_PASSWORD` |
+| `amazon` | Amazon SES (yedek) | `MOTION_AMAZON_SMTP_HOST` (`email-smtp.<bölge>.amazonaws.com`), `_PORT` (465 ya da 2465; yoksa 465), `_TLS`, `_USER`, `_PASSWORD` (SES'in SMTP kullanıcısı) |
+| başka bir değer | hiçbiri: e-posta çıkmaz, günlük ayarın adını yazar | |
+
+- Gönderen adresi ikisinde de `MOTION_MAIL_FROM`'dur; yedek kullanılmadan önce alan adı orada da doğrulanmış olmalıdır.
+- Geçiş elle yapılır; kod ayarı her e-postada yeniden okur, yeni işlev sürümü gerekmez. Geçişten sonraki ilk e-postanın başlığından hangi hizmetten geldiğine bakılır. Kendiliğinden geçiş yoktur: yanıtı kaybolan bir e-posta ikinci kez gidebilirdi ve hangi hizmetin adresi gördüğü belirsiz kalırdı.
+- Önce yedeğin ayarları girilir, en son `MOTION_MAIL_SENDER`. Geri dönüş: bu tek ayar silinir.
+- Google durduğunda alarm e-postası da çıkamaz; bunu bekçi söyler ("Alarm susarsa", ikinci satır).
+
+**Doğrulanmadı:** Amazon'da gerçek hesap, gerçek gönderim. Testler iki göndericiyi bu makinedeki SMTP sunucularıyla dener.
 
 ## Kapatma
 `HEALTH_ALARM_WATCH` değişkenini sil (bekçi durur), sonra `MOTION_HEALTH_ALARM_MODE` sırrını sil (işlev ve notlar durur). Yalnız ikincisi silinirse bekçi bunu susma sayar ve kırmızı olur. `n:` ve `h:` ile başlayan satırlar kalabilir; kişiye bağlı değildir.

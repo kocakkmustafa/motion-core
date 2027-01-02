@@ -907,6 +907,49 @@ begin
 end;
 $test$;
 
+-- The same on every version of the auth service: where the directory does not
+-- exist, a table of ours takes its place in the installed function. Empty it
+-- is accepted although it only lets go of a deleted account; with one row it
+-- is not.
+create function pg_temp.directory() returns void language plpgsql as $$
+begin
+  if to_regclass('auth.scim_users') is null then
+    create table public.motion_test_directory (
+      user_id uuid references auth.users (id) on delete set null);
+    perform pg_temp.patch('public.motion_cleanup_stops()',
+      'auth.scim_users', 'public.motion_test_directory');
+  end if;
+end $$;
+create function pg_temp.directory_row(p_user uuid) returns void
+language plpgsql as $$
+begin
+  if to_regclass('auth.scim_users') is null then
+    insert into public.motion_test_directory values (p_user);
+  else
+    execute 'insert into auth.sso_providers (id) values ($1)'
+      using pg_temp.uid(900);
+    execute 'insert into auth.scim_users (id, sso_provider_id, resource, user_id)'
+      || ' values ($1, $2, ''{"userName": "invented"}'', $3)'
+      using pg_temp.uid(901), pg_temp.uid(900), p_user;
+  end if;
+end $$;
+do $test$
+begin
+  begin
+    perform pg_temp.directory();
+    if pg_temp.stops() <> 'none' then
+      raise exception 'an empty directory must not stop a run: %', pg_temp.stops();
+    end if;
+    perform pg_temp.directory_row(null);
+    if pg_temp.stops() <> 'directory_user_stays_behind' then
+      raise exception 'a directory user must stop the run: %', pg_temp.stops();
+    end if;
+    raise exception using errcode = 'P0099';
+  exception when sqlstate 'P0099' then null;
+  end;
+end;
+$test$;
+
 -- The approval: number, fingerprint and six filled lines.
 create function pg_temp.approval(n integer, h text, s jsonb) returns text
 language sql as $$
@@ -1096,6 +1139,20 @@ begin
     update public.motion_cleanup_runs
       set started_at = now() - interval '15 minutes' where id = r;
     perform pg_temp.refused('not_running', pg_temp.del(r, p, pg_temp.dig(1)));
+    raise exception using errcode = 'P0099';
+  exception when sqlstate 'P0099' then null;
+  end;
+  -- a reason to stop that came up after the start: refused, the account stays
+  begin
+    perform pg_temp.directory();
+    perform pg_temp.directory_row(pg_temp.uid(1));
+    perform pg_temp.refused('stop: directory_user_stays_behind',
+      pg_temp.del(r, p, pg_temp.dig(1)));
+    if not exists (select 1 from auth.users where id = pg_temp.uid(1))
+       or (select state || deleted || kept from public.motion_cleanup_runs
+             where id = r) <> 'running00' then
+      raise exception 'a reason to stop during the run did not keep the account';
+    end if;
     raise exception using errcode = 'P0099';
   exception when sqlstate 'P0099' then null;
   end;

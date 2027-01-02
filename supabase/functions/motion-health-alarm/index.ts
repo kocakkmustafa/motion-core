@@ -17,8 +17,8 @@ import {
 // No bearer token (verify_jwt = false): the caller has no account.
 //
 // Switched off until MOTION_HEALTH_ALARM_MODE is "on". The one recipient is
-// MOTION_HEALTH_ALARM_TO; the mail goes out over the SMTP settings the parent
-// mails already use. The answer and the log name a result, never an address,
+// MOTION_HEALTH_ALARM_TO; the mail goes out through the same sender as the
+// parent mails (_shared/motion_smtp.ts). The answer and the log name a result, never an address,
 // a key or a number of the project. A 5xx means "nobody was
 // told", except state_not_saved: told, and perhaps told again next time.
 

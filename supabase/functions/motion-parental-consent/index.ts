@@ -44,8 +44,8 @@ import {
 // The parent address is never stored in clear, only as a KEYED digest while the
 // request is pending (_shared/motion_parent_address.ts); an approval removes
 // it, its day counter included. The link token is stored only as digest.
-// Mail goes out through Google Workspace SMTP (465, implicit TLS; see
-// _shared/motion_smtp.ts). Without a complete MOTION_SMTP_* configuration the
+// Mail goes out through the one sender in _shared/motion_smtp.ts (Google, or
+// the backup when it is switched on). Without its complete configuration the
 // request fails closed with mail_unavailable. A failed mail logs one
 // secret-free line (failure class, stage, reply code or the missing variable's
 // name); the response stays 503 mail_unavailable, except when only the reply

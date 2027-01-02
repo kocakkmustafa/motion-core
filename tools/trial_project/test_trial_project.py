@@ -353,8 +353,9 @@ class KitTest(unittest.TestCase):
             red("function: not expected")
         with mock.patch.dict(self.provider.secrets, {"MOTION_OBSERVE_MODE": "all"}):
             red("switch: is on: MOTION_OBSERVE_MODE")
-        with mock.patch.dict(self.provider.secrets, {"MOTION_SMTP_HOST": "x"}):
-            red("mail is on without MOTION_CONSENT_PAGE_URL")
+        for host in ("MOTION_SMTP_HOST", "MOTION_AMAZON_SMTP_HOST"):
+            with mock.patch.dict(self.provider.secrets, {host: "x"}):
+                red("mail is on without MOTION_CONSENT_PAGE_URL")
         with mock.patch.dict(self.provider.functions[slug], {"status": "THROTTLED"}):
             red("function: missing")
         with mock.patch.dict(self.provider.secrets, {"MOTION_NEW_THING": "1"}):
@@ -412,7 +413,7 @@ class KitTest(unittest.TestCase):
             kinds.setdefault(about["kind"], set()).add(name.removeprefix("MOTION_"))
         self.assertLessEqual({"PLUS_TRIAL_OFFER", "PURCHASE_AGE_RULE", "CONSENT_REFUSAL", "OSTINATO_PROGRESS_MODE",
                               "OBSERVE_MODE"}, kinds["switch"])
-        self.assertLessEqual({"SMTP_USER", "SMTP_PASSWORD", "MAIL_FROM", "CONSENT_DIGEST_KEY",
+        self.assertLessEqual({"SMTP_USER", "SMTP_PASSWORD", "AMAZON_SMTP_USER", "AMAZON_SMTP_PASSWORD", "MAIL_FROM", "CONSENT_DIGEST_KEY",
                               "CONSENT_DIGEST_KEY_PREVIOUS", "APPLE_IAP_KEY_ID", "APPLE_IAP_ISSUER_ID",
                               "APPLE_IAP_PRIVATE_KEY", "GOOGLE_PLAY_SERVICE_ACCOUNT", "RTDN_PUSH_SERVICE_ACCOUNT",
                               "OBSERVE_RECIPIENT_DSN"}, kinds["secret"])

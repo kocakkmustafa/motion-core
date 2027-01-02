@@ -1,7 +1,11 @@
-// Minimal SMTP submission client for one plain-text message (Google Workspace
-// on smtp.gmail.com:465, implicit TLS). Supabase Edge blocks outbound 25 and
-// 587, so STARTTLS submission is not used. No dependency, no logging: the
-// password, addresses and body never reach a log line or an error message.
+// The one sender of every mail the server functions write, over SMTP with
+// implicit TLS: Google Workspace (smtp.gmail.com:465), or the backup Amazon SES
+// (email-smtp.<region>.amazonaws.com, 465 or 2465) when MOTION_MAIL_SENDER says
+// so. Never both for one mail: a mail that failed is not tried at the other one,
+// because after a lost reply nobody knows whether it went out. Supabase Edge
+// blocks outbound 25 and 587, so STARTTLS submission is not used. No
+// dependency, no logging: the password, addresses and body never reach a log
+// line or an error message.
 // Callers get a secret-free outcome (failure class, protocol stage, reply
 // code) from submitSmtpMail and decide what to log.
 
@@ -106,35 +110,49 @@ export function normalizeSmtpPassword(
   return /^[A-Za-z]{16}$/.test(compact) ? compact : trimmed;
 }
 
+/** Whose SMTP settings are in use; the values of MOTION_MAIL_SENDER. */
+const SENDER_SETTINGS: ReadonlyMap<string, string> = new Map([
+  ["google", "MOTION_SMTP_"],
+  ["amazon", "MOTION_AMAZON_SMTP_"],
+]);
+
 /**
- * Reads MOTION_SMTP_* and MOTION_MAIL_FROM. Fails closed with an issue
- * (variable name, no value) when anything is missing or unsafe: TLS other
- * than `implicit`, except `none` towards a loopback/Docker host.
+ * Reads the sender that MOTION_MAIL_SENDER names, `google` when it is not set:
+ * MOTION_SMTP_* for `google`, MOTION_AMAZON_SMTP_* for `amazon`, and for both
+ * MOTION_MAIL_FROM. Read anew for every mail, so the switch needs no new
+ * version of a function. Fails closed with an issue (variable name, no value)
+ * when the sender is unknown or anything of the chosen one is missing or
+ * unsafe: TLS other than `implicit`, except `none` towards a loopback/Docker
+ * host. It never falls back to the other sender by itself.
  */
 export function readSmtpConfig(
   get: (name: string) => string | undefined = (name) => Deno.env.get(name),
 ): SmtpConfigRead {
-  const host = get("MOTION_SMTP_HOST")?.trim();
-  const user = get("MOTION_SMTP_USER");
-  const password = normalizeSmtpPassword(get("MOTION_SMTP_PASSWORD"));
+  const prefix = SENDER_SETTINGS.get(
+    get("MOTION_MAIL_SENDER")?.trim() || "google",
+  );
+  if (!prefix) return { issue: "invalid:MOTION_MAIL_SENDER" };
+  const host = get(`${prefix}HOST`)?.trim();
+  const user = get(`${prefix}USER`)?.trim();
+  const password = normalizeSmtpPassword(get(`${prefix}PASSWORD`));
   const from = get("MOTION_MAIL_FROM")?.trim();
-  const tls = (get("MOTION_SMTP_TLS") ?? "implicit").trim();
-  const portText = (get("MOTION_SMTP_PORT") ?? "465").trim();
-  if (!host) return { issue: "missing:MOTION_SMTP_HOST" };
-  if (!user) return { issue: "missing:MOTION_SMTP_USER" };
-  if (!password) return { issue: "missing:MOTION_SMTP_PASSWORD" };
+  const tls = (get(`${prefix}TLS`) ?? "implicit").trim();
+  const portText = (get(`${prefix}PORT`) ?? "465").trim();
+  if (!host) return { issue: `missing:${prefix}HOST` };
+  if (!user) return { issue: `missing:${prefix}USER` };
+  if (!password) return { issue: `missing:${prefix}PASSWORD` };
   if (!from) return { issue: "missing:MOTION_MAIL_FROM" };
   if (!smtpAddress(from) || /[\r\n]/.test(from)) {
     return { issue: "invalid:MOTION_MAIL_FROM" };
   }
-  if (!/^\d{1,5}$/.test(portText)) return { issue: "invalid:MOTION_SMTP_PORT" };
+  if (!/^\d{1,5}$/.test(portText)) return { issue: `invalid:${prefix}PORT` };
   const port = Number(portText);
-  if (port < 1 || port > 65535) return { issue: "invalid:MOTION_SMTP_PORT" };
+  if (port < 1 || port > 65535) return { issue: `invalid:${prefix}PORT` };
   if (tls !== "implicit" && tls !== "none") {
-    return { issue: "invalid:MOTION_SMTP_TLS" };
+    return { issue: `invalid:${prefix}TLS` };
   }
   if (tls === "none" && !PLAINTEXT_HOSTS.has(host)) {
-    return { issue: "invalid:MOTION_SMTP_TLS" };
+    return { issue: `invalid:${prefix}TLS` };
   }
   return { config: { host, port, user, password, tls, from } };
 }

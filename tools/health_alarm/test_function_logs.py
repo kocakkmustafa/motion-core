@@ -144,6 +144,16 @@ class FunctionLogs(unittest.TestCase):
         for name, text in sources():
             self.assertIsNone(HIDDEN.search(without_comments(text)), name)
 
+    def test_every_mail_leaves_through_the_one_sender(self):
+        # One place opens a mail connection and reads the mail settings, so the
+        # switch to the backup sender holds for every mail.
+        mail = re.compile(
+            r"\bDeno\s*\.\s*(?:connect|connectTls|startTls)\b|MOTION_(?:AMAZON_)?SMTP_|MOTION_MAIL_"
+            r"|\b(?:resend|sendgrid|mailgun|postmarkapp|amazonaws)\.(?:com|net)\b"
+        )
+        using = [name for name, text in sources() if mail.search(without_comments(text))]
+        self.assertEqual(["_shared/motion_smtp.ts"], using)
+
     def test_only_the_known_packages(self):
         found = set().union(*(libraries(text) for _, text in sources()))
         self.assertEqual(LIBRARIES, found)
