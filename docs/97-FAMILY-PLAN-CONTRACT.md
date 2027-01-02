@@ -11,7 +11,7 @@ One membership for up to four people: the person who bought it (the owner) and u
 3. One plan per app. It opens the app it was bought for, not the other Motion apps. Today only `ostinato` has family products.
 4. An invitation is a code that the owner hands on; the server sends no message. It works once, for 7 days, and takes one of the three places from the moment it is made.
 5. A person holds at most one place per app. Inviting needs a family plan of one's own, never a place in somebody else's.
-6. Age: inviting and joining need a stated age and an account that is not waiting for a parent's approval (under 13 is always refused here). A member whose account is restricted later has no access through the plan while that lasts; the place stays. Looking, removing and leaving are always possible.
+6. Age: inviting and joining need a stated age and an account that is not waiting for a parent's approval (under 13 is always refused here, with a parent's approval too; the age counts from the month after the birthday month, as everywhere on the server). A member whose account is restricted later, or whose stated age is corrected to under 13, has no access through the plan while that lasts; the place stays. Looking, removing and leaving are always possible.
 7. A deleted account: a member's place becomes free; with the owner's account the whole group goes. "Restore purchases" on a new account brings the plan back (as for the individual plan), with empty places.
 
 Product ids (names only, the products are made on the founder's word): App Store `com.yulalab.ostinato.family.monthly`, `.family.yearly`; Google Play `ostinato_family` with the base plans `monthly`, `yearly`.
@@ -71,7 +71,7 @@ Every action answers with the whole new state, so the app never has to work it o
 | `plan.validUntil` | end of the paid time, `null` while not active |
 | `plan.places` | places beside the owner: always 3 |
 | `plan.members` | taken places, in a fixed order. `state` is `joined` or `invited`. An invitation that ran out is not listed and its place is free |
-| `membership` | `null`, or `{ "active": true \| false \| null, "joinedAt": … }`: this account's place in somebody else's plan. `false`: the plan ended, or this account is restricted now |
+| `membership` | `null`, or `{ "active": true \| false \| null, "joinedAt": … }`: this account's place in somebody else's plan. `false`: the plan ended, or this account is restricted or too young now |
 | `join` | may this account join or invite: `allowed`, `age_required`, `account_restricted` |
 | `ownSubscription` | this account has a running subscription of its own beside the place (individual or Motion+, last stored state). Joining does not cancel it: the app must say that it goes on being charged until it is cancelled in the store |
 | `invite` | only after `invite` |
@@ -93,7 +93,7 @@ Body `{ "error": "<code>" }`. In the order they are checked, except that the two
 | 400 | `invalid_request` | shape, unknown app, action or field | |
 | 409 | `account_changed` | `expectedUserId` is another account | reload |
 | 403 | `age_required` | `invite`, `join`: no age stated | ask the age, then again |
-| 403 | `account_restricted` | `invite`, `join`: waits for a parent's approval, or too young | say so |
+| 403 | `account_restricted` | `invite`, `join`: waits for a parent's approval, or under 13 (an approval does not change that) | say so |
 | 403 | `no_family_plan` | `invite`: no active family plan | offer the plan or a renewal |
 | 409 | `places_full` | `invite`: all three places are taken | remove one first |
 | 409 | `already_member` | `join`: this account holds a place | read `status`. Also the answer when a `join` is sent again because its first answer was lost |

@@ -265,6 +265,68 @@ test(
   },
 );
 
+// The real sign-up of a child whose parent approved on the device.
+Deno.test("family local: under 13 neither joins nor invites, with a parent's approval either", async () => {
+  Deno.env.set("MOTION_FAMILY_PLAN", "on");
+  const users: TestUser[] = [];
+  try {
+    const owner = await createTestUser(env, { age: ADULT });
+    users.push(owner);
+    const deviceToken = crypto.randomUUID();
+    const digest = new Uint8Array(
+      await crypto.subtle.digest(
+        "SHA-256",
+        new TextEncoder().encode(deviceToken),
+      ),
+    );
+    await rest(env, "POST", "motion_device_consents", {
+      device_token_digest: Array.from(
+        digest,
+        (b) => b.toString(16).padStart(2, "0"),
+      ).join(""),
+      status: "approved",
+      expires_at: new Date(Date.now() + DAY).toISOString(),
+      decided_at: new Date().toISOString(),
+    });
+    const child = await createTestUser(env, {
+      age: {
+        birthYearMonth: `${new Date().getUTCFullYear() - 10}-01`,
+        country: "US",
+        deviceToken,
+      },
+    });
+    users.push(child);
+    assertEquals(
+      await rest(env, "POST", "rpc/motion_account_restricted", {
+        p_user_id: child.id,
+      }),
+      false,
+      "the approval counts for the account",
+    );
+
+    await buys(owner);
+    const { code } = (await act(owner, "invite")).body.invite;
+    const joined = await act(child, "join", { code });
+    assertEquals(
+      [joined.status, joined.body.error],
+      [403, "account_restricted"],
+      "join",
+    );
+    assertEquals(await hasAccess(child), false, "no access");
+    await buys(child);
+    const invited = await act(child, "invite");
+    assertEquals(
+      [invited.status, invited.body.error],
+      [403, "account_restricted"],
+      "invite",
+    );
+    assertEquals(await seatsOf(child), [], "no place");
+  } finally {
+    Deno.env.delete("MOTION_FAMILY_PLAN");
+    for (const user of users) await deleteTestUser(env, user);
+  }
+});
+
 test(
   "the real limiter: the eleventh wrong code is refused for an hour",
   [ADULT],

@@ -144,7 +144,40 @@ export async function familyPlanOf(
   return { kind: "active", validUntil: new Date(last).toISOString() };
 }
 
-/** "Waits for a parent's approval, or too young", as the database says. */
+/** From this age on an account can have a part in a family plan. */
+const MINIMUM_AGE = 13;
+
+/**
+ * Younger than that on this day (UTC)? Counted like `motion_age_years` in the
+ * database: in the month of the birthday the new age does not count yet.
+ */
+export function isBelowFamilyAge(birthYearMonth: string, now: Date): boolean {
+  const [, year, month] = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(birthYearMonth) ??
+    [];
+  if (!year) throw new FamilyUnavailable("age");
+  const years = now.getUTCFullYear() - Number(year) -
+    (now.getUTCMonth() + 1 <= Number(month) ? 1 : 0);
+  return years < MINIMUM_AGE;
+}
+
+/** The stated age; an approval of a parent changes nothing about it. */
+async function statedAge(
+  admin: SupabaseClient,
+  userId: string,
+  now: Date,
+): Promise<"none" | "below" | "enough"> {
+  const { data, error } = await admin.from("motion_age_declarations")
+    .select("birth_year_month").eq("user_id", userId);
+  if (error || !Array.isArray(data)) {
+    throw new FamilyUnavailable("age", errorCode(error));
+  }
+  if (data.length === 0) return "none";
+  return isBelowFamilyAge(String(data[0].birth_year_month), now)
+    ? "below"
+    : "enough";
+}
+
+/** "Waits for a parent's approval", as the database says. */
 async function isRestricted(
   admin: SupabaseClient,
   userId: string,
@@ -173,7 +206,10 @@ export async function familyRight(
   try {
     const seat = await familySeats(admin, appId).ofMember(userId);
     if (!seat) return { kind: "none" };
-    if (await isRestricted(admin, userId)) return { kind: "inactive" };
+    if (
+      await statedAge(admin, userId, now) === "below" ||
+      await isRestricted(admin, userId)
+    ) return { kind: "inactive" };
     const plan = await familyPlanOf(admin, seat.owner_user_id, appId, now);
     return plan.kind === "unknown" ? plan : { kind: plan.kind };
   } catch {
@@ -301,13 +337,11 @@ export function familyActions(
    * can only close this answer, never open it.
    */
   async function gate(): Promise<JoinGate> {
-    const { data, error } = await admin.from("motion_age_declarations")
-      .select("user_id").eq("user_id", userId);
-    if (error || !Array.isArray(data)) {
-      throw new FamilyUnavailable("age", errorCode(error));
+    const age = await statedAge(admin, userId, now);
+    if (age === "below" || await isRestricted(admin, userId)) {
+      return "account_restricted";
     }
-    if (await isRestricted(admin, userId)) return "account_restricted";
-    return data.length > 0 ? "allowed" : "age_required";
+    return age === "none" ? "age_required" : "allowed";
   }
 
   async function mustPassGate(): Promise<void> {

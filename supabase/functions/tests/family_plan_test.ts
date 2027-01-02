@@ -6,7 +6,11 @@
 // only the real database can show (two calls at the same moment) is in
 // local/family_plan_local_test.ts. Only Google purchases run through the
 // handlers: an Apple answer is signed by Apple.
-import { familyPlanOf, inviteDigest } from "../_shared/motion_family_plan.ts";
+import {
+  familyPlanOf,
+  inviteDigest,
+  isBelowFamilyAge,
+} from "../_shared/motion_family_plan.ts";
 import {
   entitlementWriteFromProvider,
   familyProductIds,
@@ -38,7 +42,8 @@ let people: Person[];
 let receipts: Set<string>;
 let rights: Json[];
 let seats: Json[];
-let ages: Set<string>;
+/** Month of birth by account. */
+let ages: Map<string, string>;
 let restricted: Set<string>;
 let play: Map<string, Purchase>;
 let playDown: boolean;
@@ -57,7 +62,7 @@ function reset() {
   receipts = new Set();
   rights = [];
   seats = [];
-  ages = new Set();
+  ages = new Map();
   restricted = new Set();
   play = new Map();
   playDown = false;
@@ -309,9 +314,13 @@ async function answer(
     case "motion_account_restricted":
       return Response.json(restricted.has(body.p_user_id));
     case "motion_age_declarations": {
-      if (url.searchParams.get("select") !== "user_id") throw new Error("age");
+      if (url.searchParams.get("select") !== "birth_year_month") {
+        throw new Error("age");
+      }
       const id = (url.searchParams.get("user_id") ?? "").slice(3);
-      return Response.json(ages.has(id) ? [{ user_id: id }] : []);
+      return Response.json(
+        ages.has(id) ? [{ birth_year_month: ages.get(id) }] : [],
+      );
     }
     case "motion_store_review_access":
       return Response.json([]);
@@ -402,9 +411,12 @@ async function signUp(age = true): Promise<Person> {
   const id = crypto.randomUUID();
   const one = { id, token: `session-${id}`, marker: await sha256Hex(id) };
   people.push(one);
-  if (age) ages.add(id);
+  if (age) ages.set(id, "1990-05");
   return one;
 }
+
+const bornYearsAgo = (years: number) =>
+  `${new Date().getUTCFullYear() - years}-01`;
 
 type Seen = { status: number; body: Json; headers: Headers };
 
@@ -839,7 +851,7 @@ test("age: a stated one and no open approval before inviting and joining", async
   const teen = await signUp(false);
   await refused(act(teen, "join", { code }), 403, "age_required");
   same((await act(teen, "status")).body.status.join, "age_required", "said");
-  ages.add(teen.id);
+  ages.set(teen.id, bornYearsAgo(15));
   restricted.add(teen.id);
   await refused(act(teen, "join", { code }), 403, "account_restricted");
   same((await act(teen, "status")).body.status.join, "account_restricted", "");
@@ -858,6 +870,46 @@ test("age: a stated one and no open approval before inviting and joining", async
 
   restricted.add(owner.id);
   await refused(act(owner, "invite"), 403, "account_restricted", "the owner");
+});
+
+// `restricted` stays empty here: the database calls an account whose parent
+// approved not restricted, whatever its age.
+test("age: under 13 does not join, with a parent's approval either", async () => {
+  const owner = await signUp();
+  await buys(owner);
+  const code = await codeFrom(owner);
+  const child = await signUp(false);
+  ages.set(child.id, bornYearsAgo(10));
+  await refused(act(child, "join", { code }), 403, "account_restricted");
+  same((await act(child, "status")).body.status.join, "account_restricted", "");
+  same(seats[0].member_user_id, null, "the place is still free");
+  same(await hasAccess(child), false, "no access");
+
+  // A place from before the stated age was corrected gives nothing either.
+  ages.set(child.id, bornYearsAgo(15));
+  same((await act(child, "join", { code })).status, 200, "old enough");
+  ages.set(child.id, bornYearsAgo(10));
+  same(await hasAccess(child), false, "no access through the place");
+  same((await act(child, "status")).body.status.membership.active, false, "");
+  same((await act(child, "leave")).status, 200, "leaving is always possible");
+});
+
+test("age: under 13 does not invite, with a parent's approval either", async () => {
+  const child = await signUp(false);
+  ages.set(child.id, bornYearsAgo(10));
+  await buys(child);
+  await refused(act(child, "invite"), 403, "account_restricted");
+  same(seats, [], "no place is taken");
+});
+
+test("age: 13 counts from the month after the birthday month, in UTC", () => {
+  const below = (born: string, day: string) =>
+    isBelowFamilyAge(born, new Date(day));
+  same(below("2014-01", "2027-01-31T23:59:59Z"), true, "the birthday month");
+  same(below("2014-01", "2027-02-01T00:00:00Z"), false, "the month after");
+  same(below("2013-12", "2027-01-01T00:00:00Z"), false, "over the new year");
+  same(below("2014-12", "2027-12-31T23:59:59Z"), true, "December");
+  return Promise.resolve();
 });
 
 test("accounts that are deleted: a member, the owner, and the restore", async () => {
@@ -982,9 +1034,7 @@ test("a database that does not answer is 503 everywhere, with a line that names 
       "server_unavailable",
       name,
     );
-    if (name !== "motion_age_declarations") {
-      await refused(checks(ada), 503, "membership_unavailable", name);
-    }
+    await refused(checks(ada), 503, "membership_unavailable", name);
   }
   broken = new Set();
   same(
