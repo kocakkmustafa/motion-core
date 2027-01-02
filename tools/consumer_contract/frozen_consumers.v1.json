@@ -27,7 +27,9 @@
     "20261222190000_motion_consent_approved_at.sql": "9b26ba292577b0ac21df2dac9528f568af949ad767568446a459ffd0642f50ef",
     "20261222200000_motion_counter_retention.sql": "c4d66f79bdf1777821d485cd0e72fb4f5deabaa29075372d7081dce5dfd85f9a",
     "20270101150000_motion_cleanup_newer_auth_tables.sql": "f5a85c563bcc2d00d900fb6c627a012f232b61384b12d6014b26459a5b41c755",
-    "20270102100000_motion_cleanup_stops_after_lock.sql": "00d8248c011e6bffefe1d0eb5fd953dfd1221aa8ca4dca8a8334fe4eeed2f84f"
+    "20270102100000_motion_cleanup_stops_after_lock.sql": "00d8248c011e6bffefe1d0eb5fd953dfd1221aa8ca4dca8a8334fe4eeed2f84f",
+    "20270102130000_motion_family_seats.sql": "416ccf77d2e7833c4a49bfdf732be7ba7d624582a10551adab2b9e32c70a142f",
+    "20270102130100_motion_cleanup_family_seats.sql": "d7067e841daa467dc3f71ca6fb39e4f052fe7646934c002f7be722e9138f9fcc"
   },
   "frozen": [
     {
@@ -420,7 +422,7 @@
       }
     }
   ],
-  "migration_baseline": "20270102100000",
+  "migration_baseline": "20270102130100",
   "schema": 1,
   "server_contract": {
     "edge_functions": [
