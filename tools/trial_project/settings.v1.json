@@ -7,6 +7,7 @@
     "MOTION_CONSENT_REFUSAL": { "kind": "switch", "on": ["keep"], "rows": ["O2-045", "O2-108"] },
     "MOTION_CONSENT_NOTICE": { "kind": "switch", "on": ["on"], "rows": ["O2-108"] },
     "MOTION_CONSENT_WITHDRAW": { "kind": "switch", "on": ["link"], "rows": ["O2-108"] },
+    "MOTION_FAMILY_PLAN": { "kind": "switch", "on": ["on"], "rows": ["OS-60"] },
     "MOTION_OSTINATO_PROGRESS_MODE": { "kind": "switch", "on": ["read", "on"], "rows": ["O2-090", "O2-102", "O2-106", "O2-109"] },
     "MOTION_OBSERVE_MODE": { "kind": "switch", "on": ["crash", "all"], "rows": ["O2-106"] },
     "MOTION_HEALTH_ALARM_MODE": { "kind": "switch", "on": ["on"], "rows": [] },

@@ -10,6 +10,7 @@ import {
 } from "../_shared/motion_purchase_claim.ts";
 import {
   refreshStoredEntitlement,
+  stampFailedRetry,
   type StoredEntitlement,
 } from "../_shared/motion_entitlement_refresh.ts";
 import {
@@ -24,6 +25,7 @@ import {
   authLookupStatus,
   classifyAuthLookup,
 } from "../_shared/motion_auth_lookup.ts";
+import { familyPlanOn, familyRight } from "../_shared/motion_family_plan.ts";
 import { noteAppDay } from "../_shared/motion_app_day.ts";
 import { recommendedMinVersion } from "../_shared/motion_recommended_version.ts";
 import { reviewGrantIsActive } from "../_shared/motion_review_access.ts";
@@ -155,23 +157,29 @@ Deno.serve(async (request: Request) => {
     appId,
     now,
     (row) => refreshStoredEntitlement(admin, row as StoredEntitlement, now),
-    {
-      // A failed retry of a revoked row stamps verified_at (state untouched),
-      // so the store is not asked again on every call. Only while the row is
-      // the one that was read: the mark or the time that another request has
-      // written since then stays.
-      async touch(row) {
-        await admin.from("motion_entitlements")
-          .update({ verified_at: now.toISOString() })
-          .eq("store", row.store)
-          .eq("original_transaction_id", row.original_transaction_id)
-          .eq("user_id", row.user_id)
-          .eq("state", "revoked")
-          .eq("verified_at", row.verified_at);
-      },
-    },
+    { touch: (row) => stampFailedRetry(admin, row, now) },
   );
-  if (!answer.ok) return response(answer.error, 503);
+  // A place in somebody else's family plan (docs/97): asked only when the
+  // person's own rows give no access, and only while the plan is switched on.
+  let familyMember = false;
+  if (familyPlanOn() && !(answer.ok && answer.active)) {
+    const family = await familyRight(admin, data.user.id, appId, now);
+    familyMember = family.kind === "active";
+    // Not knowing is no "no"; a fault of the person's own row comes first.
+    if (family.kind === "unknown" && answer.ok) {
+      return response(family.error, 503);
+    }
+  }
+  if (!answer.ok) {
+    if (!familyMember) return response(answer.error, 503);
+    return Response.json({
+      active: true,
+      anyActive: true,
+      motionPlusTrialAvailable: false,
+      familyMember,
+      ...advisory,
+    });
+  }
   // No shared trial is on offer unless it is switched on (O2-051). Then: one
   // Motion+ free trial per account (read after the refresh above, which
   // records a newly verified trial). Unknown → no trial is offered; a row that
@@ -179,9 +187,10 @@ Deno.serve(async (request: Request) => {
   // (O2-047-F), also means no trial is offered.
   const withheld = await motionPlusTrialWithheld(admin, data.user.id);
   return Response.json({
-    active: answer.active,
-    anyActive: answer.anyActive,
+    active: answer.active || familyMember,
+    anyActive: answer.anyActive || familyMember,
     motionPlusTrialAvailable: withheld === false && !answer.anyFailed,
+    ...(familyMember ? { familyMember } : {}),
     ...advisory,
   });
 });

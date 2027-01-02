@@ -225,6 +225,22 @@
    "veri_kaybi_riski": "yok",
    "veri_kaybi_aciklama": "Migration satır silmez ve değiştirmez, hiçbir işi açmaz ve yetki vermez. Değişiklik silmeyi yalnız daraltır: eskiden silinmeyen hiçbir hesap silinmez.",
    "uygulamalara_etkisi": "Yok: istemciler ve uç işlevler bu işlevi çağırmaz."
+  },
+  {
+   "dosya": "20270102130000_motion_family_seats.sql",
+   "ne_degisir": "Yeni tablo motion_family_seats: aile planındaki yerler (açık davet ya da katılan kişi), hesap başına uygulama başına en çok üç. Yalnız sunucu anahtarı okur ve yazar; satır sahibin ya da üyenin hesabıyla birlikte silinir. Var olan hiçbir tabloya dokunmaz.",
+   "geri_alma": "Önce MOTION_FAMILY_PLAN kaldırılır: uçlar tabloyu artık okumaz. Tablo boş kalabilir ya da yeni migration ile drop table edilir; o zaman 20270102130100 dosyasındaki ad da zararsızca listede kalır.",
+   "veri_kaybi_riski": "yok",
+   "veri_kaybi_aciklama": "Migration yalnız boş bir tablo yaratır. Geri almada tablo silinirse davetler ve üyelikler gider, satın almalar kalır; üyeler yeniden davet edilir.",
+   "uygulamalara_etkisi": "Yok: yayındaki uygulamalar bu tabloyu bilmez; üyelik denetimi onu yalnız MOTION_FAMILY_PLAN açıkken okur."
+  },
+  {
+   "dosya": "20270102130100_motion_cleanup_family_seats.sql",
+   "ne_degisir": "motion_cleanup_stops() işlevini create or replace eder: public.motion_family_seats bilinen tablolara eklenir. Gövdenin kalanı 20270101150000 ile aynıdır. Tanınmayan her tablo temizliği durdurmayı sürdürür.",
+   "geri_alma": "Yeni migration ile işlevin 20270101150000 dosyasındaki gövdesi create or replace edilir; tablo dururken temizlik o zaman 'unknown_linked_table' ile durur (güvenli taraf).",
+   "veri_kaybi_riski": "var",
+   "veri_kaybi_aciklama": "Migration satır silmez ve değiştirmez, hiçbir işi açmaz. Ancak kurucunun onayıyla elle başlatılan hesap temizliğinin bir durma nedenini kaldırır; o temizlik hesap siler ve hesabın aile planındaki yeri de birlikte gider.",
+   "uygulamalara_etkisi": "Yok: istemciler ve uç işlevler bu işlevi çağırmaz."
   }
  ]
 }

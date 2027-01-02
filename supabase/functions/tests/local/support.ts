@@ -199,7 +199,9 @@ const PASSWORD = "LocalOnly!Pass123"; // fixture value for the disposable stack
 /** Confirmed Auth user through the admin API, signed in for an access token. */
 export async function createTestUser(
   env: LocalEnv,
-  options: { age?: { birthYearMonth: string; country: string } } = {},
+  options: {
+    age?: { birthYearMonth: string; country: string; deviceToken?: string };
+  } = {},
 ): Promise<TestUser> {
   const email = `deno-${Date.now()}-${
     crypto.randomUUID().slice(0, 8)
@@ -217,6 +219,7 @@ export async function createTestUser(
             birth_year_month: options.age.birthYearMonth,
             country: options.age.country,
             policy_version: "2026-10-21.1",
+            device_consent_token: options.age.deviceToken,
           },
         }
         : {},

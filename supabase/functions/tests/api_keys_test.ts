@@ -242,13 +242,14 @@ Deno.test("headers: the client keeps a person's token and drops only its own new
   }
 });
 
-// ------------------------------------------------------- the nine functions
+// ------------------------------------------------------- the ten functions
 
 for (
   const [name, value] of Object.entries({
     SUPABASE_URL: URL_,
     MOTION_OSTINATO_PROGRESS_MODE: "on",
     MOTION_OBSERVE_MODE: "all",
+    MOTION_FAMILY_PLAN: "on",
     MOTION_RTDN_AUDIENCE: "audience",
     MOTION_RTDN_PUSH_SERVICE_ACCOUNT: "push@example.invalid",
     MOTION_HEALTH_ALARM_MODE: "on",
@@ -263,6 +264,8 @@ for (
   })
 ) Deno.env.set(name, value);
 retry.pauseMs = 0;
+// Test files share the environment; the membership check reads this one too.
+Deno.test.afterAll(() => Deno.env.delete("MOTION_FAMILY_PLAN"));
 
 const b64url = (value: string | ArrayBuffer) =>
   btoa(
@@ -338,6 +341,11 @@ const CASES: Record<string, Case> = {
       productId: "jablab_motion_plus",
       verificationData: "purchase",
     },
+  },
+  "motion-family-plan": {
+    load: () => import("../motion-family-plan/index.ts"),
+    person: true,
+    body: { action: "status", appId: "ostinato", expectedUserId: USER },
   },
   "motion-store-notifications": {
     load: () => import("../motion-store-notifications/index.ts"),

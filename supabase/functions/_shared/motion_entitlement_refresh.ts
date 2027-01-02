@@ -104,6 +104,26 @@ async function updateRow(
   return !error;
 }
 
+/**
+ * A failed retry of a revoked row stamps verified_at (state untouched), so the
+ * store is not asked again on every call. Only while the row is the one that
+ * was read: the mark or the time that another request has written since then
+ * stays.
+ */
+export async function stampFailedRetry(
+  admin: EntitlementTable,
+  row: StoredEntitlement & { verified_at: string },
+  now: Date,
+): Promise<void> {
+  await admin.from("motion_entitlements")
+    .update({ verified_at: now.toISOString() })
+    .eq("store", row.store)
+    .eq("original_transaction_id", row.original_transaction_id)
+    .eq("user_id", row.user_id)
+    .eq("state", "revoked")
+    .eq("verified_at", row.verified_at);
+}
+
 export async function refreshStoredEntitlement(
   admin: EntitlementTable,
   row: StoredEntitlement,

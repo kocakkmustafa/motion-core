@@ -53,10 +53,30 @@ export function isMotionAppId(value: unknown): value is MotionAppId {
     motionAppIds.some((candidate) => candidate === value);
 }
 
+/** Apps with a family plan (docs/97-FAMILY-PLAN-CONTRACT.md). */
+export const familyAppIds: readonly MotionAppId[] = ["ostinato"];
+
+/** The family products of one app and store; none for an app without a plan. */
+export function familyProductIds(
+  store: MotionStore,
+  appId: MotionAppId,
+): string[] {
+  if (!familyAppIds.includes(appId)) return [];
+  return store === "apple"
+    ? [
+      `com.yulalab.${appId}.family.monthly`,
+      `com.yulalab.${appId}.family.yearly`,
+    ]
+    : [`${appId}_family`];
+}
+
 export function originatingAppForStoredProduct(
   store: MotionStore,
   productId: string,
 ): MotionAppId | null {
+  for (const appId of familyAppIds) {
+    if (familyProductIds(store, appId).includes(productId)) return appId;
+  }
   for (const appId of motionAppIds) {
     if (
       store === "apple" &&
@@ -95,6 +115,13 @@ export function purchaseScope(
   productId: string,
   basePlanId?: string,
 ): MotionAppId | "motion_plus" | null {
+  // A family plan opens its own app, for its owner like an individual one.
+  if (familyProductIds(store, originatingAppId).includes(productId)) {
+    return store === "apple" || basePlanId === "monthly" ||
+        basePlanId === "yearly"
+      ? originatingAppId
+      : null;
+  }
   for (const scope of ["individual", "motionplus"] as const) {
     if (store === "apple") {
       for (const period of ["monthly", "yearly"] as const) {

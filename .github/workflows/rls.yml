@@ -77,6 +77,9 @@ jobs:
       - name: SQL testi (motion_edge_rate_limit.sql)
         run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_edge_rate_limit.sql
 
+      - name: SQL testi (motion_family_seats.sql)
+        run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_family_seats.sql
+
       - name: SQL testi (motion_function_privileges.sql)
         run: tools/local_supabase/run_local_suite.sh sql supabase/tests/motion_function_privileges.sql
 
